@@ -48,7 +48,7 @@ if { [ ! -t 0 ] || [ ! -t 1 ]; } && [ -z "$TIDEA_SPAWNED" ] && [ "$1" != "--self
             kitty) exec "$t" --title "Terminal IDEA" "$SELF" "$@" ;;
             foot) exec "$t" --title="Terminal IDEA" "$SELF" "$@" ;;
             xfce4-terminal|mate-terminal|terminator) exec "$t" -x "$SELF" "$@" ;;
-            xterm) exec "$t" -T "Terminal IDEA" -e "$SELF" "$@" ;;
+            x-terminal-emulator|xterm) exec "$t" -T "Terminal IDEA" -e "$SELF" "$@" ;;
             *) exec "$t" -e "$SELF" "$@" ;;
         esac
     done

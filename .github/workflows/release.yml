@@ -38,6 +38,14 @@ jobs:
         run: |
           tidea --version
           tidea --selftest
+      - name: Menu launch opens a terminal running the IDE (x-terminal-emulator interface)
+        run: |
+          mkdir -p /tmp/stub
+          printf '#!/bin/sh\nprintf "%%s\\n" "$@" > /tmp/stub/args\n' > /tmp/stub/x-terminal-emulator
+          chmod +x /tmp/stub/x-terminal-emulator
+          env -u TIDEA_SPAWNED PATH=/tmp/stub:/usr/bin:/bin setsid /usr/bin/tidea < /dev/null > /dev/null 2>&1 || true
+          cat /tmp/stub/args
+          test "$(tr '\n' ' ' < /tmp/stub/args)" = "-T Terminal IDEA -e /usr/bin/tidea "
       - name: Cyrillic project (paths, class names, identifiers, console)
         env:
           LANG: ru_RU.UTF-8

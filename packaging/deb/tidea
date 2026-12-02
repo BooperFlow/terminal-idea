@@ -6,16 +6,20 @@ APP_DIR="${TIDEA_APP_DIR:-/usr/share/terminal-idea}"
 if { [ ! -t 0 ] || [ ! -t 1 ]; } && [ -z "$TIDEA_SPAWNED" ] && [ "$1" != "--selftest" ] && \
    [ "$1" != "--version" ] && [ "$1" != "--help" ] && [ "$1" != "-h" ]; then
     export TIDEA_SPAWNED=1
-    for t in "$TERMINAL" x-terminal-emulator kgx gnome-terminal konsole xfce4-terminal kitty alacritty foot \
-             wezterm tilix mate-terminal terminator xterm; do
+    for t in "$TERMINAL" x-terminal-emulator gnome-terminal kgx ptyxis konsole xfce4-terminal kitty alacritty \
+             foot wezterm tilix mate-terminal terminator xterm; do
         [ -n "$t" ] || continue
         command -v "$t" >/dev/null 2>&1 || continue
-        case "$(basename "$(readlink -f "$(command -v "$t")")")" in
-            gnome-terminal*|kgx) exec "$t" --title="Terminal IDEA" -- "$0" "$@" ;;
-            wezterm*) exec "$t" start -- "$0" "$@" ;;
+        # Pick the syntax by the name we call: x-terminal-emulator is the Debian/xterm interface
+        # (-T title -e command args) whatever terminal it points to.
+        case "$(basename "$t")" in
+            x-terminal-emulator|xterm|uxterm|lxterminal|rxvt*|urxvt*) exec "$t" -T "Terminal IDEA" -e "$0" "$@" ;;
+            gnome-terminal|kgx) exec "$t" --title="Terminal IDEA" -- "$0" "$@" ;;
+            ptyxis) exec "$t" --new-window -- "$0" "$@" ;;
+            wezterm) exec "$t" start -- "$0" "$@" ;;
             kitty) exec "$t" --title "Terminal IDEA" "$0" "$@" ;;
             foot) exec "$t" --title="Terminal IDEA" "$0" "$@" ;;
-            xfce4-terminal*|mate-terminal|terminator) exec "$t" -x "$0" "$@" ;;
+            xfce4-terminal|mate-terminal|terminator) exec "$t" -T "Terminal IDEA" -x "$0" "$@" ;;
             *) exec "$t" -e "$0" "$@" ;;
         esac
     done
