@@ -110,7 +110,8 @@ class ActionsMixin:
         if chosen and not chosen['compiler']:
             self.status('Java %s at %s has no compiler (JRE). Choose a JDK: File > Project SDK…' % (chosen['version'], chosen['label'] if 'label' in chosen else chosen['home']), error=True)
         if level and chosen and chosen['major'] < level:
-            self.status('Project needs Java %d but only Java %d was found — File > Project SDK…' % (level, chosen['major']), error=True)
+            how = ' Install it: sudo apt install openjdk-%d-jdk-headless openjdk-%d-jre' % (level, level) if shutil.which('apt') else ''
+            self.status('Project needs Java %d but only Java %d was found.%s' % (level, chosen['major'], how), error=True)
 
     def project_sdk_popup(self):
         from . import javatools
@@ -1546,8 +1547,9 @@ class ActionsMixin:
         need = next((d for d in diags if re.search(r'preview feature|not supported in -source|not supported in -release|'
                                                    r'release version \d+ not supported|class file has wrong version', d.message)), None)
         if need:
-            self.status('This code needs a newer Java than %s (or preview features): File > Project SDK…' %
-                        (self.java_version or '?'), error=True)
+            have = self.jdk['major'] if getattr(self, 'jdk', None) else 0
+            how = ' or: sudo apt install openjdk-25-jdk-headless openjdk-25-jre' if shutil.which('apt') and have < 25 else ''
+            self.status('This code needs a newer Java than %s: File > Project SDK…%s' % (self.java_version or '?', how), error=True)
 
     def rebuild_problems(self):
         items = []

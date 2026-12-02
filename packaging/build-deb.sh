@@ -36,8 +36,8 @@ Version: $VERSION
 Section: devel
 Priority: optional
 Architecture: all
-Depends: python3 (>= 3.8), openjdk-25-jdk-headless | openjdk-21-jdk-headless | openjdk-17-jdk-headless | java-sdk-headless
-Recommends: openjdk-25-jre | default-jre, zenity | kdialog, xclip | wl-clipboard
+Depends: python3 (>= 3.8), openjdk-25-jdk-headless | java-sdk-headless
+Recommends: openjdk-25-jdk-headless, openjdk-25-jre, zenity | kdialog, xclip | wl-clipboard
 Suggests: git
 Installed-Size: $(du -sk "$PKG" | cut -f1)
 Maintainer: BooperFlow <357369894+BooperFlow@users.noreply.github.com>

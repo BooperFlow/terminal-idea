@@ -17,6 +17,11 @@ chmod +x Terminal_IDEA-x86_64.AppImage && ./Terminal_IDEA-x86_64.AppImage --inst
 ```
 Bundles Python and Java 25 but prefers a system JDK when one is installed; updates itself from these releases.
 
+### 1.2.1
+- Debian package now recommends `openjdk-25-jdk-headless` and `openjdk-25-jre` directly, so apt installs
+  Java 25 even when an older default JDK is already present. The IDE suggests the apt command when a
+  project needs a newer Java.
+
 ### 1.2.0
 - Debian package + APT repository: everything (Python, Java, ncurses) comes from system packages.
 - System JDKs (`/usr/lib/jvm`, installed by apt) are preferred; IntelliJ's `~/.jdks` next; bundled last.
