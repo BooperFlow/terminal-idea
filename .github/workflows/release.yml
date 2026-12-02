@@ -159,8 +159,12 @@ jobs:
           cp terminal-idea_*_all.deb terminal-idea_all.deb   # stable name for releases/latest/download/
           sha256sum Terminal_IDEA-x86_64.AppImage > Terminal_IDEA-x86_64.AppImage.sha256
           sha256sum terminal-idea_*_all.deb > "$(ls terminal-idea_*_all.deb).sha256"
-          gh release create "${GITHUB_REF_NAME}" *.deb *.deb.sha256 *.AppImage *.AppImage.sha256 \
-            --title "Terminal IDEA ${GITHUB_REF_NAME}" --notes-file ../packaging/RELEASE_NOTES.md
+          if gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then   # re-run: just refresh the assets
+            gh release upload "${GITHUB_REF_NAME}" *.deb *.deb.sha256 *.AppImage *.AppImage.sha256 --clobber
+          else
+            gh release create "${GITHUB_REF_NAME}" *.deb *.deb.sha256 *.AppImage *.AppImage.sha256 \
+              --title "Terminal IDEA ${GITHUB_REF_NAME}" --notes-file ../packaging/RELEASE_NOTES.md
+          fi
       - uses: actions/upload-pages-artifact@v5
         with:
           path: site

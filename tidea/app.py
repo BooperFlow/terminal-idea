@@ -25,8 +25,8 @@ TOKSTYLE = {
     'method_decl': ('method_decl', ''), 'constant': ('constant', 'i'), 'field': ('constant', ''),
     'punct': ('keyword', ''), 'call': ('fg', ''), 'ident': ('fg', ''), 'op': ('fg', ''),
 }
-BOTTOM_TABS = ['Run', 'Build', 'Problems', 'Find', 'TODO', 'Terminal']
-BOTTOM_ICONS = {'Run': '▶', 'Build': '⚙', 'Problems': '●', 'Find': '⌕', 'TODO': '☑', 'Terminal': '$'}
+BOTTOM_TABS = ['Run', 'Build', 'Problems', 'Find', 'TODO', 'Terminal', 'Claude']
+BOTTOM_ICONS = {'Run': '▶', 'Build': '⚙', 'Problems': '●', 'Find': '⌕', 'TODO': '☑', 'Terminal': '$', 'Claude': '✦'}
 LINK_RE = re.compile(r'\(([\w$]+\.java):(\d+)\)|^([^\s:]+\.java):(\d+)')
 
 
@@ -106,6 +106,7 @@ class App(ActionsMixin):
         self.list_top = {k: 0 for k in self.lists}
         self.find_title = ''
         self.terminal = None
+        self.claude = None
         self.diagnostics = {}
         self.analyzer = self.intel = self.builder = None
         self.click = []
@@ -565,6 +566,8 @@ class App(ActionsMixin):
             num = str(li + 1).rjust(gw - 4)
             self.put(y, x0 + 2, num, t.attr('line_no_cur' if is_cur else 'line_no', 'gutter_bg'))
             ds = diag_by_line.get(li)
+            if b.claude_marks and li in b.claude_marks and b.claude_marks_version == b.version:
+                self.put(y, x0 + 1, '▌', t.attr('green', 'gutter_bg'))
             if li in run_rows:
                 self.put(y, x0, '▶', t.attr('green', 'gutter_bg', 'b'))
                 self.click.append((y, x0, x0 + 2, lambda tp=run_rows[li]: self.run_type_from_gutter(tp)))
@@ -864,6 +867,14 @@ class App(ActionsMixin):
         btns = []
         if self.bottom_tab == 'Run':
             btns = [(' ⟳ Rerun ', self.action_rerun), (' ■ Stop ', self.action_stop), (' ⌫ Clear ', self.run_console.clear)]
+        elif self.bottom_tab == 'Claude':
+            ch = self.claude_chat()
+            from .claude import MODE_LABEL
+            btns = [(' Mode: %s ' % MODE_LABEL[ch.mode], self.cycle_claude_mode),
+                    (' ⟲ Sessions ', self.claude_sessions_popup), (' ＋ New ', ch.new_chat),
+                    (' ↗ Full screen ', lambda: self.claude_fullscreen(ch.session_id))]
+            if ch.busy:
+                btns.append((' ■ Stop ', ch.stop))
         btns.append((' — ', self.hide_bottom))
         bx = x0 + w - sum(swidth(s) for s, _ in btns) - 1
         for s, cb in btns:
@@ -877,6 +888,8 @@ class App(ActionsMixin):
             return self.draw_console(body)
         if tab == 'Terminal':
             return self.draw_terminal(body)
+        if tab == 'Claude':
+            return self.draw_claude(body)
         self.draw_list(tab, body)
         return None
 
@@ -946,6 +959,67 @@ class App(ActionsMixin):
         if self.run_scroll:
             self.put(y0, x0 + w - 18, ' ↓ %d more lines ' % self.run_scroll, t.attr('yellow', 'panel_bg'))
         return cursor
+
+    def draw_claude(self, rect):
+        from .claude import wrap_markdown, find_claude
+        t = self.theme
+        y0, x0, h, w = rect
+        ch = self.claude_chat()
+        styles = {'accent_b': t.attr('accent', 'panel_bg', 'b'), 'bright': t.attr('bright', 'panel_bg'),
+                  'dim': t.attr('dim', 'panel_bg'), 'red': t.attr('red', 'panel_bg'), 'yellow': t.attr('yellow', 'panel_bg'),
+                  'code': t.attr('fg', 'bg'), 'inline_code': t.attr('method_decl', 'panel_bg'),
+                  'bold': t.attr('bright', 'panel_bg', 'b'), 'heading': t.attr('method_decl', 'panel_bg', 'b'),
+                  'fg': t.attr('fg', 'panel_bg')}
+        entries = ch.snapshot()
+        rows = wrap_markdown(entries, w - 2) if entries else []
+        if not entries:
+            exe = find_claude()
+            intro = ['Chat with Claude through your Claude Code login (claude CLI) — no API key needed.',
+                     'The open file, caret, selection and compiler errors are sent along with your question.',
+                     'Code mode (default): Claude writes and edits project files live, compiles and runs Java.',
+                     'Tab switches Ask (read-only) → Code → Full (any shell command, web). Ctrl+Z in a file undoes Claude\'s edit.',
+                     'Alt+Enter on an error → "Ask Claude"; Alt+Shift+A opens full-screen Claude Code.',
+                     '' if exe else 'Claude Code was not found: curl -fsSL https://claude.ai/install.sh | bash']
+            rows = [[(' ' + s, 'dim' if i < 5 else 'red')] for i, s in enumerate(intro) if s]
+        body_h = h - 2
+        maxscroll = max(0, len(rows) - body_h)
+        ch.scroll = max(0, min(ch.scroll, maxscroll))
+        start = max(0, len(rows) - body_h - ch.scroll)
+        for i in range(body_h):
+            idx = start + i
+            if idx >= len(rows):
+                break
+            x = x0 + 1
+            for text, st in rows[idx]:
+                a = styles.get(st, styles['fg'])
+                if st == 'code':
+                    self.put(y0 + i, x0 + 1, ' ' * (w - 3), a)
+                self.put(y0 + i, x, text, a, w=x0 + w - 1 - x)
+                x += swidth(text)
+        if ch.scroll:
+            self.put(y0, x0 + w - 18, ' ↓ %d more lines ' % ch.scroll, t.attr('yellow', 'panel_bg'))
+        # input line
+        iy = y0 + h - 1
+        self.put(iy - 1, x0, '─' * w, t.attr('border', 'panel_bg'))
+        focused = self.focus == 'bottom'
+        if ch.busy:
+            prompt = ' %s Claude is answering…  Ctrl+C stops ' % '⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏'[self.spinner % 10]
+            self.put(iy, x0, prompt, t.attr('accent', 'panel_bg'))
+            return None
+        label = ' ✦ %s › ' % ch.mode.capitalize()
+        self.put(iy, x0, label, t.attr('accent', 'panel_bg', 'b'))
+        ix = x0 + swidth(label)
+        avail = x0 + w - 1 - ix
+        if ch.input:
+            text = ch.input.replace('\n', ' ⏎ ')
+            shown = text[-avail:] if swidth(text) > avail else text
+            self.put(iy, ix, shown, t.attr('bright', 'panel_bg'))
+            return (iy, ix + swidth(shown)) if focused else None
+        ctx = self.claude_context_label()
+        verb = 'Ask about your code' if ch.mode == 'ask' else 'Tell Claude what to code or change'
+        hint = '%s%s · Enter send · Tab mode · PgUp/PgDn scroll' % (verb, ' (' + ctx + ')' if ctx else '')
+        self.put(iy, ix, clip(hint, avail), t.attr('dim', 'panel_bg', 'i'))
+        return (iy, ix) if focused else None
 
     def draw_terminal(self, rect):
         t = self.theme
@@ -1062,7 +1136,7 @@ class App(ActionsMixin):
         # left: buttons for tool windows + message
         x = 1
         if not self.bottom_visible:
-            for name in ('Run', 'Problems', 'Terminal'):
+            for name in ('Run', 'Problems', 'Terminal', 'Claude'):
                 s = '%s %s' % (BOTTOM_ICONS[name], name)
                 self.put(y, x, s, t.attr('dim', 'status_bg'))
                 self.click.append((y, x, x + swidth(s), lambda n=name: self.show_bottom(n, focus=True)))
@@ -1134,6 +1208,7 @@ class App(ActionsMixin):
             'M-F12': lambda: self.toggle_bottom('Terminal'), 'M-t': lambda: self.toggle_bottom('Terminal'),
             'M-0': lambda: self.toggle_bottom('Build'), 'M-3': lambda: self.toggle_bottom('Find'),
             'M-2': lambda: self.toggle_bottom('TODO'),
+            'M-a': lambda: self.toggle_bottom('Claude'), 'M-S-a': self.claude_fullscreen,
             'F10': lambda: self.open_menu(0), 'C-n': self.goto_class, 'C-e': self.recent_files_popup,
             'C-F12': self.file_structure, 'C-g': self.goto_line, 'C-F9': self.action_build, 'F9': self.action_build,
             'S-F10': self.action_run, 'F5': self.action_run, 'M-S-F10': self.choose_run_config, 'F6': self.choose_run_config,

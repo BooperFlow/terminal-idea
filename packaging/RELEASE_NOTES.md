@@ -17,6 +17,14 @@ chmod +x Terminal_IDEA-x86_64.AppImage && ./Terminal_IDEA-x86_64.AppImage --inst
 ```
 Bundles Python and Java 25 but prefers a system JDK when one is installed; updates itself from these releases.
 
+### 1.3.0
+- **Claude in the IDE** (Alt+A) through your own Claude Code login — no API key. Code mode (default): Claude writes
+  and edits project files live in the editor (changed lines marked, Ctrl+Z undoes), compiles and runs Java;
+  Ask mode is read-only; Full mode allows any command after confirmation. Editor context (file, caret, selection,
+  compiler errors, build/run commands for the project JDK) is attached automatically.
+- Alt+Enter on an error: "Ask Claude: explain this error". Continue existing Claude Code conversations (⟲ Sessions).
+- Alt+Shift+A: full-screen Claude Code in the project, the IDE reloads changed files afterwards.
+
 ### 1.2.1
 - Debian package now recommends `openjdk-25-jdk-headless` and `openjdk-25-jre` directly, so apt installs
   Java 25 even when an older default JDK is already present. The IDE suggests the apt command when a

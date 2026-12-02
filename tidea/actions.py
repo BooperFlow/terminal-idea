@@ -534,7 +534,8 @@ class ActionsMixin:
             ('View', [('Project', 'Alt+1', self.toggle_project), ('Run', 'Alt+4', lambda: self.toggle_bottom('Run')),
                       ('Problems', 'Alt+6', lambda: self.toggle_bottom('Problems')), ('Build', 'Alt+0', lambda: self.toggle_bottom('Build')),
                       ('Find', 'Alt+3', lambda: self.toggle_bottom('Find')), ('TODO', 'Alt+2', lambda: self.toggle_bottom('TODO')),
-                      ('Terminal', 'Alt+F12 / Alt+T', lambda: self.toggle_bottom('Terminal')), None,
+                      ('Terminal', 'Alt+F12 / Alt+T', lambda: self.toggle_bottom('Terminal')),
+                      ('Claude', 'Alt+A', lambda: self.toggle_bottom('Claude')), None,
                       ('Hide Active Tool Window', 'Shift+Esc', self.hide_active_tool),
                       ('Wider Project View', '', lambda: setattr(self, 'project_w', min(self.W - 30, self.project_w + 4))),
                       ('Narrower Project View', '', lambda: setattr(self, 'project_w', max(16, self.project_w - 4))),
@@ -553,7 +554,12 @@ class ActionsMixin:
                       ('Surround With…', 'Ctrl+Alt+T', self.surround_with), ('Insert Live Template…', 'Ctrl+J', self.show_templates), None,
                       ('Reformat Code', 'Ctrl+Alt+L', self.reformat_code), ('Optimize Imports', 'Ctrl+Alt+O', self.optimize_imports),
                       ('Comment with Line Comment', 'Ctrl+/', lambda: self.edit('toggle_comment')), None,
-                      ('Rename…', 'Shift+F6', self.rename), ('Find Usages', 'Alt+F7', self.find_usages)]),
+                      ('Rename…', 'Shift+F6', self.rename), ('Find Usages', 'Alt+F7', self.find_usages), None,
+                      ('Ask Claude…', 'Alt+A', self.ask_claude),
+                      ('Explain Code with Claude', '', lambda: self.ask_claude('Explain this code: what does it do, step by step?')),
+                      ('Find Bugs with Claude', '', lambda: self.ask_claude('Review this code: find bugs and risky places, and suggest fixes.')),
+                      ('Continue a Claude Code Conversation…', '', self.claude_sessions_popup),
+                      ('Claude Code (full screen)', 'Alt+Shift+A', self.claude_fullscreen)]),
             ('Build', [('Build Project', 'Ctrl+F9', self.action_build), ('Rebuild Project', '', self.action_build),
                        ('Clean (delete out/)', '', self.action_clean)]),
             ('Run', [('Run', 'Shift+F10 / F5', self.action_run), ('Run…', 'Alt+Shift+F10 / F6', self.choose_run_config),
@@ -1458,6 +1464,9 @@ class ActionsMixin:
         if tab == 'Run':
             self.console_key(k)
             return
+        if tab == 'Claude':
+            self.claude_key(k)
+            return
         items = self.lists.get(tab, [])
         page = max(1, self.r_bottom[2] - 2)
         sel = self.list_sel.get(tab, 0)
@@ -1849,6 +1858,13 @@ class ActionsMixin:
             if self.intel.resolve_class(word, info) is None:
                 for fq in self.intel.import_candidates(word)[:12]:
                     add("Import class '%s'" % fq, lambda fq=fq: self._fix_import(fq))
+        if here:
+            d0 = here[0]
+            add('✦ Ask Claude: explain this %s and how to fix it' % ('error' if d0.is_error else 'warning'),
+                lambda d0=d0: self.ask_claude('Explain this compiler %s and how to fix it: %s' % (
+                    'error' if d0.is_error else 'warning', d0.message.replace('\n', ' '))), 'bulb')
+        if b.sel():
+            add('✦ Ask Claude about the selected code', lambda: self.ask_claude(), 'bulb')
         if info.imports:
             add('Optimize imports', self.optimize_imports, 'action')
         if not acts:
@@ -2250,6 +2266,228 @@ class ActionsMixin:
         self.popups.append(InputDialog('Find in Files', [Field('Text to find (case-insensitive):', init),
                                                          Field('File mask (e.g. *.java, empty = all):', '')], ok, width=64))
 
+    # ================================================================ Claude
+    def claude_chat(self):
+        if self.claude is None:
+            from .claude import ClaudeChat
+            self.claude = ClaudeChat(self)
+        return self.claude
+
+    def claude_context_label(self):
+        b = self.buf
+        if not b or not b.path:
+            return ''
+        s = b.sel()
+        where = '%s:%d' % (b.name, b.row + 1)
+        if s:
+            where += ', %d lines selected' % (s[1][0] - s[0][0] + 1)
+        return where
+
+    def claude_context(self):
+        """Text block describing what the user is looking at in the editor."""
+        b = self.buf
+        if not b or not b.path:
+            return ''
+        root = self.project.root if self.project else os.path.dirname(b.path)
+        parts = ['<ide_context>', 'Project: %s' % root, 'Open file: %s (caret at line %d, column %d)' % (rel(b.path, root), b.row + 1, b.col + 1)]
+        if self.java_version:
+            parts.append('Java: %s%s' % (self.java_version, ' (preview features on)' if self.project and self.project.preview else ''))
+        s = b.sel()
+        lang = 'java' if b.is_java else ''
+        if s:
+            text = b.get_range(*s)
+            if len(text) > 12000:
+                text = text[:12000] + '\n… (truncated)'
+            parts.append('Selected code (lines %d-%d):\n```%s\n%s\n```' % (s[0][0] + 1, s[1][0] + 1, lang, text))
+        else:
+            lo, hi = max(0, b.row - 15), min(len(b.lines), b.row + 16)
+            parts.append('Code around the caret (lines %d-%d):\n```%s\n%s\n```' % (lo + 1, hi, lang, '\n'.join(b.lines[lo:hi])))
+        here = [d for d in b.diags if abs(d.row - b.row) <= 3] or [d for d in b.diags if d.is_error][:5]
+        if here:
+            parts.append('Compiler messages:\n' + '\n'.join('- line %d: %s: %s' % (d.row + 1, d.severity.lower(), d.message.replace('\n', ' ')) for d in here[:8]))
+        if b.modified:
+            parts.append('(The file has unsaved changes; the code above is the current editor content.)')
+        if self.project:
+            p = self.project
+            cp = p.compile_classpath()
+            if getattr(self, 'jdk', None):
+                parts.append('JDK: Java %s at %s (its bin/ is first on PATH: plain `javac` and `java` use it)' % (
+                    self.jdk['version'], self.jdk['home']))
+            javac, jb = 'javac', 'java'
+            flags = p.compile_flags()
+            parts.append('Source roots: %s' % ', '.join(rel(r, p.root) for r in p.main_source_roots()))
+            target = rel(b.path, p.root) if b.is_java else ' '.join(
+                rel(f, p.root) for f in [x for _, x, _ in p.main_classes()][:1])
+            parts.append('Build (javac finds the other sources via -sourcepath): %s -encoding UTF-8 %s-d %s -sourcepath %s%s %s' % (
+                javac, flags + ' ' if flags else '', rel(p.out_dir, p.root),
+                os.pathsep.join(rel(r, p.root) for r in p.main_source_roots()), ' -cp ' + cp if cp else '', target))
+            main = self.current_file_main() or (p.run_config() or {}).get('main')
+            if main:
+                parts.append('Run: %s %s-cp %s %s   (GUI programs such as Karel open a window; add -Dkarel.headless=true to run them without one)' % (
+                    jb, '--enable-preview ' if p.preview else '', p.run_classpath().replace(p.root + os.sep, ''), main))
+        parts.append('</ide_context>')
+        return '\n'.join(parts)
+
+    def ask_claude(self, prompt=None):
+        ch = self.claude_chat()
+        self.show_bottom('Claude', focus=True)
+        if prompt:
+            self.claude_send(prompt)
+
+    def claude_send(self, prompt):
+        ch = self.claude_chat()
+        if ch.mode != 'ask':
+            self.save_all(quiet=True)      # Claude edits the files on disk
+
+        def done():
+            if ch.mode != 'ask':
+                self.claude_project_changed()
+        cwd = self.project.root if self.project else os.path.expanduser('~')
+        jdk = self.jdk['home'] if getattr(self, 'jdk', None) else None
+        ch.send(prompt, self.claude_context(), cwd, on_done=done, jdk_home=jdk)
+
+    def claude_key(self, k):
+        ch = self.claude_chat()
+        page = max(1, self.r_bottom[2] - 3)
+        if k == 'PgUp':
+            ch.scroll += page
+        elif k == 'PgDn':
+            ch.scroll = max(0, ch.scroll - page)
+        elif k == 'C-c' and ch.busy:
+            ch.stop()
+        elif k == 'Tab':
+            self.cycle_claude_mode()
+        elif ch.busy:
+            return
+        elif k == 'Enter':
+            text = ch.input.strip()
+            if text:
+                ch.input = ''
+                self.claude_send(text)
+        elif isinstance(k, tuple) and k[0] == 'Paste':
+            ch.input += k[1]
+        elif k == 'Backspace':
+            ch.input = ch.input[:-1]
+        elif k in ('C-Backspace', 'C-w'):
+            ch.input = ch.input.rstrip()
+            ch.input = ch.input[:max(ch.input.rfind(' ') + 1, 0)] if ' ' in ch.input else ''
+        elif k == 'C-u':
+            ch.input = ''
+        elif k == 'Up' and not ch.input:
+            last = [e[1] for e in ch.snapshot() if e[0] == 'user']
+            if last:
+                ch.input = last[-1]
+        elif isinstance(k, str) and len(k) == 1:
+            ch.input += k
+
+    def cycle_claude_mode(self):
+        ch = self.claude_chat()
+        nxt = ch.next_mode()
+        desc = {'ask': 'Ask — Claude only reads the project',
+                'code': 'Code — Claude edits project files and may run javac/java, ls, mkdir, git status/diff…',
+                'full': 'Full — Claude may run ANY shell command and use the web'}
+
+        def apply():
+            ch.mode = nxt
+            self.status('Claude mode: ' + desc[nxt])
+        if nxt == 'full':
+            self.popups.append(ConfirmDialog('Full access for Claude',
+                                             'In Full mode Claude may run any shell command (install packages, delete files, '
+                                             'use the network) without asking, in %s and beyond.\nEnable it?' % (
+                                                 self.project.root if self.project else '~'),
+                                             [('Enable Full', apply), ('Cancel', lambda: setattr(ch, 'mode', 'ask') or
+                                                                       self.status('Claude mode: ' + desc['ask']))],
+                                             default=1, danger=True))
+            return
+        apply()
+
+    def claude_file_changed(self, path):
+        """Claude edited/created a file: show it live in the editor and mark the changed lines."""
+        import difflib
+        path = os.path.realpath(path)
+        if not os.path.isfile(path):
+            self.claude_project_changed()
+            return
+        b = next((x for x in self.buffers if x.path == path), None)
+        old = list(b.lines) if b else []
+        if b is not None and not b.modified:
+            b.reload()
+        keep_focus = self.focus
+        b = self.open_file(path, focus=False, push=False) or b
+        self.focus = keep_focus
+        if b is not None:
+            marks = set()
+            for op, i1, i2, j1, j2 in difflib.SequenceMatcher(None, old, b.lines, autojunk=False).get_opcodes():
+                if op != 'equal':
+                    marks.update(range(j1, max(j2, j1 + 1)))
+            b.claude_marks, b.claude_marks_version = marks, b.version
+            if marks:
+                first = min(marks)
+                th = self.text_rect[2] or 20
+                if not (b.top <= first < b.top + th):
+                    b.top = max(0, first - th // 3)
+        self.status('✦ Claude edited %s' % rel(path, self.project.root if self.project else '/'))
+        self.claude_project_changed()
+
+    def claude_project_changed(self):
+        self.check_external_changes()
+        if self.project:
+            self.project.invalidate_tree()
+            self.refresh_index(force=True)
+        if self.analyzer:
+            self.analyzer.schedule(0.3)
+
+    def claude_sessions_popup(self):
+        from .claude import project_sessions, ago
+        cwd = self.project.root if self.project else os.path.expanduser('~')
+        sessions = project_sessions(cwd)
+        if not sessions:
+            self.status('No Claude Code conversations in this project yet (start one with `claude` here, or just ask in the Claude window)')
+            return
+        items = [ListItem(s['title'], '', s, 'bulb', right=ago(s['mtime'])) for s in sessions]
+        ch = self.claude_chat()
+
+        def pick(it):
+            ch.attach(it.value)
+            self.show_bottom('Claude', focus=True)
+        self.popups.append(ListPopup('Continue a Claude Code conversation', items, pick, width=96))
+
+    def claude_fullscreen(self, resume=None):
+        """Hand the terminal over to the interactive Claude Code UI, then come back."""
+        import curses
+        import sys
+        from .claude import find_claude, INSTALL_HINT
+        exe = find_claude()
+        if not exe:
+            self.status(INSTALL_HINT, error=True)
+            return
+        if self.project:
+            self.save_all(quiet=True)
+        cwd = self.project.root if self.project else os.path.expanduser('~')
+        sys.stdout.write('\x1b[?1002l\x1b[?2004l\x1b[0 q')
+        sys.stdout.flush()
+        curses.def_prog_mode()
+        curses.endwin()
+        print('\nClaude Code in %s — exit it (Ctrl+D or /exit) to return to Terminal IDEA.\n' % cwd, flush=True)
+        env = dict(os.environ)
+        env.pop('ANTHROPIC_API_KEY', None)
+        try:
+            subprocess.call([exe] + (['--resume', resume] if resume else []), cwd=cwd, env=env)
+        except OSError as e:
+            print('Cannot start Claude Code: %s' % e)
+        finally:
+            curses.reset_prog_mode()
+            sys.stdout.write('\x1b[?1002h\x1b[?2004h\x1b[6 q')
+            sys.stdout.flush()
+            self.scr.clear()
+            self.dirty = True
+            self.check_external_changes()
+            if self.project:
+                self.project.invalidate_tree()
+                self.refresh_index(force=True)
+            if self.analyzer:
+                self.analyzer.schedule(0.2)
+
     # ================================================================ updates
     def check_updates(self, manual=False):
         st = updater.settings()
@@ -2409,6 +2647,8 @@ class ActionsMixin:
             'Alt+6\tProblems',
             'Alt+3 / Alt+2\tFind / TODO',
             'Alt+F12 or Alt+T\tTerminal',
+            'Alt+A\tClaude (Tab: Ask / Code / Full mode)',
+            'Alt+Shift+A\tClaude Code full screen in the project',
             'Esc\tBack to the editor;  Shift+Esc hides the tool window',
             'F10, Alt+F/E/V/N/C/B/U/H\tMain menu',
             'Ctrl+S\tSave all;  Ctrl+Q exit',

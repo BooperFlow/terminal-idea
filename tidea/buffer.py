@@ -55,6 +55,8 @@ class Buffer:
         self.diags = []
         self.mtime = os.path.getmtime(self.path) if self.path and os.path.exists(self.path) else 0
         self.find_matches = []
+        self.claude_marks = set()        # rows changed by Claude (gutter marker until the next edit)
+        self.claude_marks_version = -1
 
     # ---------- basic info ----------
     @property

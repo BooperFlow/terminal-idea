@@ -96,6 +96,24 @@ Karel, который подключается как `import static karel.Karel
 4. Автодополнение знает методы Karel (`move()`, `turnLeft()`, `frontIsClear()` …), новый класс:
    **Alt+Insert → Java Class → Karel program**.
 
+## Claude в IDE
+
+Окно **Claude** (Alt+A) — чат с Claude прямо в IDE через ваш Claude Code (команда `claude`) и его текущий вход
+по подписке: API-ключ и повторный вход не нужны. Если Claude Code ещё не установлен:
+`curl -fsSL https://claude.ai/install.sh | bash`, затем один раз `claude` для входа.
+
+- К каждому сообщению автоматически прикладываются открытый файл, строка, выделение, ошибки компилятора и
+  команды сборки/запуска проекта с нужным JDK.
+- Режимы (Tab в окне Claude):
+  - **Code** (по умолчанию) — Claude сам пишет код и меняет файлы проекта; правки сразу появляются в редакторе,
+    изменённые строки отмечены зелёной чертой в гуттере, **Ctrl+Z** в файле откатывает правку. Может
+    компилировать и запускать Java (`javac`, `java`), `ls`, `mkdir`, `git status/diff` и т. п.;
+  - **Ask** — только читает проект и объясняет;
+  - **Full** — любые команды терминала и интернет, включается с подтверждением.
+- **Alt+Enter** на ошибке → «Ask Claude: explain this error»; меню **Code** → Explain Code / Find Bugs with Claude.
+- **⟲ Sessions** — продолжить разговор, начатый в Claude Code в этой папке (ответвляется, исходный не трогается).
+- **Alt+Shift+A** — полноэкранный Claude Code в проекте; после выхода IDE перечитывает изменённые файлы.
+
 ## Основные клавиши (как в IntelliJ)
 
 | Действие | Клавиши |
@@ -115,6 +133,7 @@ Karel, который подключается как `import static karel.Karel
 | Комментарий, дублировать, удалить строку, перенести строку | Ctrl+/, Ctrl+D, Ctrl+Y, Alt+Shift+↑/↓ |
 | Undo / Redo | Ctrl+Z / Alt+Shift+Z |
 | Окна: Project, Run, Problems, Terminal | Alt+1, Alt+4, Alt+6, Alt+F12 или Alt+T |
+| Claude: чат / полноэкранный Claude Code | Alt+A / Alt+Shift+A |
 | Меню | F10 или Alt+F/E/V/N/C/B/U/H |
 | Вернуться в редактор / скрыть окно | Esc / Shift+Esc |
 | Сохранить всё / выход | Ctrl+S / Ctrl+Q |
