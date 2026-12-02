@@ -1,0 +1,1411 @@
+"""Main application: event loop, layout, rendering and key dispatch."""
+import curses
+import os
+import queue
+import re
+import sys
+import time
+import traceback
+
+from . import javaparse
+from .actions import ActionsMixin
+from .buffer import Buffer
+from .javatools import Console
+from .keys import KeyReader
+from .project import CACHE_HOME, run_entry
+from .terminal import ansi_hex
+from .theme import Theme
+from .util import Clipboard, clip, pad, swidth, vcol, col_from_vcol, cw, TAB
+from .widgets import LineEdit, CompletionPopup, ICONS
+
+TOKSTYLE = {
+    'keyword': ('keyword', ''), 'string': ('string', ''), 'escape': ('escape', ''), 'number': ('number', ''),
+    'comment': ('comment', 'i'), 'doc': ('doc', 'i'), 'annotation': ('annotation', ''),
+    'method_decl': ('method_decl', ''), 'constant': ('constant', 'i'), 'field': ('constant', ''),
+    'punct': ('keyword', ''), 'call': ('fg', ''), 'ident': ('fg', ''), 'op': ('fg', ''),
+}
+BOTTOM_TABS = ['Run', 'Build', 'Problems', 'Find', 'TODO', 'Terminal']
+BOTTOM_ICONS = {'Run': '▶', 'Build': '⚙', 'Problems': '●', 'Find': '⌕', 'TODO': '☑', 'Terminal': '$'}
+LINK_RE = re.compile(r'\(([\w$]+\.java):(\d+)\)|^([^\s:]+\.java):(\d+)')
+
+
+class FindBar:
+    def __init__(self, replace=False, text=''):
+        self.find = LineEdit(text, select_all=True)
+        self.repl = LineEdit('')
+        self.replace = replace
+        self.field = 0
+        self.case = False
+        self.regex = False
+        self.words = False
+        self.matches = []
+        self.key_cache = None
+        self.error = ''
+
+    def compute(self, buf):
+        key = (buf.version, self.find.text, self.case, self.regex, self.words)
+        if key == self.key_cache:
+            return self.matches
+        self.key_cache = key
+        self.matches, self.error = [], ''
+        q = self.find.text
+        if not q:
+            return self.matches
+        try:
+            pat = q if self.regex else re.escape(q)
+            if self.words:
+                pat = r'\b' + pat + r'\b'
+            rx = re.compile(pat, 0 if self.case else re.I)
+        except re.error as e:
+            self.error = 'Bad regex: %s' % e
+            return self.matches
+        for r, line in enumerate(buf.lines):
+            for m in rx.finditer(line):
+                if m.end() > m.start():
+                    self.matches.append((r, m.start(), m.end()))
+                    if len(self.matches) > 20000:
+                        return self.matches
+        return self.matches
+
+
+class App(ActionsMixin):
+    def __init__(self, scr, path=None):
+        self.scr = scr
+        self.theme = Theme()
+        self.keys = KeyReader(scr)
+        self.H, self.W = scr.getmaxyx()
+        self.project = None
+        self.buffers = []
+        self.cur = -1
+        self.focus = 'editor'
+        self.show_project = True
+        self.project_w = 32
+        self.bottom_visible = False
+        self.bottom_tab = 'Run'
+        self.bottom_h = 12
+        self.popups = []
+        self.completion = None
+        self.findbar = None
+        self.status_text, self.status_err, self.status_time = '', False, 0.0
+        self.clipboard = Clipboard()
+        self.queue = queue.SimpleQueue()
+        self.dirty = True
+        self.quit = False
+        self.nav_back, self.nav_fwd = [], []
+        self.recent_files = []
+        self.tree_sel, self.tree_top, self.tree_search = 0, 0, ''
+        self.tree_nodes = []
+        self.run_console = Console()
+        self.run_session = None
+        self.run_scroll = 0
+        self.run_input = ''
+        self.run_history = []
+        self.lists = {'Build': [], 'Problems': [], 'Find': [], 'TODO': []}
+        self.list_sel = {k: 0 for k in self.lists}
+        self.list_top = {k: 0 for k in self.lists}
+        self.find_title = ''
+        self.terminal = None
+        self.diagnostics = {}
+        self.analyzer = self.intel = self.builder = None
+        self.click = []
+        self.follow_caret = True
+        self.last_versions = None
+        self.last_index_time = 0
+        self.last_periodic = 0
+        self.mouse_down = None
+        self.last_click = (0, 0, 0.0)
+        self.welcome_sel = 0
+        self.git_branch = ''
+        self.java_version = ''
+        self.analysis_ms = 0
+        self.spinner = 0
+        self.last_run_config = None
+        self.build_running = False
+        self.r_project = self.r_editor = self.r_bottom = (0, 0, 0, 0)
+        self.text_rect = (0, 0, 0, 0)
+        self.gutter_w = 0
+        if path:
+            self.open_project(path)
+
+    # ------------------------------------------------------------------ infra
+    @property
+    def buf(self):
+        return self.buffers[self.cur] if 0 <= self.cur < len(self.buffers) else None
+
+    def wake(self):
+        self.dirty = True
+
+    def post(self, fn):
+        self.queue.put(fn)
+        self.dirty = True
+
+    def status(self, text, error=False):
+        self.status_text, self.status_err, self.status_time = text, error, time.time()
+        self.dirty = True
+
+    def put(self, y, x, text, attr=0, w=None):
+        if y < 0 or y >= self.H or x >= self.W or not text:
+            return
+        if x < 0:
+            text = text[-x:]
+            x = 0
+        maxw = self.W - x if w is None else min(w, self.W - x)
+        if maxw <= 0:
+            return
+        if swidth(text) > maxw:
+            text = clip(text, maxw)
+        try:
+            self.scr.addstr(y, x, text, attr)
+        except curses.error:
+            pass
+
+    def log_error(self):
+        try:
+            os.makedirs(CACHE_HOME, exist_ok=True)
+            with open(os.path.join(CACHE_HOME, 'error.log'), 'a', encoding='utf-8') as f:
+                f.write(time.strftime('%Y-%m-%d %H:%M:%S ') + traceback.format_exc() + '\n')
+        except OSError:
+            pass
+
+    # ------------------------------------------------------------------ loop
+    def run(self):
+        sys.stdout.write('\x1b[6 q\x1b[?2004h')
+        sys.stdout.flush()
+        while not self.quit:
+            try:
+                self.process_queue()
+                self.periodic()
+                if self.dirty:
+                    self.dirty = False
+                    self.draw()
+                busy = (self.analyzer and self.analyzer.running) or self.build_running or (
+                    self.intel and not self.intel.loaded)
+                k = self.keys.read(80 if busy or (self.run_session and self.run_session.alive) else 250)
+                if k is None:
+                    if busy:
+                        self.spinner += 1
+                        self.dirty = True
+                    continue
+                self.dirty = True
+                self.handle_key(k)
+            except KeyboardInterrupt:
+                continue
+            except Exception as e:  # noqa: BLE001 - keep the IDE alive, log the error
+                self.log_error()
+                self.status('Internal error: %s (see ~/.cache/terminal-idea/error.log)' % e, error=True)
+        self.shutdown()
+
+    def process_queue(self):
+        while True:
+            try:
+                fn = self.queue.get_nowait()
+            except queue.Empty:
+                return
+            try:
+                fn()
+            except Exception as e:  # noqa: BLE001
+                self.log_error()
+                self.status('Internal error: %s' % e, error=True)
+
+    def periodic(self):
+        if not self.project:
+            return
+        versions = tuple((id(b), b.version) for b in self.buffers if b.is_java)
+        if versions != self.last_versions:
+            changed = self.last_versions is not None
+            self.last_versions = versions
+            if changed and self.analyzer:
+                self.analyzer.schedule(0.8)
+        now = time.time()
+        if now - self.last_periodic > 2:
+            self.last_periodic = now
+            self.check_external_changes()
+            self.refresh_index()
+            self.git_branch = self.read_git_branch()
+
+    def refresh_index(self, force=False):
+        if self.project and (force or time.time() - self.last_index_time > 1.0):
+            self.last_index_time = time.time()
+            self.project.refresh_index({b.path: b for b in self.buffers if b.is_java and b.path})
+
+    def read_git_branch(self):
+        try:
+            with open(os.path.join(self.project.root, '.git', 'HEAD'), encoding='utf-8') as f:
+                head = f.read().strip()
+            return head.rsplit('/', 1)[-1] if head.startswith('ref:') else head[:8]
+        except OSError:
+            return ''
+
+    def check_external_changes(self):
+        for b in self.buffers:
+            if not b.path:
+                continue
+            try:
+                m = os.path.getmtime(b.path)
+            except OSError:
+                continue
+            if m != b.mtime:
+                if not b.modified:
+                    b.reload()
+                    self.status('%s reloaded from disk' % b.name)
+                else:
+                    b.mtime = m
+                    self.status('%s changed on disk; your unsaved edits are kept (File > Reload from Disk)' % b.name, error=True)
+
+    # ------------------------------------------------------------------ layout
+    def layout(self):
+        H, W = self.H, self.W
+        content_h = max(1, H - 3)
+        bh = 0
+        if self.bottom_visible and self.project:
+            bh = max(4, min(self.bottom_h, content_h - 5))
+        main_h = content_h - bh
+        pw = 0
+        if self.show_project and self.project and W >= 50:
+            pw = max(16, min(self.project_w, W // 2))
+        self.r_project = (2, 0, main_h, pw)
+        ex = pw + 1 if pw else 0
+        self.r_editor = (2, ex, main_h, W - ex)
+        self.r_bottom = (2 + main_h, 0, bh, W)
+
+    # ------------------------------------------------------------------ drawing
+    def draw(self):
+        self.H, self.W = self.scr.getmaxyx()
+        self.scr.erase()
+        self.click = []
+        t = self.theme
+        cursor = None
+        if self.H < 8 or self.W < 30:
+            self.put(0, 0, 'Terminal too small', t.attr('red', 'bg'))
+            self.scr.noutrefresh()
+            curses.doupdate()
+            return
+        if not self.project:
+            self.draw_welcome()
+        else:
+            self.layout()
+            self.draw_menubar()
+            self.draw_toolbar()
+            if self.r_project[3]:
+                self.draw_project()
+                y, x, h, w = self.r_project
+                for r in range(h):
+                    self.put(y + r, x + w, '│', t.attr('border', 'panel_bg'))
+            cursor = self.draw_editor()
+            if self.r_bottom[2]:
+                c2 = self.draw_bottom()
+                if self.focus in ('bottom',) and c2:
+                    cursor = c2
+            self.draw_status()
+            if self.completion and self.focus == 'editor' and cursor:
+                self.completion.draw(self, cursor[0], cursor[1])
+        for p in self.popups:
+            c = p.draw(self)
+            if p is self.popups[-1]:
+                cursor = c
+        if not self.popups and self.focus in ('project',) or (self.popups and cursor is None):
+            cursor = None
+        if cursor and 0 <= cursor[0] < self.H and 0 <= cursor[1] < self.W:
+            try:
+                curses.curs_set(1)
+                self.scr.move(cursor[0], cursor[1])
+            except curses.error:
+                pass
+        else:
+            try:
+                curses.curs_set(0)
+            except curses.error:
+                pass
+        self.scr.noutrefresh()
+        curses.doupdate()
+
+    def draw_welcome(self):
+        t = self.theme
+        H, W = self.H, self.W
+        for y in range(H):
+            self.put(y, 0, ' ' * W, t.attr('fg', 'panel_bg'))
+        from .project import recent_projects
+        from .util import shorten_home
+        items = [('New Project', 'Create a new Java project', 'new'), ('Open', 'Open a folder as a project', 'open')]
+        for p in recent_projects():
+            items.append((os.path.basename(p), shorten_home(p), p))
+        self.welcome_items = items
+        w = min(W - 4, 70)
+        x = (W - w) // 2
+        y = max(1, H // 2 - 6 - len(items) // 2)
+        self.put(y, x, 'Terminal IDEA', t.attr('bright', 'panel_bg', 'b'))
+        self.put(y + 1, x, 'Java IDE for the terminal', t.attr('dim', 'panel_bg'))
+        y += 3
+        for i, (label, detail, _) in enumerate(items):
+            if i == 2:
+                self.put(y, x, 'Recent projects', t.attr('dim', 'panel_bg'))
+                y += 1
+            sel = i == self.welcome_sel
+            bg = 'panel_sel' if sel else 'panel_bg'
+            icon = '+' if i == 0 else '▸' if i == 1 else '■'
+            self.put(y, x, pad(' %s %s' % (icon, label), w), t.attr('white' if sel else 'bright', bg, 'b'))
+            self.click.append((y, x, x + w, lambda i=i: self.welcome_activate(i)))
+            y += 1
+            self.put(y, x, pad('     ' + detail, w), t.attr('bright' if sel else 'dim', bg))
+            self.click.append((y, x, x + w, lambda i=i: self.welcome_activate(i)))
+            y += 1
+        self.put(H - 1, 1, clip('↑↓ select · Enter open · N new project · O open folder · Ctrl+Q quit', W - 2), t.attr('dim', 'panel_bg'))
+
+    MENU_TITLES = ['File', 'Edit', 'View', 'Navigate', 'Code', 'Build', 'Run', 'Help']
+
+    def draw_menubar(self):
+        t = self.theme
+        self.put(0, 0, ' ' * self.W, t.attr('panel_fg', 'panel_bg'))
+        x = 1
+        self.menu_positions = []
+        for i, name in enumerate(self.MENU_TITLES):
+            self.menu_positions.append(x)
+            self.put(0, x + 1, name[0], t.attr('bright', 'panel_bg', 'u'))
+            self.put(0, x + 2, name[1:], t.attr('panel_fg', 'panel_bg'))
+            self.click.append((0, x, x + len(name) + 2, lambda i=i: self.open_menu(i)))
+            x += len(name) + 2
+        right = '%s — Terminal IDEA ' % self.project.name
+        if self.W - swidth(right) > x + 2:
+            self.put(0, self.W - swidth(right), right, t.attr('dim', 'panel_bg'))
+
+    def draw_toolbar(self):
+        t = self.theme
+        bgattr = t.attr('fg', 'header_bg')
+        self.put(1, 0, ' ' * self.W, bgattr)
+        # right side run widget
+        rc = self.project.run_config()
+        cfg = rc['name'] if rc else 'Current File'
+        running = self.run_session and self.run_session.alive
+        parts = [(' ▶ %s ▾ ' % cfg, t.attr('bright', 'tab_active_bg'), self.choose_run_config),
+                 (' ▶ ', t.attr('green', 'header_bg', 'b'), self.action_run),
+                 (' Build ', t.attr('fg', 'header_bg'), self.action_build),
+                 (' ■ ', t.attr('red' if running else 'dim', 'header_bg', 'b'), self.action_stop)]
+        total = sum(swidth(p[0]) + 1 for p in parts)
+        x = self.W - total - 1
+        rx = x
+        for text, a, cb in parts:
+            self.put(1, x, text, a)
+            self.click.append((1, x, x + swidth(text), cb))
+            x += swidth(text) + 1
+        # breadcrumbs
+        crumbs = [self.project.name]
+        b = self.buf
+        if b and b.path:
+            rel = os.path.relpath(b.path, self.project.root)
+            if not rel.startswith('..'):
+                crumbs += rel.split(os.sep)
+            else:
+                crumbs.append(b.path)
+            if b.is_java:
+                info = self.intel.file_context_lazy(b) if self.intel else javaparse.parse(b.text())
+                off = info.offset(b.row, b.col)
+                tp = info.type_at(off)
+                chain = []
+                while tp:
+                    chain.insert(0, tp.name)
+                    tp = tp.outer
+                crumbs += chain
+                m = info.member_at(off)
+                if m:
+                    crumbs.append(m.name + '()')
+        x = 1
+        if self.git_branch:
+            s = ' ⎇ %s ' % self.git_branch
+            self.put(1, x, s, t.attr('dim', 'header_bg'))
+            x += swidth(s) + 1
+        avail = rx - x - 2
+        text = ' › '.join(crumbs)
+        while swidth(text) > avail and len(crumbs) > 1:
+            crumbs = crumbs[1:]
+            text = '… › ' + ' › '.join(crumbs)
+        self.put(1, x, clip(text, avail), t.attr('bright', 'header_bg'))
+
+    def draw_project(self):
+        t = self.theme
+        y0, x0, h, w = self.r_project
+        focused = self.focus == 'project'
+        bg = t.attr('panel_fg', 'panel_bg')
+        for r in range(h):
+            self.put(y0 + r, x0, ' ' * w, bg)
+        title = ' Project'
+        if self.tree_search:
+            title += '  ⌕ ' + self.tree_search
+        self.put(y0, x0, pad(title, w), t.attr('bright', 'header_bg' if focused else 'panel_bg', 'b'))
+        self.click.append((y0, x0, x0 + w, lambda: self.set_focus('project')))
+        self.tree_nodes = self.project.tree()
+        nodes = self.tree_nodes
+        self.tree_sel = max(0, min(self.tree_sel, len(nodes) - 1))
+        vh = h - 1
+        if self.tree_sel < self.tree_top:
+            self.tree_top = self.tree_sel
+        if self.tree_sel >= self.tree_top + vh:
+            self.tree_top = self.tree_sel - vh + 1
+        self.tree_top = max(0, min(self.tree_top, max(0, len(nodes) - vh)))
+        src_roots = set(self.project.source_roots())
+        open_paths = {b.path: b for b in self.buffers}
+        err_files = {p for p, ds in self.diagnostics.items() if any(d.is_error for d in ds)}
+        for i in range(vh):
+            idx = self.tree_top + i
+            if idx >= len(nodes):
+                break
+            n = nodes[idx]
+            yy = y0 + 1 + i
+            sel = idx == self.tree_sel
+            rbg = ('panel_sel' if focused else 'panel_sel_inactive') if sel else 'panel_bg'
+            self.put(yy, x0, ' ' * w, t.attr('fg', rbg))
+            x = x0 + 1 + n.depth * 2
+            if n.is_dir:
+                arrow = '▾' if n.path in self.project.expanded else '▸'
+                self.put(yy, x, arrow, t.attr('dim', rbg))
+                is_src = n.path in src_roots
+                excl = self.project.is_excluded(n.path) and n.depth == 1
+                col = 'blue' if is_src else 'keyword' if excl else 'yellow' if n.depth else 'bright'
+                self.put(yy, x + 2, '■', t.attr(col, rbg))
+                label = n.name
+                if n.depth == 0:
+                    label += '  ' + self.short_root()
+                self.put(yy, x + 4, clip(label, max(0, x0 + w - x - 5)), t.attr('white' if sel else 'panel_fg', rbg, 'b' if n.depth == 0 else ''))
+            else:
+                icon, icol = self.file_icon(n.path)
+                self.put(yy, x + 2, icon, t.attr(icol, rbg, 'b'))
+                b = open_paths.get(n.path)
+                name = n.name[:-5] if n.name.endswith('.java') and icon in 'CIER▶' else n.name
+                col = 'red' if n.path in err_files else ('blue' if b and b.modified else ('white' if sel else 'panel_fg'))
+                flags = 'u' if n.path in err_files else ''
+                self.put(yy, x + 4, clip(name, max(0, x0 + w - x - 5)), t.attr(col, rbg, flags))
+
+    def short_root(self):
+        from .util import shorten_home
+        return shorten_home(self.project.root)
+
+    def file_icon(self, path):
+        if path.endswith('.java'):
+            info = self.project.file_info(path)
+            if info and info.types:
+                tp = info.types[0]
+                if run_entry(tp) is not None:
+                    return '▶', 'green'
+                return {'interface': ('I', 'green'), 'enum': ('E', 'yellow'), 'record': ('R', 'blue'),
+                        'annotation': ('@', 'green')}.get(tp.kind, ('C', 'blue'))
+            return 'J', 'blue'
+        if path.endswith('.jar'):
+            return '▤', 'yellow'
+        if path.endswith(('.md', '.txt')):
+            return '≡', 'dim'
+        if path.endswith(('.xml', '.gradle', '.kts', '.properties', '.json', '.yml', '.yaml')):
+            return '⚙', 'dim'
+        if path.endswith(('.w', '.kwld')):
+            return '◆', 'green'
+        return '≡', 'dim'
+
+    # -------------------------------------------------------------- editor view
+    def draw_editor(self):
+        t = self.theme
+        y0, x0, h, w = self.r_editor
+        bg = t.attr('fg', 'bg')
+        for r in range(h):
+            self.put(y0 + r, x0, ' ' * w, bg)
+        self.draw_tabs(y0, x0, w)
+        b = self.buf
+        fb_h = 0
+        cursor = None
+        if self.findbar and b:
+            fb_h = 2 if self.findbar.replace else 1
+            c = self.draw_findbar(y0 + 1, x0, w, b)
+            if self.focus == 'find':
+                cursor = c
+        ty = y0 + 1 + fb_h
+        th = h - 1 - fb_h
+        if not b:
+            self.draw_empty_editor(ty, x0, th, w)
+            return cursor
+        n = len(b.lines)
+        gw = len(str(n)) + 4
+        self.gutter_w = gw
+        tx = x0 + gw
+        tw = max(1, w - gw - 1)
+        self.text_rect = (ty, tx, th, tw)
+        if self.follow_caret:
+            self.ensure_visible(b, th, tw)
+        b.top = max(0, min(b.top, max(0, n - 1)))
+        sel = b.sel()
+        matches = []
+        if self.findbar:
+            matches = self.findbar.compute(b)
+        match_by_line = {}
+        for m in matches:
+            if b.top <= m[0] < b.top + th:
+                match_by_line.setdefault(m[0], []).append(m)
+        diag_by_line = {}
+        for d in b.diags:
+            diag_by_line.setdefault(d.row, []).append(d)
+        braces = self.brace_match(b)
+        run_rows = {}
+        if b.is_java and self.intel:
+            info = self.intel.file_context_lazy(b)
+            for tp in info.all_types():
+                m = run_entry(tp)
+                if m is not None:
+                    run_rows[m.line] = tp
+                    run_rows.setdefault(tp.line, tp)
+        gbg = t.attr('line_no', 'gutter_bg')
+        for r in range(th):
+            li = b.top + r
+            y = ty + r
+            self.put(y, x0, ' ' * gw, gbg)
+            if li >= n:
+                continue
+            is_cur = li == b.row
+            num = str(li + 1).rjust(gw - 4)
+            self.put(y, x0 + 2, num, t.attr('line_no_cur' if is_cur else 'line_no', 'gutter_bg'))
+            ds = diag_by_line.get(li)
+            if li in run_rows:
+                self.put(y, x0, '▶', t.attr('green', 'gutter_bg', 'b'))
+                self.click.append((y, x0, x0 + 2, lambda tp=run_rows[li]: self.run_type_from_gutter(tp)))
+            elif ds:
+                err = any(d.is_error for d in ds)
+                self.put(y, x0, '●' if err else '▲', t.attr('red' if err else 'warning', 'gutter_bg'))
+            self.draw_text_line(b, li, y, tx, tw, is_cur, sel, match_by_line.get(li), ds, braces)
+        self.draw_scrollbar(b, ty, x0 + w - 1, th)
+        # inspection widget
+        errs = sum(1 for d in b.diags if d.is_error)
+        warns = len(b.diags) - errs
+        if b.is_java:
+            if errs or warns:
+                s = ''
+                if errs:
+                    s += ' ● %d' % errs
+                if warns:
+                    s += ' ▲ %d' % warns
+                s += ' '
+                self.put(ty, x0 + w - 1 - swidth(s), s, t.attr('red' if errs else 'warning', 'bg', 'b'))
+                self.click.append((ty, x0 + w - 1 - swidth(s), x0 + w - 1, lambda: self.show_bottom('Problems')))
+            elif self.analyzer and not self.analyzer.running and not self.analyzer.error and b.path in self.analyzed_paths():
+                self.put(ty, x0 + w - 4, ' ✓ ', t.attr('green', 'bg', 'b'))
+        if self.focus == 'editor':
+            cy = ty + b.row - b.top
+            cx = tx + vcol(b.lines[b.row], b.col) - b.hscroll
+            if ty <= cy < ty + th and tx <= cx < tx + tw + 1:
+                cursor = (cy, cx)
+        return cursor
+
+    def analyzed_paths(self):
+        return getattr(self, '_analyzed', set())
+
+    def draw_tabs(self, y, x0, w):
+        t = self.theme
+        self.put(y, x0, ' ' * w, t.attr('fg', 'tab_bg'))
+        if not self.buffers:
+            return
+        tabs = []
+        for i, b in enumerate(self.buffers):
+            icon, col = self.file_icon(b.path) if b.path else ('≡', 'dim')
+            name = b.name + (' *' if b.modified else '')
+            tabs.append((i, icon, col, name))
+        widths = [swidth(n) + 7 for _, _, _, n in tabs]
+        start = 0
+        while sum(widths[start:self.cur + 1]) > w and start < self.cur:
+            start += 1
+        x = x0
+        for i, icon, col, name in tabs[start:]:
+            tw = swidth(name) + 7
+            if x + tw > x0 + w:
+                self.put(y, x0 + w - 2, '»', t.attr('dim', 'tab_bg'))
+                break
+            active = i == self.cur
+            bg = 'tab_active_bg' if active else 'tab_bg'
+            errs = self.buffers[i].diags and any(d.is_error for d in self.buffers[i].diags)
+            self.put(y, x, ' ' * tw, t.attr('fg', bg))
+            self.put(y, x + 1, icon, t.attr(col, bg, 'b'))
+            self.put(y, x + 3, name, t.attr('red' if errs else ('white' if active else 'panel_fg'), bg, 'u' if active else ''))
+            self.put(y, x + tw - 3, '×', t.attr('dim', bg))
+            self.click.append((y, x, x + tw - 3, lambda i=i: self.switch_tab(i)))
+            self.click.append((y, x + tw - 3, x + tw, lambda i=i: self.close_tab(i)))
+            x += tw
+            self.put(y, x - 1, '│', t.attr('border', 'tab_bg'))
+
+    def draw_empty_editor(self, y, x, h, w):
+        t = self.theme
+        hints = [('Search Everywhere / Go to Class', 'Ctrl+N'), ('Recent Files', 'Ctrl+E'),
+                 ('Project View', 'Alt+1'), ('New Java Class', 'Alt+Insert'), ('Main Menu', 'F10'),
+                 ('Run', 'Shift+F10 / F5'), ('Keymap Reference', 'Help menu')]
+        yy = y + max(1, (h - len(hints) * 2) // 2)
+        for label, key in hints:
+            s = '%s  %s' % (label, key)
+            xx = x + max(0, (w - swidth(s)) // 2)
+            self.put(yy, xx, label, t.attr('dim', 'bg'))
+            self.put(yy, xx + swidth(label) + 2, key, t.attr('accent', 'bg'))
+            yy += 2
+
+    def draw_findbar(self, y, x0, w, b):
+        t = self.theme
+        fb = self.findbar
+        bgk = 'header_bg'
+        self.put(y, x0, ' ' * w, t.attr('fg', bgk))
+        matches = fb.compute(b)
+        cur_idx = self.current_match_index(b, matches)
+        info = fb.error or ('%d/%d' % (cur_idx + 1, len(matches)) if matches and cur_idx >= 0 else
+                            '%d results' % len(matches) if fb.find.text else '')
+        opts = '%s %s %s' % ('[Cc]' if fb.case else ' Cc ', '[W]' if fb.words else ' W ', '[.*]' if fb.regex else ' .* ')
+        fw = max(10, min(40, w - 40))
+        self.put(y, x0 + 1, '⌕', t.attr('dim', bgk))
+        focused = self.focus == 'find'
+        c1 = fb.find.draw(self, y, x0 + 3, fw, t.attr('bright', 'bg'), t.attr('white', 'selection'))
+        self.put(y, x0 + 4 + fw, opts, t.attr('dim', bgk))
+        self.put(y, x0 + 5 + fw + len(opts), info, t.attr('red' if (fb.find.text and not matches) else 'fg', bgk))
+        hint = '↑↓/F3 next  Alt+C/W/X  Esc'
+        self.put(y, x0 + w - len(hint) - 1, hint, t.attr('dim', bgk))
+        cursor = (y, c1) if focused and fb.field == 0 else None
+        if fb.replace:
+            self.put(y + 1, x0, ' ' * w, t.attr('fg', bgk))
+            self.put(y + 1, x0 + 1, '⇄', t.attr('dim', bgk))
+            c2 = fb.repl.draw(self, y + 1, x0 + 3, fw, t.attr('bright', 'bg'), t.attr('white', 'selection'))
+            self.put(y + 1, x0 + 4 + fw, 'Enter: Replace   Alt+A: Replace All   Tab: switch field', t.attr('dim', bgk))
+            if focused and fb.field == 1:
+                cursor = (y + 1, c2)
+        return cursor
+
+    def current_match_index(self, b, matches):
+        s = b.sel()
+        for i, (r, c1, c2) in enumerate(matches):
+            if s and s[0] == (r, c1) and s[1] == (r, c2):
+                return i
+        return -1
+
+    def ensure_visible(self, b, th, tw):
+        if b.row < b.top:
+            b.top = b.row
+        elif b.row >= b.top + th:
+            b.top = b.row - th + 1
+        vc = vcol(b.lines[b.row], b.col)
+        if vc < b.hscroll:
+            b.hscroll = max(0, vc - 8)
+        elif vc >= b.hscroll + tw:
+            b.hscroll = vc - tw + 8
+
+    def brace_match(self, b):
+        line = b.lines[b.row]
+        cands = []
+        if b.col < len(line) and line[b.col] in '()[]{}':
+            cands.append(b.col)
+        if b.col > 0 and line[b.col - 1] in '()[]{}':
+            cands.append(b.col - 1)
+        for c in cands:
+            kind = b.hl.kind_at(b.row, c + 1)
+            if kind in ('string', 'comment', 'doc'):
+                continue
+            ch = line[c]
+            pairs = {'(': ')', '[': ']', '{': '}'}
+            if ch in pairs:
+                other = self._scan(b, b.row, c, ch, pairs[ch], 1)
+            else:
+                opener = {v: k for k, v in pairs.items()}[ch]
+                other = self._scan(b, b.row, c, ch, opener, -1)
+            return {(b.row, c): bool(other), **({other: True} if other else {})}
+        return {}
+
+    def _scan(self, b, row, col, ch, target, d):
+        depth = 0
+        r = row
+        limit = 3000
+        first = True
+        while 0 <= r < len(b.lines) and limit > 0:
+            limit -= 1
+            toks = [tk for tk in b.hl.tokens(r) if tk[2] == 'op']
+            if d < 0:
+                toks = reversed(toks)
+            for s, e, k in toks:
+                if first and ((d > 0 and s < col) or (d < 0 and s > col)):
+                    continue
+                c = b.lines[r][s]
+                if c == ch:
+                    depth += 1
+                elif c == target:
+                    depth -= 1
+                    if depth == 0:
+                        return (r, s)
+            first = False
+            r += d
+        return None
+
+    def draw_text_line(self, b, li, y, x, w, is_cur, sel, matches, diags, braces):
+        t = self.theme
+        line = b.lines[li]
+        n = len(line)
+        base_bg = 'cur_line' if is_cur and not sel and self.focus == 'editor' else 'bg'
+        fg = ['fg'] * (n + 1)
+        fl = [''] * (n + 1)
+        bg = [base_bg] * (n + 1)
+        for s, e, k in b.hl.tokens(li):
+            st = TOKSTYLE.get(k, ('fg', ''))
+            f, f2 = st
+            if k in ('comment', 'doc') and ('TODO' in line[s:e] or 'FIXME' in line[s:e]):
+                f, f2 = 'todo', 'i'
+            for i in range(s, min(e, n)):
+                fg[i] = f
+                fl[i] = f2
+        if matches:
+            for r, c1, c2 in matches:
+                for i in range(c1, min(c2, n)):
+                    bg[i] = 'search_bg'
+        if sel:
+            (r1, c1), (r2, c2) = sel
+            if r1 <= li <= r2:
+                a = c1 if li == r1 else 0
+                e = c2 if li == r2 else n + 1
+                for i in range(a, min(e, n + 1)):
+                    bg[i] = 'selection'
+        if diags:
+            for d in diags:
+                a = min(d.col, n)
+                e = min(max(a + 1, d.col + d.length), n + 1)
+                for i in range(a, e):
+                    if d.is_error:
+                        fg[i] = 'error'
+                        fl[i] = 'u'
+                    else:
+                        bg[i] = 'warning_bg' if bg[i] in ('bg', 'cur_line') else bg[i]
+                        fl[i] = 'u'
+        for (r, c), ok in braces.items():
+            if r == li and c < n:
+                bg[c] = 'brace_bg' if ok else 'error_bg'
+                fl[c] = 'b'
+        left = b.hscroll
+        v = 0
+        sx_end = x + w
+        run_text, run_attr, run_x = [], None, None
+
+        def flush():
+            if run_text:
+                self.put(y, run_x, ''.join(run_text), run_attr)
+        for i in range(n):
+            ch = line[i]
+            wdt = TAB - v % TAB if ch == '\t' else cw(ch)
+            if v + wdt <= left:
+                v += wdt
+                continue
+            sx = x + v - left
+            if sx >= sx_end:
+                break
+            disp = ' ' * wdt if ch == '\t' else ch
+            if sx < x:
+                disp = ' ' * (sx + wdt - x)
+                sx = x
+            if sx + swidth(disp) > sx_end:
+                disp = ' ' * (sx_end - sx)
+            a = t.attr(fg[i], bg[i], fl[i])
+            if a != run_attr or run_x is None:
+                flush()
+                run_text, run_attr, run_x = [disp], a, sx
+            else:
+                run_text.append(disp)
+            v += wdt
+        flush()
+        endx = x + max(0, v - left)
+        if endx < sx_end:
+            eol_bg = bg[n]
+            if eol_bg == 'selection':
+                self.put(y, endx, ' ', t.attr('fg', 'selection'))
+                endx += 1
+            if base_bg == 'cur_line' and endx < sx_end:
+                self.put(y, endx, ' ' * (sx_end - endx), t.attr('fg', 'cur_line'))
+            if diags and n == 0 or (diags and any(d.col >= n for d in diags) and endx < sx_end):
+                if any(d.is_error and d.col >= n for d in diags):
+                    self.put(y, max(x, endx), ' ', t.attr('fg', 'error_bg'))
+
+    def draw_scrollbar(self, b, y, x, h):
+        t = self.theme
+        n = len(b.lines)
+        for r in range(h):
+            self.put(y + r, x, ' ', t.attr('dim', 'bg'))
+        if n > h:
+            th = max(1, h * h // n)
+            top = (h - th) * b.top // max(1, n - h)
+            for r in range(th):
+                self.put(y + top + r, x, '▐', t.attr('border', 'bg'))
+        marks = {}
+        for d in b.diags:
+            yy = d.row * h // max(n, 1) if n > h else d.row
+            if 0 <= yy < h:
+                marks[yy] = marks.get(yy) or d.is_error
+        for yy, err in marks.items():
+            self.put(y + yy, x, '▬' if True else '-', t.attr('red' if err else 'warning', 'bg'))
+
+    # ---------------------------------------------------------- bottom panel
+    def draw_bottom(self):
+        t = self.theme
+        y0, x0, h, w = self.r_bottom
+        focused = self.focus == 'bottom'
+        bgk = 'panel_bg'
+        for r in range(h):
+            self.put(y0 + r, x0, ' ' * w, t.attr('fg', bgk))
+        self.put(y0, x0, '─' * w, t.attr('border', 'header_bg' if focused else bgk))
+        self.put(y0, x0, ' ' * w, t.attr('fg', 'header_bg' if focused else bgk))
+        x = x0 + 1
+        for name in BOTTOM_TABS:
+            label = ' %s %s ' % (BOTTOM_ICONS[name], name)
+            cnt = ''
+            if name == 'Problems':
+                e = sum(1 for ds in self.diagnostics.values() for d in ds if d.is_error)
+                cnt = ' %d' % e if e else ''
+            if name == 'Run' and self.run_session and self.run_session.alive:
+                label = ' ▶ Run● '
+            active = name == self.bottom_tab
+            a = t.attr('white' if active else 'panel_fg', 'tab_active_bg' if active else ('header_bg' if focused else bgk), 'b' if active else '')
+            self.put(y0, x, label + cnt, a)
+            self.click.append((y0, x, x + swidth(label + cnt), lambda n=name: self.show_bottom(n, focus=True)))
+            x += swidth(label + cnt) + 1
+        btns = []
+        if self.bottom_tab == 'Run':
+            btns = [(' ⟳ Rerun ', self.action_rerun), (' ■ Stop ', self.action_stop), (' ⌫ Clear ', self.run_console.clear)]
+        btns.append((' — ', self.hide_bottom))
+        bx = x0 + w - sum(swidth(s) for s, _ in btns) - 1
+        for s, cb in btns:
+            if bx > x:
+                self.put(y0, bx, s, t.attr('dim', 'header_bg' if focused else bgk))
+                self.click.append((y0, bx, bx + swidth(s), cb))
+            bx += swidth(s)
+        body = (y0 + 1, x0, h - 1, w)
+        tab = self.bottom_tab
+        if tab == 'Run':
+            return self.draw_console(body)
+        if tab == 'Terminal':
+            return self.draw_terminal(body)
+        self.draw_list(tab, body)
+        return None
+
+    def draw_console(self, rect):
+        t = self.theme
+        y0, x0, h, w = rect
+        lines = self.run_console.snapshot()
+        alive = self.run_session and self.run_session.alive
+        if not lines and not alive:
+            self.put(y0 + 1, x0 + 2, 'Nothing is running. Press Shift+F10 / F5 to run the current file.', t.attr('dim', 'panel_bg', 'i'))
+            return None
+        # wrap lines, walking back from the end only as far as the viewport needs
+        def wrap(segs):
+            out, cur, used = [], [], 0
+            for kind, text in segs:
+                while text:
+                    room = w - 2 - used
+                    if room <= 0:
+                        out.append(cur)
+                        cur, used = [], 0
+                        room = w - 2
+                    part = clip(text, room) or text[0]
+                    cur.append((kind, part))
+                    used += swidth(part)
+                    text = text[len(part):]
+            out.append(cur)
+            return out
+        need = h + self.run_scroll + 1
+        rows = []
+        tail = []
+        if alive:
+            if lines and self.run_console.partial:
+                lines = lines[:-1] + [lines[-1] + [('in', self.run_input)]]
+            else:
+                tail = [[('in', self.run_input)]]
+        for li in range(len(lines) - 1, -1, -1):
+            rows[:0] = [(li, r) for r in wrap(lines[li])]
+            if len(rows) >= need:
+                break
+        rows += [(len(lines), r) for r in tail]
+        if self.run_scroll and len(rows) < h + self.run_scroll:
+            self.run_scroll = max(0, len(rows) - h)
+        maxscroll = max(0, len(rows) - h)
+        self.run_scroll = max(0, min(self.run_scroll, maxscroll))
+        start = max(0, len(rows) - h - self.run_scroll)
+        colors = {'out': 'fg', 'err': 'red', 'sys': 'dim', 'in': 'stdin'}
+        cursor = None
+        for i in range(h):
+            idx = start + i
+            if idx >= len(rows):
+                break
+            li, segs = rows[idx]
+            x = x0 + 1
+            text_all = ''.join(s[1] for s in segs)
+            link = LINK_RE.search(text_all)
+            for kind, text in segs:
+                flags = 'u' if link and kind in ('err', 'out') and LINK_RE.search(text) else ''
+                col = colors.get(kind, 'fg')
+                if flags:
+                    col = 'link'
+                self.put(y0 + i, x, text, t.attr(col, 'panel_bg', flags))
+                x += swidth(text)
+            if link:
+                self.click.append((y0 + i, x0, x0 + w, lambda m=link: self.open_link(m)))
+            if idx == len(rows) - 1 and alive and self.focus == 'bottom':
+                cursor = (y0 + i, min(x, x0 + w - 1))
+        if self.run_scroll:
+            self.put(y0, x0 + w - 18, ' ↓ %d more lines ' % self.run_scroll, t.attr('yellow', 'panel_bg'))
+        return cursor
+
+    def draw_terminal(self, rect):
+        t = self.theme
+        y0, x0, h, w = rect
+        if self.terminal is None:
+            from .terminal import TerminalSession
+            self.terminal = TerminalSession(self, self.project.root)
+            try:
+                self.terminal.start(max(10, w - 2), max(3, h))
+            except OSError as e:
+                self.put(y0, x0 + 1, 'Cannot start shell: %s' % e, t.attr('red', 'panel_bg'))
+                return None
+        term = self.terminal
+        term.resize(max(10, w - 2), max(3, h))
+        with term.lock:
+            lines = [list(l) for l in term.emu.lines]
+            cy, cx = term.emu.cy, term.emu.cx
+        total = len(lines)
+        term.scroll = max(0, min(term.scroll, max(0, total - h)))
+        start = max(0, total - h - term.scroll)
+        cursor = None
+        for i in range(h):
+            idx = start + i
+            if idx >= total:
+                break
+            x = x0 + 1
+            line = lines[idx]
+            j = 0
+            while j < len(line) and x < x0 + w - 1:
+                ch, style = line[j]
+                k = j
+                text = []
+                while k < len(line) and line[k][1] == style:
+                    text.append(line[k][0])
+                    k += 1
+                s = ''.join(text)
+                if style:
+                    color, bold = style
+                    fgc = ansi_hex(color) if color is not None else 'fg'
+                    a = t.attr(fgc, 'panel_bg', 'b' if bold else '')
+                else:
+                    a = t.attr('fg', 'panel_bg')
+                self.put(y0 + i, x, s, a, w=x0 + w - 1 - x)
+                x += swidth(s)
+                j = k
+            if idx == cy and self.focus == 'bottom' and term.scroll == 0:
+                cursor = (y0 + i, min(x0 + 1 + cx, x0 + w - 1))
+        return cursor
+
+    def draw_list(self, tab, rect):
+        t = self.theme
+        y0, x0, h, w = rect
+        items = self.lists.get(tab, [])
+        if tab == 'Find' and self.find_title:
+            self.put(y0, x0 + 1, clip(self.find_title, w - 2), t.attr('bright', 'panel_bg', 'b'))
+            y0 += 1
+            h -= 1
+        if not items:
+            msg = {'Problems': 'No problems found' + (' (analysis running…)' if self.analyzer and self.analyzer.running else ''),
+                   'Build': 'Build output will appear here (Ctrl+F9 to build).',
+                   'Find': 'Use Alt+F7 (Find Usages) or Alt+Shift+F (Find in Files).',
+                   'TODO': 'No TODO items found.'}.get(tab, '')
+            self.put(y0 + 1, x0 + 2, msg, t.attr('dim', 'panel_bg', 'i'))
+            return
+        sel = self.list_sel[tab] = max(0, min(self.list_sel[tab], len(items) - 1))
+        top = self.list_top[tab]
+        if sel < top:
+            top = sel
+        if sel >= top + h:
+            top = sel - h + 1
+        self.list_top[tab] = top
+        focused = self.focus == 'bottom'
+        for i in range(h):
+            idx = top + i
+            if idx >= len(items):
+                break
+            segs, target = items[idx]
+            is_sel = idx == sel
+            rbg = ('panel_sel' if focused else 'panel_sel_inactive') if is_sel else 'panel_bg'
+            self.put(y0 + i, x0, ' ' * w, t.attr('fg', rbg))
+            x = x0 + 1
+            for text, col, flags in segs:
+                self.put(y0 + i, x, text, t.attr('white' if is_sel and col in ('fg', 'panel_fg') else col, rbg, flags), w=x0 + w - x)
+                x += swidth(text)
+            self.click.append((y0 + i, x0, x0 + w, lambda tab=tab, idx=idx: self.list_click(tab, idx)))
+
+    def draw_status(self):
+        t = self.theme
+        y = self.H - 1
+        self.put(y, 0, ' ' * self.W, t.attr('panel_fg', 'status_bg'))
+        b = self.buf
+        right_parts = []
+        if self.analyzer and self.analyzer.running:
+            right_parts.append('⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏'[self.spinner % 10] + ' Analyzing')
+        if self.build_running:
+            right_parts.append('⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏'[self.spinner % 10] + ' Building')
+        if self.intel and not self.intel.loaded and not self.intel.helper.error:
+            right_parts.append('Indexing JDK…')
+        if b:
+            right_parts.append('%d:%d' % (b.row + 1, b.col + 1))
+            s = b.sel()
+            if s:
+                chars = len(b.get_range(*s))
+                right_parts[-1] += ' (%d chars)' % chars
+            right_parts += ['LF' if b.eol == '\n' else 'CRLF', b.encoding.upper(), '4 spaces']
+        if self.java_version:
+            right_parts.append('Java ' + self.java_version.split('.')[0] if not self.java_version.startswith('1.') else self.java_version)
+        right = '  '.join(right_parts) + ' '
+        rx = self.W - swidth(right)
+        self.put(y, rx, right, t.attr('panel_fg', 'status_bg'))
+        # left: buttons for tool windows + message
+        x = 1
+        if not self.bottom_visible:
+            for name in ('Run', 'Problems', 'Terminal'):
+                s = '%s %s' % (BOTTOM_ICONS[name], name)
+                self.put(y, x, s, t.attr('dim', 'status_bg'))
+                self.click.append((y, x, x + swidth(s), lambda n=name: self.show_bottom(n, focus=True)))
+                x += swidth(s) + 2
+        msg, col = '', 'panel_fg'
+        if self.status_text and time.time() - self.status_time < 8:
+            msg, col = self.status_text, ('red' if self.status_err else 'panel_fg')
+        elif b and b.diags:
+            here = [d for d in b.diags if d.row == b.row]
+            if here:
+                here.sort(key=lambda d: (not d.is_error, abs(d.col - b.col)))
+                d = here[0]
+                msg, col = d.first_line(), 'red' if d.is_error else 'warning'
+        if not msg and not self.status_text:
+            msg, col = 'F10 menu · Ctrl+N go to class · Ctrl+Space complete · Alt+Enter fix · Shift+F10/F5 run', 'dim'
+        self.put(y, x, clip(msg, max(0, rx - x - 2)), t.attr(col, 'status_bg'))
+
+    # ------------------------------------------------------------- input
+    def handle_key(self, k):
+        if k == 'Resize':
+            curses.update_lines_cols()
+            self.H, self.W = self.scr.getmaxyx()
+            return
+        if k == 'Mouse':
+            self.handle_mouse()
+            return
+        if self.popups:
+            top = self.popups[-1]
+            consumed = top.key(self, k)
+            self.popups = [p for p in self.popups if not p.done]
+            if consumed:
+                return
+            if isinstance(k, str) and k in self.MENU_KEYS and not self.popups:
+                pass
+            else:
+                return
+        if not self.project:
+            self.welcome_key(k)
+            return
+        if self.completion and self.focus == 'editor':
+            if self.completion_key(k):
+                return
+        if self.focus == 'find' and self.findbar:
+            if self.find_key(k):
+                return
+        if self.focus == 'bottom' and self.bottom_tab == 'Terminal' and self.terminal:
+            if self.terminal_key(k):
+                return
+        fn = self.global_keymap().get(k) if isinstance(k, str) else None
+        if fn:
+            fn()
+            return
+        if self.focus == 'editor':
+            self.editor_key(k)
+        elif self.focus == 'project':
+            self.project_key(k)
+        elif self.focus == 'bottom':
+            self.bottom_key(k)
+        elif self.focus == 'find':
+            self.focus = 'editor'
+            self.editor_key(k)
+
+    MENU_KEYS = {'M-f': 0, 'M-e': 1, 'M-v': 2, 'M-n': 3, 'M-c': 4, 'M-b': 5, 'M-u': 6, 'M-r': 6, 'M-h': 7}
+
+    def global_keymap(self):
+        km = {
+            'C-q': self.action_exit, 'C-s': self.save_all, 'M-1': self.toggle_project,
+            'M-4': lambda: self.toggle_bottom('Run'), 'M-6': lambda: self.toggle_bottom('Problems'),
+            'M-F12': lambda: self.toggle_bottom('Terminal'), 'M-t': lambda: self.toggle_bottom('Terminal'),
+            'M-0': lambda: self.toggle_bottom('Build'), 'M-3': lambda: self.toggle_bottom('Find'),
+            'M-2': lambda: self.toggle_bottom('TODO'),
+            'F10': lambda: self.open_menu(0), 'C-n': self.goto_class, 'C-e': self.recent_files_popup,
+            'C-F12': self.file_structure, 'C-g': self.goto_line, 'C-F9': self.action_build, 'F9': self.action_build,
+            'S-F10': self.action_run, 'F5': self.action_run, 'M-S-F10': self.choose_run_config, 'F6': self.choose_run_config,
+            'C-F2': self.action_stop, 'C-F5': self.action_rerun, 'M-S-f': self.find_in_files,
+            'M-F7': self.find_usages, 'C-M-Left': self.nav_go_back, 'C-M-Right': self.nav_go_forward,
+            'M-Left': lambda: self.switch_tab(self.cur - 1), 'M-Right': lambda: self.switch_tab(self.cur + 1),
+            'C-F4': lambda: self.close_tab(self.cur), 'S-Esc': self.hide_active_tool, 'M-F1': self.select_in_project,
+            'F1': self.show_keymap, 'S-F1': self.show_keymap,
+        }
+        for key, idx in self.MENU_KEYS.items():
+            km[key] = (lambda i=idx: self.open_menu(i))
+        if self.focus == 'bottom' and self.bottom_tab == 'Terminal':
+            km = {k: v for k, v in km.items() if k.startswith(('M-', 'F', 'S-F', 'C-F', 'S-Esc', 'C-M-')) or k == 'C-q'}
+        return km
+
+    def welcome_key(self, k):
+        items = getattr(self, 'welcome_items', [])
+        if k == 'C-q' or k == 'Esc':
+            self.quit = True
+        elif k == 'Up':
+            self.welcome_sel = max(0, self.welcome_sel - 1)
+        elif k == 'Down':
+            self.welcome_sel = min(len(items) - 1, self.welcome_sel + 1)
+        elif k == 'Enter':
+            self.welcome_activate(self.welcome_sel)
+        elif k in ('n', 'N'):
+            self.new_project_dialog()
+        elif k in ('o', 'O'):
+            self.open_project_dialog()
+
+    def welcome_activate(self, i):
+        items = getattr(self, 'welcome_items', [])
+        if not (0 <= i < len(items)):
+            return
+        v = items[i][2]
+        if v == 'new':
+            self.new_project_dialog()
+        elif v == 'open':
+            self.open_project_dialog()
+        else:
+            self.open_project(v)
+
+    def completion_key(self, k):
+        c = self.completion
+        if k in ('Up', 'C-p'):
+            c.move(-1)
+        elif k in ('Down', 'C-n'):
+            c.move(1)
+        elif k == 'PgUp':
+            c.sel = max(0, c.sel - 10)
+        elif k == 'PgDn':
+            c.sel = min(len(c.items) - 1, c.sel + 10)
+        elif k in ('Enter', 'Tab'):
+            self.accept_completion(c.items[c.sel], replace_word=(k == 'Tab'))
+        elif k == 'Esc':
+            self.completion = None
+        else:
+            return False
+        return True
+
+    def find_key(self, k):
+        fb = self.findbar
+        b = self.buf
+        if b is None:
+            return False
+        if k == 'Esc':
+            self.findbar = None
+            self.focus = 'editor'
+            return True
+        if k in ('Enter', 'F3', 'Down') and not (fb.replace and fb.field == 1 and k == 'Enter'):
+            self.find_next(1)
+            return True
+        if k in ('S-F3', 'Up', 'S-Enter'):
+            self.find_next(-1)
+            return True
+        if k == 'Enter' and fb.field == 1:
+            self.replace_current()
+            return True
+        if k in ('Tab', 'S-Tab') and fb.replace:
+            fb.field = 1 - fb.field
+            return True
+        if k == 'M-c':
+            fb.case = not fb.case
+        elif k == 'M-x':
+            fb.regex = not fb.regex
+        elif k == 'M-w':
+            fb.words = not fb.words
+        elif k == 'M-a' and fb.replace:
+            self.replace_all()
+            return True
+        elif k in ('C-f', 'C-r'):
+            fb.replace = fb.replace or k == 'C-r'
+            fb.field = 0
+            return True
+        else:
+            edit = fb.find if fb.field == 0 else fb.repl
+            if not edit.key(k):
+                return False
+            if fb.field == 1:
+                return True
+        fb.key_cache = None
+        matches = fb.compute(b)
+        if matches:
+            pos = (b.sel()[0] if b.sel() else (b.row, b.col))
+            for r, c1, c2 in matches:
+                if (r, c1) >= pos:
+                    self.select_match(r, c1, c2)
+                    break
+            else:
+                self.select_match(*matches[0])
+        return True
+
+    def terminal_key(self, k):
+        from .terminal import key_to_bytes
+        if k == 'Esc':
+            self.focus = 'editor'
+            return True
+        term = self.terminal
+        if k in ('S-PgUp', 'S-Up'):
+            term.scroll += 5 if k == 'S-PgUp' else 1
+            return True
+        if k in ('S-PgDn', 'S-Down'):
+            term.scroll = max(0, term.scroll - (5 if k == 'S-PgDn' else 1))
+            return True
+        if isinstance(k, str) and k in self.global_keymap():
+            return False
+        if not term.alive:
+            if k == 'Enter':
+                y0, x0, h, w = self.r_bottom
+                term.start(max(10, w - 2), max(3, h - 1))
+            return True
+        data = key_to_bytes(k)
+        if data is not None:
+            term.scroll = 0
+            term.write(data)
+            return True
+        return False
+
+    # -------------------------------------------------------------- mouse
+    def handle_mouse(self):
+        try:
+            _, x, y, _, bstate = curses.getmouse()
+        except curses.error:
+            return
+        B4 = getattr(curses, 'BUTTON4_PRESSED', 0)
+        B5 = getattr(curses, 'BUTTON5_PRESSED', 0x200000)
+        press = bstate & (curses.BUTTON1_PRESSED | curses.BUTTON1_CLICKED)
+        dbl = bstate & curses.BUTTON1_DOUBLE_CLICKED
+        if press:
+            now = time.time()
+            lx, ly, lt = self.last_click
+            if (lx, ly) == (x, y) and now - lt < 0.4:
+                dbl = True
+                self.last_click = (x, y, 0.0)
+            else:
+                self.last_click = (x, y, now)
+        if self.popups:
+            self.popups[-1].mouse(self, y, x, bstate)
+            self.popups = [p for p in self.popups if not p.done]
+            return
+        if not self.project:
+            if press or dbl:
+                for ry, x1, x2, cb in self.click:
+                    if ry == y and x1 <= x < x2:
+                        cb()
+                        return
+            return
+        if self.completion:
+            cy, cx, ch, cw_ = self.completion.rect
+            if cy <= y < cy + ch and cx <= x < cx + cw_:
+                if press or dbl:
+                    idx = self.completion.top + y - cy
+                    if 0 <= idx < len(self.completion.items):
+                        self.completion.sel = idx
+                        self.accept_completion(self.completion.items[idx])
+                elif bstate & B4:
+                    self.completion.move(-1)
+                elif bstate & B5:
+                    self.completion.move(1)
+                return
+            if press:
+                self.completion = None
+        if bstate & (B4 | B5):
+            d = -3 if bstate & B4 else 3
+            self.scroll_at(y, x, d)
+            return
+        motion = bstate & curses.REPORT_MOUSE_POSITION
+        if bstate & curses.BUTTON1_RELEASED:
+            if self.mouse_down and self.mouse_down[0] == 'editor':
+                self.editor_click(y, x, drag=True)
+            self.mouse_down = None
+            return
+        if motion and self.mouse_down:
+            if self.mouse_down[0] == 'editor':
+                self.editor_click(y, x, drag=True)
+            elif self.mouse_down[0] == 'split':
+                self.project_w = max(16, min(self.W - 30, x))
+            elif self.mouse_down[0] == 'hsplit':
+                self.bottom_h = max(4, min(self.H - 8, self.H - 1 - y))
+            return
+        if not (press or dbl):
+            return
+        for ry, x1, x2, cb in self.click:
+            if ry == y and x1 <= x < x2:
+                cb()
+                return
+        py, px, ph, pw = self.r_project
+        if pw and x == px + pw and py <= y < py + ph:
+            self.mouse_down = ('split',)
+            return
+        by, bx, bh, bw = self.r_bottom
+        if bh and y == by:
+            self.mouse_down = ('hsplit',)
+            return
+        if pw and py <= y < py + ph and px <= x < px + pw:
+            self.focus = 'project'
+            idx = self.tree_top + (y - py - 1)
+            if 0 <= idx < len(self.tree_nodes):
+                n = self.tree_nodes[idx]
+                was = self.tree_sel == idx
+                self.tree_sel = idx
+                arrow_x = px + 1 + n.depth * 2
+                if n.is_dir and (x <= arrow_x + 1 or dbl or was):
+                    self.toggle_dir(n.path)
+                elif not n.is_dir and (dbl or was):
+                    self.open_file(n.path)
+            return
+        ey, ex, eh, ew = self.r_editor
+        if ey < y < ey + eh and ex <= x < ex + ew:
+            if self.findbar and y <= ey + (2 if self.findbar.replace else 1):
+                self.focus = 'find'
+                return
+            self.focus = 'editor'
+            ctrl = bstate & getattr(curses, 'BUTTON_CTRL', 0)
+            shift = bstate & getattr(curses, 'BUTTON_SHIFT', 0)
+            self.editor_click(y, x, shift=bool(shift))
+            if dbl:
+                self.select_word()
+            elif ctrl:
+                self.goto_declaration()
+            else:
+                self.mouse_down = ('editor',)
+            return
+        if bh and by < y < by + bh:
+            self.focus = 'bottom'
+
+    def scroll_at(self, y, x, d):
+        py, px, ph, pw = self.r_project
+        by, bx, bh, bw = self.r_bottom
+        if pw and py <= y < py + ph and x < px + pw:
+            self.tree_top = max(0, self.tree_top + d)
+            self.tree_sel = max(self.tree_top, min(self.tree_sel, self.tree_top + ph - 2))
+        elif bh and by <= y < by + bh:
+            if self.bottom_tab == 'Run':
+                self.run_scroll = max(0, self.run_scroll - d)
+            elif self.bottom_tab == 'Terminal' and self.terminal:
+                self.terminal.scroll = max(0, self.terminal.scroll - d)
+            else:
+                tab = self.bottom_tab
+                self.list_sel[tab] = max(0, self.list_sel[tab] + d)
+        elif self.buf:
+            b = self.buf
+            b.top = max(0, min(len(b.lines) - 1, b.top + d))
+            self.follow_caret = False
+
+    def editor_click(self, y, x, shift=False, drag=False):
+        b = self.buf
+        if not b:
+            return
+        ty, tx, th, tw = self.text_rect
+        r = b.top + max(0, min(y - ty, th - 1))
+        r = max(0, min(r, len(b.lines) - 1))
+        if x < tx:
+            c = 0
+        else:
+            c = col_from_vcol(b.lines[r], x - tx + b.hscroll)
+        self.completion = None
+        if drag:
+            if b.anchor is None:
+                b.anchor = (b.row, b.col)
+            b.row, b.col = r, c
+        else:
+            b.move_to(r, c, select=shift)
+        self.follow_caret = True

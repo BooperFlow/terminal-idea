@@ -1,0 +1,78 @@
+#!/bin/sh
+# AppRun for Terminal IDEA: bundled Python + Java runtime, no system dependencies besides glibc.
+HERE="$(dirname "$(readlink -f "$0")")"
+SELF="${APPIMAGE:-$HERE/AppRun}"
+
+install_desktop() {
+    if [ -z "$APPIMAGE" ]; then
+        echo "--install works only when started as an .AppImage file" >&2
+        exit 1
+    fi
+    bin="$HOME/.local/bin"
+    apps="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
+    icons="${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor/scalable/apps"
+    mkdir -p "$bin" "$apps" "$icons"
+    ln -sf "$APPIMAGE" "$bin/tidea"
+    cp "$HERE/terminal-idea.svg" "$icons/terminal-idea.svg"
+    sed "s|^Exec=.*|Exec=\"$APPIMAGE\" %f|" "$HERE/terminal-idea.desktop" > "$apps/terminal-idea.desktop"
+    command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$apps" >/dev/null 2>&1
+    echo "Installed:"
+    echo "  command      $bin/tidea -> $APPIMAGE"
+    echo "  menu entry   $apps/terminal-idea.desktop"
+    case ":$PATH:" in *":$bin:"*) ;; *) echo "  NOTE: add $bin to PATH to use the 'tidea' command" ;; esac
+}
+
+uninstall_desktop() {
+    rm -f "$HOME/.local/bin/tidea" \
+          "${XDG_DATA_HOME:-$HOME/.local/share}/applications/terminal-idea.desktop" \
+          "${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor/scalable/apps/terminal-idea.svg"
+    echo "Removed the 'tidea' command and the menu entry (the .AppImage file itself is kept)."
+}
+
+case "$1" in
+    --install) install_desktop; exit 0 ;;
+    --uninstall) uninstall_desktop; exit 0 ;;
+esac
+
+# Started from a file manager or the app menu (no terminal attached): open a terminal window.
+if { [ ! -t 0 ] || [ ! -t 1 ]; } && [ -z "$TIDEA_SPAWNED" ] && [ "$1" != "--selftest" ] && \
+   [ "$1" != "--version" ] && [ "$1" != "--help" ] && [ "$1" != "-h" ]; then
+    export TIDEA_SPAWNED=1
+    for t in "$TERMINAL" kgx gnome-terminal konsole xfce4-terminal kitty alacritty foot wezterm \
+             tilix mate-terminal terminator x-terminal-emulator xterm; do
+        [ -n "$t" ] || continue
+        command -v "$t" >/dev/null 2>&1 || continue
+        case "$(basename "$t")" in
+            gnome-terminal|kgx) exec "$t" --title="Terminal IDEA" -- "$SELF" "$@" ;;
+            wezterm) exec "$t" start -- "$SELF" "$@" ;;
+            kitty) exec "$t" --title "Terminal IDEA" "$SELF" "$@" ;;
+            foot) exec "$t" --title="Terminal IDEA" "$SELF" "$@" ;;
+            xfce4-terminal|mate-terminal|terminator) exec "$t" -x "$SELF" "$@" ;;
+            xterm) exec "$t" -T "Terminal IDEA" -e "$SELF" "$@" ;;
+            *) exec "$t" -e "$SELF" "$@" ;;
+        esac
+    done
+    msg="Terminal IDEA needs a terminal emulator (gnome-terminal, konsole, xterm, ...). Run it from a terminal: $SELF"
+    if command -v notify-send >/dev/null 2>&1; then notify-send "Terminal IDEA" "$msg"
+    elif command -v zenity >/dev/null 2>&1; then zenity --error --text="$msg"
+    fi
+    echo "$msg" >&2
+    exit 1
+fi
+
+# Bundled JDK (override with TIDEA_JAVA_HOME=/path/to/jdk).
+export TIDEA_BUNDLED_JAVA="$HERE/usr/jre"
+# The host's terminfo first (most accurate), the bundled copy as a fallback.
+export TERMINFO_DIRS="${TERMINFO_DIRS:+$TERMINFO_DIRS:}/etc/terminfo:/lib/terminfo:/usr/share/terminfo:/usr/lib/terminfo:$HERE/usr/share/terminfo"
+# `java`/`javac` available in the built-in terminal; a system JDK on PATH still wins.
+export PATH="${PATH:-/usr/bin:/bin}:$HERE/usr/jre/bin"
+
+"$HERE/usr/python/bin/python3" -E -s -c \
+    'import sys; sys.path.insert(0, sys.argv.pop(1)); from tidea.__main__ import main; sys.exit(main())' \
+    "$HERE/usr/lib/tidea" "$@"
+status=$?
+if [ "$status" -ne 0 ] && [ -n "$TIDEA_SPAWNED" ] && [ -t 0 ]; then
+    printf '\nTerminal IDEA exited with code %s. Press Enter to close this window.' "$status"
+    read -r _
+fi
+exit "$status"

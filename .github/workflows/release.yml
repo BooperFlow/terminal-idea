@@ -1,0 +1,59 @@
+name: Build & release AppImage
+
+on:
+  push:
+    tags: ['v*']
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  appimage:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build tools
+        run: sudo apt-get update && sudo apt-get install -y squashfs-tools
+
+      - name: Static checks
+        run: |
+          python3 -m compileall -q tidea
+          bash -n packaging/build-appimage.sh
+          sh -n packaging/AppRun
+
+      - name: Cache downloads
+        uses: actions/cache@v4
+        with:
+          path: build/downloads
+          key: downloads-${{ hashFiles('packaging/build-appimage.sh') }}
+
+      - name: Build AppImage
+        run: packaging/build-appimage.sh
+
+      - name: Self-test the AppImage
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: '1'
+        run: |
+          f=$(ls dist/*.AppImage)
+          "$f" --version
+          "$f" --selftest
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Terminal_IDEA-AppImage
+          path: dist/*.AppImage
+
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          f=$(ls dist/*.AppImage)
+          sha256sum "$f" | sed 's|dist/||' > "$f.sha256"
+          gh release create "${GITHUB_REF_NAME}" "$f" "$f.sha256" \
+            --title "Terminal IDEA ${GITHUB_REF_NAME}" \
+            --notes-file packaging/RELEASE_NOTES.md

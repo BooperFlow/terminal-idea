@@ -1,0 +1,2192 @@
+"""IDE actions (mixed into App): files, navigation, refactoring, build/run, menus."""
+import os
+import re
+import shlex
+import shutil
+import time
+
+from . import codegen, javaparse
+from .buffer import Buffer
+from .codeinsight import Intel, LIVE_TEMPLATES, POSTFIX, backward_expr
+from .highlight import tokenize, NORMAL, KEYWORDS
+from .javatools import Analyzer, Builder, RunSession, java_bin, java_version
+from .project import Project, add_recent_project, create_project, is_runnable, recent_projects
+from .util import rel, shorten_home, word_bounds, is_ident_char
+from .widgets import (ListPopup, ListItem, InputDialog, Field, ConfirmDialog, ChecklistPopup, MenuPopup,
+                      TextViewer, CompletionPopup)
+
+IDENT_RE = re.compile(r'^[A-Za-z_$][\w$]*$')
+MAX_FILE = 8 * 1024 * 1024
+
+
+class ActionsMixin:
+    # ================================================================ project
+    def open_project(self, path):
+        path = os.path.realpath(os.path.expanduser(path))
+        if os.path.isfile(path):
+            file_to_open = path
+            root = os.path.dirname(path)
+            for _ in range(4):
+                if os.path.isdir(os.path.join(root, '.tidea')) or os.path.isdir(os.path.join(root, '.git')) or \
+                        os.path.basename(root) == 'src':
+                    break
+                if os.path.dirname(root) == root:
+                    break
+                root = os.path.dirname(root)
+            if os.path.basename(root) == 'src':
+                root = os.path.dirname(root)
+            if os.path.isdir(os.path.join(root, 'src')) or os.path.isdir(os.path.join(root, '.tidea')):
+                path = root
+            else:
+                path = os.path.dirname(file_to_open)
+        else:
+            file_to_open = None
+        if not os.path.isdir(path):
+            self.status('Not a directory: %s' % path, error=True)
+            return
+        if self.project:
+            self.save_all(quiet=True)
+            self.save_workspace()
+            self.stop_services()
+        self.project = Project(path)
+        self.buffers, self.cur = [], -1
+        self.diagnostics = {}
+        self.focus = 'editor'
+        self.run_console.clear()
+        add_recent_project(self.project.root)
+        self.restore_workspace()
+        self.start_services()
+        if file_to_open:
+            self.open_file(file_to_open)
+        elif not self.buffers:
+            files = self.project.java_files()
+            mains = [f for f in files if os.path.basename(f) == 'Main.java'] or \
+                [f for _, f, _ in self.project.main_classes()] or files
+            if mains:
+                self.open_file(mains[0])
+        self.status('Opened project %s' % shorten_home(self.project.root))
+
+    def start_services(self):
+        self.intel = Intel(self)
+        self.intel.start()
+        self.analyzer = Analyzer(self)
+        self.analyzer.start()
+        self.builder = Builder(self)
+        self.refresh_index(force=True)
+        self.analyzer.schedule(0.3)
+        if not self.java_version:
+            jv = java_version()
+            self.java_version = jv or ''
+            if not jv:
+                self.status('Java not found: install a JDK (sudo apt install openjdk-21-jdk)', error=True)
+
+    def stop_services(self):
+        if self.run_session and self.run_session.alive:
+            self.run_session.stop()
+        if self.analyzer:
+            self.analyzer.stop()
+        if self.intel:
+            self.intel.close()
+        if self.terminal:
+            self.terminal.close()
+            self.terminal = None
+        self.analyzer = self.intel = None
+
+    def shutdown(self):
+        if self.project:
+            self.save_workspace()
+        self.stop_services()
+
+    def save_workspace(self):
+        if not self.project:
+            return
+        files = []
+        for b in self.buffers:
+            if b.path:
+                files.append({'path': rel(b.path, self.project.root), 'row': b.row, 'col': b.col, 'top': b.top})
+        data = {'files': files, 'active': self.cur, 'show_project': self.show_project, 'project_w': self.project_w,
+                'bottom_visible': self.bottom_visible, 'bottom_tab': self.bottom_tab, 'bottom_h': self.bottom_h,
+                'recent': [rel(p, self.project.root) for p in self.recent_files[:30]]}
+        try:
+            self.project.save_workspace(data)
+        except OSError:
+            pass
+
+    def restore_workspace(self):
+        ws = self.project.workspace
+        self.show_project = ws.get('show_project', True)
+        self.project_w = ws.get('project_w', 32)
+        self.bottom_visible = False
+        self.bottom_tab = ws.get('bottom_tab', 'Run') if ws.get('bottom_tab') != 'Terminal' else 'Run'
+        self.bottom_h = ws.get('bottom_h', 12)
+        self.recent_files = [os.path.join(self.project.root, p) for p in ws.get('recent', [])]
+        for f in ws.get('files', []):
+            p = os.path.join(self.project.root, f['path'])
+            if os.path.isfile(p):
+                b = self._load_buffer(p)
+                if b:
+                    b.row, b.col, b.top = f.get('row', 0), f.get('col', 0), f.get('top', 0)
+                    b.clamp()
+                    self.buffers.append(b)
+        if self.buffers:
+            self.cur = max(0, min(ws.get('active', 0), len(self.buffers) - 1))
+
+    def open_project_dialog(self):
+        start = shorten_home(self.project.root if self.project else os.getcwd()) + '/'
+
+        def ok(vals):
+            p = os.path.expanduser(vals[0].strip())
+            if not os.path.isdir(p):
+                return 'Directory does not exist'
+            self.open_project(p)
+        self.popups.append(InputDialog('Open Project', [Field('Project directory (Tab completes):', start, path=True)], ok,
+                                       hint='Any folder works; sources are taken from src/ (or src/main/java).'))
+
+    def new_project_dialog(self):
+        def ok(vals):
+            name, loc, tmpl = vals[0].strip(), vals[1].strip(), vals[2]
+            if not name or '/' in name:
+                return 'Enter a valid project name'
+            root = os.path.join(os.path.expanduser(loc), name)
+            if os.path.exists(root) and os.listdir(root):
+                return 'Directory %s already exists and is not empty' % shorten_home(root)
+            root = create_project(loc, name, sample=(tmpl != 'Empty'))
+            if tmpl == 'Karel (Stanford)':
+                os.makedirs(os.path.join(root, 'lib'), exist_ok=True)
+                os.makedirs(os.path.join(root, 'worlds'), exist_ok=True)
+                os.remove(os.path.join(root, 'src', 'Main.java'))
+                with open(os.path.join(root, 'src', 'MyKarel.java'), 'w', encoding='utf-8') as f:
+                    f.write(codegen.new_class_source('', 'MyKarel', 'Karel program').replace(
+                        '    public void run() {\n        \n',
+                        '    public void run() {\n        move();\n        turnLeft();\n'))
+            self.open_project(root)
+            if tmpl == 'Karel (Stanford)':
+                self.status('Put karel.jar into %s/lib (and world files into worlds/)' % shorten_home(root))
+        self.popups.append(InputDialog('New Project', [
+            Field('Name:', 'untitled'), Field('Location (Tab completes):', '~/IdeaProjects', path=True),
+            Field('Template:', choices=['Hello World (Main.java)', 'Karel (Stanford)', 'Empty'])], ok, width=64))
+
+    # ================================================================ buffers
+    def _load_buffer(self, path):
+        try:
+            if os.path.getsize(path) > MAX_FILE:
+                self.status('File is too large to open (> 8 MB)', error=True)
+                return None
+            with open(path, 'rb') as f:
+                data = f.read()
+        except OSError as e:
+            self.status('Cannot open %s: %s' % (path, e), error=True)
+            return None
+        if b'\0' in data[:8192]:
+            self.status('%s looks like a binary file' % os.path.basename(path), error=True)
+            return None
+        from .buffer import decode_bytes
+        text, enc = decode_bytes(data)
+        if enc != 'utf-8':
+            self.status('%s is %s; it will be converted to UTF-8 when saved' % (os.path.basename(path), enc), error=True)
+        return Buffer(path, text, enc)
+
+    def open_file(self, path, row=None, col=None, focus=True, push=True):
+        path = os.path.realpath(path)
+        idx = next((i for i, b in enumerate(self.buffers) if b.path == path), None)
+        if push and self.buf:
+            self.nav_push()
+        if idx is None:
+            b = self._load_buffer(path)
+            if b is None:
+                return None
+            insert_at = self.cur + 1 if self.cur >= 0 else len(self.buffers)
+            self.buffers.insert(insert_at, b)
+            idx = insert_at
+            if self.diagnostics.get(path):
+                b.diags = self.diagnostics[path]
+        self.cur = idx
+        b = self.buffers[idx]
+        if row is not None:
+            b.anchor = None
+            b.row = max(0, min(row, len(b.lines) - 1))
+            b.col = max(0, min(col or 0, len(b.lines[b.row])))
+            th = self.text_rect[2] or 20
+            if not (b.top <= b.row < b.top + th):
+                b.top = max(0, b.row - th // 3)
+        self.follow_caret = True
+        if path in self.recent_files:
+            self.recent_files.remove(path)
+        self.recent_files.insert(0, path)
+        if focus:
+            self.focus = 'editor'
+        self.completion = None
+        return b
+
+    def switch_tab(self, i):
+        if not self.buffers:
+            return
+        self.cur = i % len(self.buffers)
+        self.focus = 'editor'
+        self.completion = None
+        p = self.buffers[self.cur].path
+        if p in self.recent_files:
+            self.recent_files.remove(p)
+        if p:
+            self.recent_files.insert(0, p)
+
+    def close_tab(self, i, force=False):
+        if not (0 <= i < len(self.buffers)):
+            return
+        b = self.buffers[i]
+        if b.modified and not force:
+            def save():
+                self.save_buffer(b)
+                self.close_tab(i, force=True)
+            self.popups.append(ConfirmDialog('Unsaved changes', '%s has unsaved changes.' % b.name,
+                                             [('Save', save), ("Don't Save", lambda: self.close_tab(i, force=True)),
+                                              ('Cancel', None)]))
+            return
+        del self.buffers[i]
+        if self.cur >= len(self.buffers) or self.cur > i:
+            self.cur -= 1
+        self.cur = max(0, min(self.cur, len(self.buffers) - 1)) if self.buffers else -1
+        self.completion = None
+
+    def save_buffer(self, b):
+        try:
+            b.save()
+            return True
+        except OSError as e:
+            self.status('Cannot save %s: %s' % (b.name, e), error=True)
+            return False
+
+    def save_all(self, quiet=False):
+        n = 0
+        for b in self.buffers:
+            if b.modified and b.path:
+                if self.save_buffer(b):
+                    n += 1
+        if n:
+            self.project.invalidate_tree()
+            if self.analyzer:
+                self.analyzer.schedule(0.2)
+        self.save_workspace()
+        if not quiet:
+            self.status('Saved %d file%s' % (n, '' if n == 1 else 's') if n else 'All files are up-to-date')
+
+    def action_exit(self):
+        unsaved = [b for b in self.buffers if b.modified]
+        if unsaved:
+            def save_quit():
+                self.save_all(quiet=True)
+                self.quit = True
+
+            def discard():
+                self.quit = True
+            names = ', '.join(b.name for b in unsaved[:5]) + ('…' if len(unsaved) > 5 else '')
+            self.popups.append(ConfirmDialog('Exit', 'Save changes before exiting?\n' + names,
+                                             [('Save All', save_quit), ("Don't Save", discard), ('Cancel', None)]))
+            return
+        if self.run_session and self.run_session.alive:
+            def stop_quit():
+                self.quit = True
+            self.popups.append(ConfirmDialog('Exit', 'A program is still running. Terminate it and exit?',
+                                             [('Terminate', stop_quit), ('Cancel', None)], danger=True))
+            return
+        self.quit = True
+
+    def reload_from_disk(self):
+        b = self.buf
+        if b and b.path and os.path.exists(b.path):
+            b.reload()
+            self.status('Reloaded %s' % b.name)
+
+    # ================================================================ focus / tool windows
+    def set_focus(self, f):
+        self.focus = f
+        self.completion = None
+
+    def toggle_project(self):
+        if self.focus == 'project':
+            self.show_project = False
+            self.focus = 'editor'
+        else:
+            self.show_project = True
+            self.focus = 'project'
+            self.select_in_project(focus=True)
+
+    def toggle_bottom(self, tab):
+        if self.bottom_visible and self.bottom_tab == tab and self.focus == 'bottom':
+            self.hide_bottom()
+        else:
+            self.show_bottom(tab, focus=True)
+
+    def show_bottom(self, tab, focus=False):
+        self.bottom_visible = True
+        self.bottom_tab = tab
+        if tab == 'TODO':
+            self.scan_todos()
+        if tab == 'Problems':
+            self.rebuild_problems()
+        if focus:
+            self.focus = 'bottom'
+            self.completion = None
+
+    def hide_bottom(self):
+        self.bottom_visible = False
+        if self.focus == 'bottom':
+            self.focus = 'editor'
+
+    def hide_active_tool(self):
+        if self.focus == 'project':
+            self.show_project = False
+        elif self.bottom_visible:
+            self.bottom_visible = False
+        self.focus = 'editor'
+
+    def select_in_project(self, focus=False):
+        b = self.buf
+        self.show_project = True
+        if b and b.path and b.path.startswith(self.project.root):
+            self.project.reveal(b.path)
+            nodes = self.project.tree()
+            for i, n in enumerate(nodes):
+                if n.path == b.path:
+                    self.tree_sel = i
+                    break
+        self.focus = 'project'
+
+    def toggle_dir(self, path):
+        if path in self.project.expanded:
+            self.project.expanded.discard(path)
+        else:
+            self.project.expanded.add(path)
+
+    # ================================================================ menus
+    def menus(self):
+        return [
+            ('File', [('New Project…', '', self.new_project_dialog), ('New Java Class…', 'Alt+Insert', self.new_class_dialog),
+                      ('New File…', '', self.new_file_dialog), ('New Package / Directory…', '', self.new_dir_dialog), None,
+                      ('Open Project…', '', self.open_project_dialog), ('Recent Projects…', '', self.recent_projects_popup), None,
+                      ('Save All', 'Ctrl+S', self.save_all), ('Reload from Disk', '', self.reload_from_disk),
+                      ('Close Tab', 'Ctrl+F4', lambda: self.close_tab(self.cur)), None, ('Exit', 'Ctrl+Q', self.action_exit)]),
+            ('Edit', [('Undo', 'Ctrl+Z', lambda: self.edit('undo')), ('Redo', 'Alt+Shift+Z', lambda: self.edit('redo')), None,
+                      ('Cut', 'Ctrl+X', self.cut), ('Copy', 'Ctrl+C', self.copy), ('Paste', 'Ctrl+V', self.paste),
+                      ('Select All', 'Ctrl+A', lambda: self.edit('select_all')), None,
+                      ('Find…', 'Ctrl+F', lambda: self.open_find(False)), ('Replace…', 'Ctrl+R', lambda: self.open_find(True)),
+                      ('Find Next', 'F3', lambda: self.find_next(1)), ('Find Previous', 'Shift+F3', lambda: self.find_next(-1)),
+                      ('Find in Files…', 'Alt+Shift+F', self.find_in_files), None,
+                      ('Duplicate Line', 'Ctrl+D', lambda: self.edit('duplicate')), ('Delete Line', 'Ctrl+Y', lambda: self.edit('delete_lines')),
+                      ('Move Line Up', 'Alt+Shift+Up', lambda: self.edit('move_lines', -1)),
+                      ('Move Line Down', 'Alt+Shift+Down', lambda: self.edit('move_lines', 1)),
+                      ('Extend Selection', 'Ctrl+W', lambda: self.edit('extend_selection'))]),
+            ('View', [('Project', 'Alt+1', self.toggle_project), ('Run', 'Alt+4', lambda: self.toggle_bottom('Run')),
+                      ('Problems', 'Alt+6', lambda: self.toggle_bottom('Problems')), ('Build', 'Alt+0', lambda: self.toggle_bottom('Build')),
+                      ('Find', 'Alt+3', lambda: self.toggle_bottom('Find')), ('TODO', 'Alt+2', lambda: self.toggle_bottom('TODO')),
+                      ('Terminal', 'Alt+F12 / Alt+T', lambda: self.toggle_bottom('Terminal')), None,
+                      ('Hide Active Tool Window', 'Shift+Esc', self.hide_active_tool),
+                      ('Wider Project View', '', lambda: setattr(self, 'project_w', min(self.W - 30, self.project_w + 4))),
+                      ('Narrower Project View', '', lambda: setattr(self, 'project_w', max(16, self.project_w - 4))),
+                      ('Taller Tool Window', '', lambda: setattr(self, 'bottom_h', min(self.H - 8, self.bottom_h + 3))),
+                      ('Shorter Tool Window', '', lambda: setattr(self, 'bottom_h', max(4, self.bottom_h - 3)))]),
+            ('Navigate', [('Class / File…', 'Ctrl+N', self.goto_class), ('Recent Files…', 'Ctrl+E', self.recent_files_popup),
+                          ('File Structure…', 'Ctrl+F12', self.file_structure), ('Line:Column…', 'Ctrl+G', self.goto_line), None,
+                          ('Declaration', 'Ctrl+B', self.goto_declaration), ('Back', 'Ctrl+Alt+Left', self.nav_go_back),
+                          ('Forward', 'Ctrl+Alt+Right', self.nav_go_forward), None,
+                          ('Next Error', 'F2', lambda: self.next_error(1)), ('Previous Error', 'Shift+F2', lambda: self.next_error(-1)),
+                          ('Next Tab', 'Alt+Right', lambda: self.switch_tab(self.cur + 1)),
+                          ('Previous Tab', 'Alt+Left', lambda: self.switch_tab(self.cur - 1)),
+                          ('Select in Project View', 'Alt+F1', self.select_in_project)]),
+            ('Code', [('Completion', 'Ctrl+Space', lambda: self.trigger_completion(True)),
+                      ('Show Intention Actions', 'Alt+Enter', self.quick_fix), ('Generate…', 'Alt+Insert', self.generate),
+                      ('Surround With…', 'Ctrl+Alt+T', self.surround_with), ('Insert Live Template…', 'Ctrl+J', self.show_templates), None,
+                      ('Reformat Code', 'Ctrl+Alt+L', self.reformat_code), ('Optimize Imports', 'Ctrl+Alt+O', self.optimize_imports),
+                      ('Comment with Line Comment', 'Ctrl+/', lambda: self.edit('toggle_comment')), None,
+                      ('Rename…', 'Shift+F6', self.rename), ('Find Usages', 'Alt+F7', self.find_usages)]),
+            ('Build', [('Build Project', 'Ctrl+F9', self.action_build), ('Rebuild Project', '', self.action_build),
+                       ('Clean (delete out/)', '', self.action_clean)]),
+            ('Run', [('Run', 'Shift+F10 / F5', self.action_run), ('Run…', 'Alt+Shift+F10 / F6', self.choose_run_config),
+                     ('Rerun', 'Ctrl+F5', self.action_rerun), ('Stop', 'Ctrl+F2', self.action_stop), None,
+                     ('Edit Configurations…', '', self.edit_configurations)]),
+            ('Help', [('Keymap Reference', 'F1', self.show_keymap), ('Live Templates', '', self.show_templates_help),
+                      ('About', '', self.show_about)]),
+        ]
+
+    def open_menu(self, i):
+        if not self.project:
+            return
+        self.completion = None
+        self.popups = [p for p in self.popups if not isinstance(p, MenuPopup)]
+        self.popups.append(MenuPopup(self.menus(), i, getattr(self, 'menu_positions', [1] * 8)))
+
+    def recent_projects_popup(self):
+        items = [ListItem(os.path.basename(p), shorten_home(p), p, 'dir') for p in recent_projects()]
+        self.popups.append(ListPopup('Recent Projects', items, lambda it: self.open_project(it.value)))
+
+    # ================================================================ editor keys
+    def edit(self, op, *args):
+        b = self.buf
+        if b is None:
+            return
+        getattr(b, op)(*args)
+        self.follow_caret = True
+
+    def editor_key(self, k):
+        b = self.buf
+        if b is None:
+            if k == 'M-Insert':
+                self.new_class_dialog()
+            return
+        self.follow_caret = True
+        if isinstance(k, tuple) and k[0] == 'Paste':
+            b.snapshot('paste')
+            b.insert(k[1])
+            self.completion = None
+            return
+        if len(k) == 1:
+            b.type_char(k)
+            self.after_typing(k)
+            return
+        nav = {
+            'Left': lambda: b.left(), 'Right': lambda: b.right(), 'Up': lambda: b.vertical(-1),
+            'Down': lambda: b.vertical(1), 'S-Left': lambda: b.left(True), 'S-Right': lambda: b.right(True),
+            'S-Up': lambda: b.vertical(-1, True), 'S-Down': lambda: b.vertical(1, True),
+            'Home': lambda: b.home(), 'End': lambda: b.end(), 'S-Home': lambda: b.home(True), 'S-End': lambda: b.end(True),
+            'C-Left': lambda: b.word_left(), 'C-Right': lambda: b.word_right(),
+            'C-S-Left': lambda: b.word_left(True), 'C-S-Right': lambda: b.word_right(True),
+            'PgUp': lambda: b.vertical(-self.page()), 'PgDn': lambda: b.vertical(self.page()),
+            'S-PgUp': lambda: b.vertical(-self.page(), True), 'S-PgDn': lambda: b.vertical(self.page(), True),
+            'C-Home': lambda: b.move_to(0, 0), 'C-End': lambda: b.move_to(len(b.lines) - 1, len(b.lines[-1])),
+            'C-S-Home': lambda: b.move_to(0, 0, True),
+            'C-S-End': lambda: b.move_to(len(b.lines) - 1, len(b.lines[-1]), True),
+            'C-Up': lambda: self.scroll_view(-1), 'C-Down': lambda: self.scroll_view(1),
+        }
+        if k in nav:
+            nav[k]()
+            self.completion = None
+            return
+        edits = {
+            'Enter': b.newline, 'Backspace': b.backspace, 'Del': b.delete, 'S-Tab': b.unindent,
+            'C-Backspace': b.delete_word_left, 'C-Del': b.delete_word_right, 'C-z': b.undo,
+            'M-S-z': b.redo, 'C-S-z': b.redo, 'C-a': b.select_all, 'C-d': b.duplicate, 'C-y': b.delete_lines,
+            'C-/': b.toggle_comment, 'C-w': b.extend_selection, 'M-S-Up': lambda: b.move_lines(-1),
+            'M-S-Down': lambda: b.move_lines(1), 'C-S-Up': lambda: b.move_lines(-1), 'C-S-Down': lambda: b.move_lines(1),
+        }
+        if k in edits:
+            edits[k]()
+            if k == 'Backspace' and self.completion:
+                self.update_completion()
+            else:
+                self.completion = None
+            return
+        actions = {
+            'Tab': self.tab_key, 'C-x': self.cut, 'C-c': self.copy, 'C-v': self.paste,
+            'C-Space': lambda: self.trigger_completion(True), 'M-Enter': self.quick_fix, 'M-Insert': self.generate,
+            'C-M-l': self.reformat_code, 'C-M-o': self.optimize_imports, 'C-M-t': self.surround_with,
+            'C-j': self.show_templates, 'S-F6': self.rename, 'C-b': self.goto_declaration,
+            'C-f': lambda: self.open_find(False), 'C-r': lambda: self.open_find(True), 'F3': lambda: self.find_next(1),
+            'S-F3': lambda: self.find_next(-1), 'F2': lambda: self.next_error(1), 'S-F2': lambda: self.next_error(-1),
+            'Esc': self.editor_escape,
+        }
+        fn = actions.get(k)
+        if fn:
+            if k not in ('C-Space',):
+                self.completion = None
+            fn()
+
+    def page(self):
+        return max(1, self.text_rect[2] - 1)
+
+    def scroll_view(self, d):
+        b = self.buf
+        b.top = max(0, min(len(b.lines) - 1, b.top + d))
+        th = self.text_rect[2]
+        if b.row < b.top:
+            b.vertical(b.top - b.row)
+        elif th and b.row >= b.top + th:
+            b.vertical(b.top + th - 1 - b.row)
+        self.follow_caret = False
+
+    def editor_escape(self):
+        b = self.buf
+        if self.findbar:
+            self.findbar = None
+        elif b.anchor is not None:
+            b.anchor = None
+        elif self.bottom_visible and self.bottom_tab != 'Run':
+            pass
+
+    def tab_key(self):
+        b = self.buf
+        if b.sel() is None and b.is_java:
+            line = b.lines[b.row]
+            m = re.search(r'([\w$]+)$', line[:b.col])
+            if m:
+                word = m.group(1)
+                s = b.col - len(word)
+                if s > 0 and line[s - 1] == '.' and word in POSTFIX:
+                    if self.expand_postfix(word, s):
+                        return
+                elif word in LIVE_TEMPLATES and (s == 0 or not is_ident_char(line[s - 1])):
+                    self.expand_template(word, s)
+                    return
+        b.tab()
+
+    # ================================================================ completion
+    def after_typing(self, ch):
+        b = self.buf
+        if not b.is_java or not self.intel:
+            self.completion = None
+            return
+        if is_ident_char(ch) or ch == '.':
+            if self.completion and ch != '.':
+                self.update_completion()
+                return
+            line = b.lines[b.row]
+            m = re.search(r'[\w$]*$', line[:b.col])
+            if ch == '.' or len(m.group()) >= 1:
+                self.trigger_completion(False)
+        else:
+            self.completion = None
+
+    def trigger_completion(self, explicit):
+        b = self.buf
+        if not b or not self.intel:
+            return
+        self.refresh_index()
+        try:
+            res = self.intel.complete(b, explicit)
+        except Exception:  # noqa: BLE001
+            self.log_error()
+            res = None
+        if not res:
+            self.completion = None
+            if explicit:
+                self.status('No suggestions')
+            return
+        start, items = res
+        if explicit and len(items) == 1 and items[0].kind not in ('postfix', 'template'):
+            self.completion = CompletionPopup(start, items, b.row)
+            self.accept_completion(items[0])
+            return
+        self.completion = CompletionPopup(start, items, b.row)
+
+    def update_completion(self):
+        b = self.buf
+        c = self.completion
+        if not c or b.row != c.row or b.col < c.start_col:
+            self.completion = None
+            return
+        self.trigger_completion(False)
+        if self.completion and c and self.completion.items and c.items and 0 <= c.sel < len(c.items):
+            # keep the selected item when still present
+            label = c.items[c.sel].label
+            for i, it in enumerate(self.completion.items[:50]):
+                if it.label == label and i < 8:
+                    self.completion.sel = i
+                    break
+
+    def accept_completion(self, item, replace_word=False):
+        b = self.buf
+        c = self.completion
+        self.completion = None
+        if b is None or c is None:
+            return
+        row = b.row
+        start = c.start_col
+        end = b.col
+        line = b.lines[row]
+        if replace_word:
+            while end < len(line) and is_ident_char(line[end]):
+                end += 1
+        if item.kind == 'postfix':
+            self.expand_postfix(item.postfix, start, end_col=end)
+            return
+        if item.kind == 'template':
+            b.snapshot('edit')
+            b.delete_range((row, start), (row, end))
+            self.expand_template(item.label, start, snapshot=False)
+            return
+        text = item.insert
+        after = line[end:]
+        caret_back = 0
+        if item.kind == 'method':
+            if after.lstrip().startswith('('):
+                pass
+            else:
+                text += '()'
+                if item.params > 0:
+                    caret_back = 1
+        elif item.kind == 'class' and item.params > 0 and not after.startswith(('(', '<')):
+            text += '()'
+            caret_back = 1
+        elif item.kind == 'keyword' and item.label in ('new', 'return', 'public', 'private', 'protected', 'static',
+                                                         'final', 'class', 'interface', 'enum', 'extends', 'implements',
+                                                         'throw', 'throws', 'import', 'package', 'instanceof', 'case',
+                                                         'abstract', 'record', 'var', 'void', 'int', 'double', 'boolean',
+                                                         'long', 'char', 'float', 'byte', 'short') and not after.startswith(' '):
+            text += ' '
+        b.snapshot('edit')
+        b.anchor = None
+        b.delete_range((row, start), (row, end))
+        b.insert(text)
+        b.col -= caret_back
+        if item.kind == 'class' and item.fqcn:
+            if codegen.add_import(b, item.fqcn):
+                self.status('Added import %s' % item.fqcn)
+        self.follow_caret = True
+
+    def expand_template(self, name, start, snapshot=True):
+        b = self.buf
+        desc, body = LIVE_TEMPLATES[name]
+        if '$CLASS$' in body or '$METHOD$' in body:
+            info = javaparse.parse(b.text())
+            off = info.offset(b.row, b.col)
+            t = info.type_at(off)
+            m = info.member_at(off)
+            body = body.replace('$CLASS$', t.name if t else 'Main').replace('$METHOD$', m.name if m else 'method')
+        if '$VAR$' in body or '$ARR$' in body:
+            before = '\n'.join(b.lines[max(0, b.row - 40):b.row])
+            vars_ = re.findall(r'\b[\w<>\[\]]+\s+([a-z_]\w*)\s*[=;]', before)
+            arrs = re.findall(r'\b\w+\s*\[\]\s+([a-z_]\w*)', before)
+            body = body.replace('$VAR$', vars_[-1] if vars_ else 'value').replace('$ARR$', arrs[-1] if arrs else 'array')
+        codegen.insert_snippet(b, b.row, start, b.col, body, snapshot=snapshot)
+        self.follow_caret = True
+
+    def expand_postfix(self, name, start, end_col=None):
+        b = self.buf
+        info = self.intel.file_context(b)
+        dot_col = start - 1
+        dot_off = info.offset(b.row, dot_col)
+        es = backward_expr(info.cleaned, dot_off)
+        if es >= dot_off:
+            return False
+        er, ec = info.pos(es)
+        expr_text = b.get_range((er, ec), (b.row, dot_col)).strip()
+        if not expr_text:
+            return False
+        tref = None
+        try:
+            tref = self.intel.expr_type(info.cleaned[es:dot_off], info.cleaned, dot_off, info)
+        except Exception:  # noqa: BLE001
+            self.log_error()
+        coll = re.sub(r'\(.*', '', expr_text).split('.')[-1]
+        coll = re.sub(r'^get', '', coll)
+        coll = coll[:1].lower() + coll[1:] if coll else 'items'
+        body, imp = codegen.postfix_body(name, expr_text, tref, coll)
+        if body is None:
+            return False
+        end = end_col if end_col is not None else b.col
+        b.snapshot('edit')
+        if er != b.row:
+            # multi-line expression: join into one replacement
+            b.delete_range((er, ec), (b.row, end))
+            row, c1, c2 = er, ec, ec
+        else:
+            row, c1, c2 = b.row, ec, end
+        codegen.insert_snippet(b, row, c1, c2, body, snapshot=False)
+        if imp:
+            codegen.add_import(b, imp)
+        self.follow_caret = True
+        return True
+
+    def show_templates(self):
+        b = self.buf
+        if not b:
+            return
+        items = [ListItem(name, desc, name, 'template') for name, (desc, _) in LIVE_TEMPLATES.items()]
+
+        def pick(it):
+            self.expand_template(it.value, b.col)
+        self.popups.append(ListPopup('Insert Live Template', items, pick, anchor=self.caret_anchor(), width=60))
+
+    def show_templates_help(self):
+        lines = ['# Live templates (type the abbreviation, then Tab)']
+        lines += ['%s\t%s' % (k, v[0]) for k, v in LIVE_TEMPLATES.items()]
+        lines += ['', '# Postfix templates (type expr.NAME, then Tab or pick from completion)']
+        lines += ['.%s\t%s' % (k, v) for k, v in POSTFIX.items()]
+        self.popups.append(TextViewer('Templates', lines))
+
+    def caret_anchor(self):
+        b = self.buf
+        if not b:
+            return None
+        ty, tx, th, tw = self.text_rect
+        from .util import vcol
+        return (ty + b.row - b.top + 1, tx + vcol(b.lines[b.row], b.col) - b.hscroll)
+
+    # ================================================================ clipboard
+    def copy(self):
+        b = self.buf
+        s = b.sel()
+        if s:
+            self.clipboard.set(b.get_range(*s))
+        else:
+            self.clipboard.set(b.lines[b.row] + '\n', whole_line=True)
+        self.status('Copied')
+
+    def cut(self):
+        b = self.buf
+        s = b.sel()
+        b.snapshot('edit')
+        if s:
+            self.clipboard.set(b.get_range(*s))
+            b.delete_range(*s)
+        else:
+            self.clipboard.set(b.lines[b.row] + '\n', whole_line=True)
+            if len(b.lines) > 1:
+                del b.lines[b.row]
+                b.changed(b.row)
+                b.clamp()
+            else:
+                b.lines[0] = ''
+                b.col = 0
+                b.changed(0)
+
+    def paste(self):
+        b = self.buf
+        text, whole = self.clipboard.get()
+        if not text:
+            return
+        b.snapshot('paste')
+        if whole and b.sel() is None and text.endswith('\n'):
+            col = b.col
+            b.lines[b.row:b.row] = text[:-1].split('\n')
+            b.row += text.count('\n')
+            b.col = col
+            b.changed(b.row - text.count('\n'))
+            b.clamp()
+            return
+        b.insert(text)
+
+    def select_word(self):
+        b = self.buf
+        if not b:
+            return
+        s, e = word_bounds(b.lines[b.row], b.col)
+        if s != e:
+            b.anchor = (b.row, s)
+            b.col = e
+
+    # ================================================================ find / replace
+    def open_find(self, replace):
+        b = self.buf
+        if not b:
+            return
+        text = b.sel_text() if b.sel() and '\n' not in b.sel_text() else (self.findbar.find.text if self.findbar else '')
+        if not text:
+            s, e = word_bounds(b.lines[b.row], b.col)
+            text = '' if s == e else b.lines[b.row][s:e]
+        from .app import FindBar
+        old = self.findbar
+        self.findbar = FindBar(replace or bool(old and old.replace and replace), text)
+        if old:
+            self.findbar.case, self.findbar.regex, self.findbar.words = old.case, old.regex, old.words
+            self.findbar.repl.set(old.repl.text)
+        self.findbar.field = 0
+        self.focus = 'find'
+
+    def select_match(self, r, c1, c2):
+        b = self.buf
+        b.anchor = (r, c1)
+        b.row, b.col = r, c2
+        self.follow_caret = True
+
+    def find_next(self, d):
+        b = self.buf
+        if not b:
+            return
+        if not self.findbar:
+            self.open_find(False)
+            return
+        matches = self.findbar.compute(b)
+        if not matches:
+            self.status('No matches')
+            return
+        s = b.sel()
+        pos = s[0] if s else (b.row, b.col)
+        if d > 0:
+            after = [m for m in matches if (m[0], m[1]) > pos]
+            m = after[0] if after else matches[0]
+        else:
+            before = [m for m in matches if (m[0], m[1]) < pos]
+            m = before[-1] if before else matches[-1]
+        self.select_match(*m)
+
+    def replace_current(self):
+        b = self.buf
+        fb = self.findbar
+        matches = fb.compute(b)
+        idx = self.current_match_index(b, matches)
+        if idx < 0:
+            self.find_next(1)
+            return
+        r, c1, c2 = matches[idx]
+        rep = fb.repl.text
+        if fb.regex:
+            try:
+                rep = re.compile(fb.find.text, 0 if fb.case else re.I).sub(fb.repl.text, b.lines[r][c1:c2], count=1)
+            except re.error:
+                pass
+        b.snapshot('edit')
+        b.lines[r] = b.lines[r][:c1] + rep + b.lines[r][c2:]
+        b.anchor = None
+        b.row, b.col = r, c1 + len(rep)
+        b.changed(r)
+        self.find_next(1)
+
+    def replace_all(self):
+        b = self.buf
+        fb = self.findbar
+        matches = fb.compute(b)
+        if not matches:
+            return
+        b.snapshot('edit')
+        try:
+            pat = fb.find.text if fb.regex else re.escape(fb.find.text)
+            if fb.words:
+                pat = r'\b' + pat + r'\b'
+            rx = re.compile(pat, 0 if fb.case else re.I)
+            repl = fb.repl.text if fb.regex else fb.repl.text.replace('\\', '\\\\')
+            n = 0
+            for i, line in enumerate(b.lines):
+                new, k = rx.subn(repl, line)
+                if k:
+                    b.lines[i] = new
+                    n += k
+        except re.error as e:
+            self.status('Bad regex: %s' % e, error=True)
+            return
+        b.anchor = None
+        b.changed(0)
+        b.clamp()
+        self.status('Replaced %d occurrences' % n)
+
+    # ================================================================ navigation
+    def nav_push(self):
+        b = self.buf
+        if b and b.path:
+            entry = (b.path, b.row, b.col)
+            if not self.nav_back or self.nav_back[-1][:2] != entry[:2]:
+                self.nav_back.append(entry)
+                del self.nav_back[:-100]
+            self.nav_fwd.clear()
+
+    def nav_go_back(self):
+        if not self.nav_back:
+            return
+        b = self.buf
+        if b and b.path:
+            self.nav_fwd.append((b.path, b.row, b.col))
+        p, r, c = self.nav_back.pop()
+        self.open_file(p, r, c, push=False)
+
+    def nav_go_forward(self):
+        if not self.nav_fwd:
+            return
+        b = self.buf
+        if b and b.path:
+            self.nav_back.append((b.path, b.row, b.col))
+        p, r, c = self.nav_fwd.pop()
+        self.open_file(p, r, c, push=False)
+
+    def goto_class(self):
+        if not self.project:
+            return
+        self.refresh_index(force=True)
+        classes = []
+        for name, q, f, t, info in self.project.classes():
+            classes.append((name, q, f, t))
+        files = self.project.all_files()
+        root = self.project.root
+
+        def provider(q):
+            res = []
+            for name, qual, f, t in classes:
+                s = __import__('tidea.util', fromlist=['fuzzy']).fuzzy(q, name) if q else 0
+                if s is not None:
+                    it = ListItem(name, qual.rpartition('.')[0] or '', (f, t.line, t.col), t.kind if t.kind in ('interface', 'enum', 'record') else 'class',
+                                  right=rel(f, root))
+                    it.score = s + 100
+                    res.append(it)
+            from .util import fuzzy
+            for f in files:
+                base = os.path.basename(f)
+                s = fuzzy(q, base) if q else (None if base.endswith('.java') else -1)
+                if s is None and q and '/' in q:
+                    s = fuzzy(q, rel(f, root))
+                if s is not None:
+                    if base.endswith('.java') and q and any(it.value[0] == f for it in res[:200]):
+                        continue
+                    it = ListItem(base, os.path.dirname(rel(f, root)), (f, None, None), 'file')
+                    it.score = s
+                    res.append(it)
+            res.sort(key=lambda it: (-it.score, it.label))
+            return res[:200]
+
+        def pick(it):
+            f, r, c = it.value
+            self.open_file(f, r, c)
+        self.popups.append(ListPopup('Go to Class / File', [], pick, provider=provider,
+                                     placeholder='Type a class or file name (CamelHumps work: AL → ArrayList)', width=90))
+
+    def recent_files_popup(self):
+        root = self.project.root
+        items = []
+        for p in self.recent_files:
+            if os.path.exists(p):
+                icon = 'class' if p.endswith('.java') else 'file'
+                items.append(ListItem(os.path.basename(p), os.path.dirname(rel(p, root)), p, icon))
+        if not items:
+            self.status('No recent files')
+            return
+        initial = 1 if len(items) > 1 and self.buf and items[0].value == self.buf.path else 0
+        self.popups.append(ListPopup('Recent Files', items, lambda it: self.open_file(it.value), initial=initial))
+
+    def file_structure(self):
+        b = self.buf
+        if not b or not b.is_java:
+            self.status('File structure is available for Java files')
+            return
+        info = javaparse.parse(b.text())
+        items = []
+
+        def walk(t, depth):
+            items.append(ListItem('  ' * depth + t.name, t.kind, (t.line, t.col), t.kind if t.kind in ('interface', 'enum', 'record') else 'class'))
+            for m in t.members:
+                kind = {'ctor': 'method', 'const': 'const'}.get(m.kind, m.kind)
+                if m.kind == 'field' and t.kind == 'record' and any(x.kind == 'method' and x.name == m.name for x in t.members):
+                    continue
+                items.append(ListItem('  ' * (depth + 1) + m.label(), '', (m.line, m.col), kind))
+            for nt in t.types:
+                walk(nt, depth + 1)
+        for t in info.types:
+            walk(t, 0)
+        if not items:
+            self.status('No declarations found')
+            return
+
+        def pick(it):
+            self.nav_push()
+            b.move_to(*it.value)
+            b.top = max(0, b.row - 5)
+        self.popups.append(ListPopup('File Structure — %s' % b.name, items, pick, width=70))
+
+    def goto_line(self):
+        b = self.buf
+        if not b:
+            return
+
+        def ok(vals):
+            m = re.match(r'^\s*(\d+)\s*(?:[:,]\s*(\d+))?\s*$', vals[0])
+            if not m:
+                return 'Enter line[:column]'
+            self.nav_push()
+            r = int(m.group(1)) - 1
+            c = int(m.group(2)) - 1 if m.group(2) else 0
+            b.move_to(max(0, r), max(0, c))
+            th = self.text_rect[2] or 20
+            b.top = max(0, b.row - th // 2)
+        self.popups.append(InputDialog('Go to Line:Column', [Field('[Line] [:column]:', '%d:%d' % (b.row + 1, b.col + 1))], ok, width=40))
+
+    def goto_declaration(self):
+        b = self.buf
+        if not b or not b.is_java or not self.intel:
+            return
+        self.refresh_index(force=True)
+        try:
+            res = self.intel.find_declaration(b, b.row, b.col)
+        except Exception as e:  # noqa: BLE001
+            self.log_error()
+            res = 'Cannot resolve: %s' % e
+        if res is None:
+            return
+        if isinstance(res, str):
+            self.status(res)
+            return
+        path, r, c = res
+        if path == b.path and r == b.row:
+            self.find_usages()
+            return
+        self.open_file(path, r, c)
+
+    def next_error(self, d):
+        b = self.buf
+        if not b or not b.diags:
+            self.status('No problems in this file')
+            return
+        ds = sorted(b.diags, key=lambda x: (not x.is_error, x.row, x.col))
+        errs = [x for x in ds if x.is_error] or ds
+        errs.sort(key=lambda x: (x.row, x.col))
+        pos = (b.row, b.col)
+        if d > 0:
+            nxt = [x for x in errs if (x.row, x.col) > pos]
+            t = nxt[0] if nxt else errs[0]
+        else:
+            prv = [x for x in errs if (x.row, x.col) < pos]
+            t = prv[-1] if prv else errs[-1]
+        b.move_to(t.row, t.col)
+        self.follow_caret = True
+        self.status(t.first_line(), error=t.is_error)
+
+    def open_link(self, m):
+        fname = m.group(1) or m.group(3)
+        line = int(m.group(2) or m.group(4))
+        cands = [f for f in self.project.java_files() if os.path.basename(f) == os.path.basename(fname)]
+        if fname and '/' in fname:
+            p = os.path.join(self.project.root, fname)
+            if os.path.exists(p):
+                cands = [p]
+        if cands:
+            self.open_file(cands[0], line - 1, 0)
+        else:
+            self.status('%s is not part of the project' % fname)
+
+    def list_click(self, tab, idx):
+        if self.list_sel.get(tab) == idx or True:
+            self.list_sel[tab] = idx
+            self.list_open(tab)
+
+    def list_open(self, tab):
+        items = self.lists.get(tab, [])
+        idx = self.list_sel.get(tab, 0)
+        if 0 <= idx < len(items):
+            target = items[idx][1]
+            if target:
+                p, r, c = target
+                self.open_file(p, r, c)
+
+    # ================================================================ project view keys
+    def project_key(self, k):
+        nodes = self.tree_nodes or self.project.tree()
+        if not nodes:
+            return
+        i = self.tree_sel
+        n = nodes[min(i, len(nodes) - 1)]
+        if isinstance(k, str) and len(k) == 1 and k.isprintable() and k != ' ':
+            self.tree_search += k
+            self.tree_speed_search()
+            return
+        if k == 'Backspace' and self.tree_search:
+            self.tree_search = self.tree_search[:-1]
+            self.tree_speed_search()
+            return
+        if k == 'Esc':
+            if self.tree_search:
+                self.tree_search = ''
+            else:
+                self.focus = 'editor'
+            return
+        self.tree_search = ''
+        page = max(1, self.r_project[2] - 2)
+        if k == 'Up':
+            self.tree_sel = max(0, i - 1)
+        elif k == 'Down':
+            self.tree_sel = min(len(nodes) - 1, i + 1)
+        elif k == 'PgUp':
+            self.tree_sel = max(0, i - page)
+        elif k == 'PgDn':
+            self.tree_sel = min(len(nodes) - 1, i + page)
+        elif k == 'Home':
+            self.tree_sel = 0
+        elif k == 'End':
+            self.tree_sel = len(nodes) - 1
+        elif k == 'Right':
+            if n.is_dir:
+                if n.path not in self.project.expanded:
+                    self.project.expanded.add(n.path)
+                else:
+                    self.tree_sel = min(len(nodes) - 1, i + 1)
+        elif k == 'Left':
+            if n.is_dir and n.path in self.project.expanded:
+                self.project.expanded.discard(n.path)
+            else:
+                for j in range(i - 1, -1, -1):
+                    if nodes[j].depth < n.depth:
+                        self.tree_sel = j
+                        break
+        elif k in ('Enter', 'F4', ' '):
+            if n.is_dir:
+                self.toggle_dir(n.path)
+            else:
+                self.open_file(n.path, focus=(k != ' '))
+        elif k in ('M-Insert', 'C-n') and False:
+            pass
+        elif k == 'M-Insert':
+            self.new_popup()
+        elif k == 'Del':
+            self.delete_path(n.path)
+        elif k == 'S-F6' or k == 'F2':
+            self.rename_path(n.path)
+        elif k == 'C-c':
+            self.clipboard.set(n.path)
+            self.status('Copied path %s' % n.path)
+        elif k == 'F5':
+            self.project.invalidate_tree()
+            self.status('Refreshed')
+
+    def tree_speed_search(self):
+        nodes = self.tree_nodes
+        q = self.tree_search.lower()
+        if not q:
+            return
+        order = list(range(self.tree_sel, len(nodes))) + list(range(0, self.tree_sel))
+        for j in order:
+            if q in nodes[j].name.lower():
+                self.tree_sel = j
+                return
+
+    def selected_dir(self):
+        nodes = self.tree_nodes
+        if self.focus == 'project' and nodes and 0 <= self.tree_sel < len(nodes):
+            n = nodes[self.tree_sel]
+            return n.path if n.is_dir else os.path.dirname(n.path)
+        b = self.buf
+        if b and b.path and b.path.startswith(self.project.root):
+            return os.path.dirname(b.path)
+        return self.project.main_source_roots()[0]
+
+    def new_popup(self):
+        items = [ListItem('Java Class', '', 'class', 'class'), ListItem('File', '', 'file', 'file'),
+                 ListItem('Package / Directory', '', 'dir', 'dir')]
+        acts = {'class': self.new_class_dialog, 'file': self.new_file_dialog, 'dir': self.new_dir_dialog}
+        self.popups.append(ListPopup('New', items, lambda it: acts[it.value](), filterable=False, width=36))
+
+    def new_class_dialog(self):
+        d = self.selected_dir()
+        if not self.project.source_root_of(d):
+            d = self.project.main_source_roots()[0]
+        pkg = self.project.package_of_dir(d)
+
+        def ok(vals):
+            name, kind = vals[0].strip(), vals[1]
+            if name.endswith('.java'):
+                name = name[:-5]
+            parts = name.split('.')
+            if not all(IDENT_RE.match(p) for p in parts) or parts[-1] in KEYWORDS:
+                return 'Not a valid Java identifier'
+            cls = parts[-1]
+            sub = parts[:-1]
+            target = os.path.join(d, *sub)
+            full_pkg = '.'.join([p for p in [pkg] + sub if p])
+            path = os.path.join(target, cls + '.java')
+            if os.path.exists(path):
+                return '%s already exists' % rel(path, self.project.root)
+            os.makedirs(target, exist_ok=True)
+            with open(path, 'w', encoding='utf-8') as f:
+                f.write(codegen.new_class_source(full_pkg, cls, kind))
+            self.project.invalidate_tree()
+            self.project.reveal(path)
+            b = self.open_file(path)
+            if b:
+                for i, l in enumerate(b.lines):
+                    if l.strip() == '' and i > 0 and b.lines[i - 1].rstrip().endswith('{'):
+                        b.move_to(i, len(l))
+                        break
+                    if l.rstrip().endswith('{') and i + 1 < len(b.lines) and b.lines[i + 1].strip() == '}':
+                        b.move_to(i, len(l))
+                        b.newline()
+                        b.saved_id = b.change_id
+                        break
+                if b.lines and kind == 'Karel program':
+                    pass
+            self.refresh_index(force=True)
+            if self.analyzer:
+                self.analyzer.schedule(0.3)
+        kinds = ['Class', 'Interface', 'Enum', 'Record', 'Main class', 'Karel program', 'Annotation']
+        where = pkg or rel(d, self.project.root)
+        self.popups.append(InputDialog('New Java Class in %s' % where, [Field('Name (com.example.Foo allowed):', ''), Field('Kind:', choices=kinds)], ok, width=56))
+
+    def new_file_dialog(self):
+        d = self.selected_dir()
+
+        def ok(vals):
+            name = vals[0].strip()
+            if not name or name.startswith('/') or '..' in name.split('/'):
+                return 'Enter a file name'
+            path = os.path.join(d, name)
+            if os.path.exists(path):
+                return 'Already exists'
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            open(path, 'w', encoding='utf-8').close()
+            self.project.invalidate_tree()
+            self.project.reveal(path)
+            self.open_file(path)
+        self.popups.append(InputDialog('New File in %s' % (rel(d, self.project.root)), [Field('File name:', '')], ok, width=56))
+
+    def new_dir_dialog(self):
+        d = self.selected_dir()
+        in_src = self.project.source_root_of(d) is not None
+
+        def ok(vals):
+            name = vals[0].strip()
+            if not name:
+                return 'Enter a name'
+            parts = name.split('.') if in_src and '/' not in name else name.split('/')
+            if any(p in ('', '..') for p in parts):
+                return 'Invalid name'
+            path = os.path.join(d, *parts)
+            os.makedirs(path, exist_ok=True)
+            self.project.invalidate_tree()
+            self.project.reveal(os.path.join(path, 'x'))
+        self.popups.append(InputDialog('New %s' % ('Package' if in_src else 'Directory'),
+                                       [Field('Name%s:' % (' (dots create sub-packages)' if in_src else ''), '')], ok, width=56))
+
+    def delete_path(self, path):
+        if path == self.project.root:
+            self.status('Cannot delete the project root', error=True)
+            return
+
+        def do():
+            try:
+                if os.path.isdir(path):
+                    shutil.rmtree(path)
+                else:
+                    os.remove(path)
+            except OSError as e:
+                self.status('Delete failed: %s' % e, error=True)
+                return
+            for i in range(len(self.buffers) - 1, -1, -1):
+                bp = self.buffers[i].path or ''
+                if bp == path or bp.startswith(path + os.sep):
+                    self.close_tab(i, force=True)
+            self.project.invalidate_tree()
+            self.diagnostics.pop(path, None)
+            self.refresh_index(force=True)
+            if self.analyzer:
+                self.analyzer.schedule(0.2)
+            self.status('Deleted %s' % rel(path, self.project.root))
+        kind = 'directory' if os.path.isdir(path) else 'file'
+        self.popups.append(ConfirmDialog('Delete', 'Delete %s "%s"?' % (kind, rel(path, self.project.root)),
+                                         [('Delete', do), ('Cancel', None)], default=1, danger=True))
+
+    def rename_path(self, path):
+        if path == self.project.root:
+            return
+        old = os.path.basename(path)
+
+        def ok(vals):
+            new = vals[0].strip()
+            if not new or '/' in new:
+                return 'Invalid name'
+            if new == old:
+                return None
+            dst = os.path.join(os.path.dirname(path), new)
+            if os.path.exists(dst):
+                return 'Already exists'
+            if path.endswith('.java') and new.endswith('.java') and IDENT_RE.match(old[:-5]) and IDENT_RE.match(new[:-5]):
+                self.rename_class(old[:-5], new[:-5])
+                return None
+            try:
+                os.rename(path, dst)
+            except OSError as e:
+                return str(e)
+            for b in self.buffers:
+                if b.path == path:
+                    b.path = dst
+                elif b.path and b.path.startswith(path + os.sep):
+                    b.path = dst + b.path[len(path):]
+            if path in self.project.expanded:
+                self.project.expanded.add(dst)
+            self.project.invalidate_tree()
+            self.refresh_index(force=True)
+        self.popups.append(InputDialog('Rename', [Field('New name:', old)], ok, width=56))
+
+    # ================================================================ bottom keys
+    def bottom_key(self, k):
+        tab = self.bottom_tab
+        if k == 'Esc':
+            self.focus = 'editor'
+            return
+        if k in ('C-S-Up', 'C-S-Down'):
+            self.bottom_h = max(4, min(self.H - 8, self.bottom_h + (1 if k == 'C-S-Up' else -1)))
+            return
+        if tab == 'Run':
+            self.console_key(k)
+            return
+        items = self.lists.get(tab, [])
+        page = max(1, self.r_bottom[2] - 2)
+        sel = self.list_sel.get(tab, 0)
+        if k == 'Up':
+            self.list_sel[tab] = max(0, sel - 1)
+        elif k == 'Down':
+            self.list_sel[tab] = min(len(items) - 1, sel + 1)
+        elif k == 'PgUp':
+            self.list_sel[tab] = max(0, sel - page)
+        elif k == 'PgDn':
+            self.list_sel[tab] = min(len(items) - 1, sel + page)
+        elif k == 'Home':
+            self.list_sel[tab] = 0
+        elif k == 'End':
+            self.list_sel[tab] = max(0, len(items) - 1)
+        elif k in ('Enter', 'F4'):
+            self.list_open(tab)
+        elif k == ' ':
+            items_ = self.lists.get(tab, [])
+            if 0 <= sel < len(items_) and items_[sel][1]:
+                p, r, c = items_[sel][1]
+                self.open_file(p, r, c, focus=False)
+
+    def console_key(self, k):
+        rs = self.run_session
+        if k == 'PgUp':
+            self.run_scroll += max(1, self.r_bottom[2] - 2)
+            return
+        if k == 'PgDn':
+            self.run_scroll = max(0, self.run_scroll - max(1, self.r_bottom[2] - 2))
+            return
+        if k in ('C-Home',):
+            self.run_scroll = 10 ** 9
+            return
+        if k in ('C-End',):
+            self.run_scroll = 0
+            return
+        if not (rs and rs.alive):
+            if k == 'Enter':
+                self.focus = 'editor'
+            return
+        self.run_scroll = 0
+        if isinstance(k, tuple) and k[0] == 'Paste':
+            parts = k[1].split('\n')
+            for p in parts[:-1]:
+                self.submit_input(self.run_input + p)
+                self.run_input = ''
+            self.run_input += parts[-1]
+            return
+        if k == 'Enter':
+            self.submit_input(self.run_input)
+            self.run_input = ''
+        elif k == 'Backspace':
+            self.run_input = self.run_input[:-1]
+        elif k == 'C-d':
+            if self.run_input:
+                self.submit_input(self.run_input)
+                self.run_input = ''
+            rs.close_stdin()
+        elif k == 'C-c':
+            self.action_stop()
+        elif k == 'Up' and self.run_history:
+            self.run_input = self.run_history[-1]
+        elif isinstance(k, str) and len(k) == 1:
+            self.run_input += k
+
+    def submit_input(self, text):
+        self.run_console.write(text + '\n', 'in')
+        self.run_session.send(text + '\n')
+        if text:
+            self.run_history.append(text)
+
+    # ================================================================ diagnostics
+    def unsaved_java_texts(self):
+        return {b.path: '\n'.join(list(b.lines)) for b in list(self.buffers) if b.is_java and b.modified and b.path}
+
+    def set_diagnostics(self, diags, ms):
+        by = {}
+        for d in diags:
+            by.setdefault(d.path, []).append(d)
+        self.diagnostics = by
+        self.analysis_ms = ms
+        self._analyzed = set(self.project.java_files()) if self.project else set()
+        for b in self.buffers:
+            b.diags = by.get(b.path, [])
+        self.rebuild_problems()
+
+    def rebuild_problems(self):
+        items = []
+        root = self.project.root if self.project else ''
+        for path in sorted(self.diagnostics, key=lambda p: (not any(d.is_error for d in self.diagnostics[p]), p)):
+            ds = sorted(self.diagnostics[path], key=lambda d: (not d.is_error, d.row, d.col))
+            ne = sum(1 for d in ds if d.is_error)
+            items.append(([(os.path.basename(path), 'bright', 'b'), ('  %s' % os.path.dirname(rel(path, root)), 'dim', ''),
+                           ('  %d problem%s' % (len(ds), '' if len(ds) == 1 else 's'), 'red' if ne else 'warning', '')],
+                          (path, ds[0].row, ds[0].col) if ds else None))
+            for d in ds:
+                items.append(([('  %s ' % ('●' if d.is_error else '▲'), 'red' if d.is_error else 'warning', ''),
+                               (d.first_line(), 'fg', ''), ('  :%d' % (d.row + 1), 'dim', '')], (path, d.row, d.col)))
+        self.lists['Problems'] = items
+
+    def scan_todos(self):
+        items = []
+        if not self.project:
+            return
+        bufs = {b.path: b for b in self.buffers}
+        rx = re.compile(r'//.*?\b(TODO|FIXME)\b(.*)|/?\*.*?\b(TODO|FIXME)\b(.*)')
+        for f in self.project.java_files():
+            lines = bufs[f].lines if f in bufs else (open(f, encoding='utf-8', errors='replace').read().split('\n'))
+            for i, l in enumerate(lines):
+                m = rx.search(l)
+                if m:
+                    tag = m.group(1) or m.group(3)
+                    text = (m.group(2) or m.group(4) or '').strip(' :*/')
+                    items.append(([(tag + ' ', 'todo', 'b'), (text, 'fg', ''), ('  %s:%d' % (rel(f, self.project.root), i + 1), 'dim', '')],
+                                  (f, i, l.find(tag))))
+        self.lists['TODO'] = items
+
+    # ================================================================ build & run
+    def action_build(self, then=None):
+        if not self.project or self.build_running:
+            return
+        self.save_all(quiet=True)
+        self.build_running = True
+        self.status('Building…')
+        t0 = time.time()
+
+        def done(ok, diags, ms, err):
+            self.build_running = False
+            items = []
+            root = self.project.root
+            nerr = sum(1 for d in diags if d.is_error)
+            nwarn = len(diags) - nerr
+            if ok:
+                items.append(([('✓ ', 'green', 'b'), ('Build completed successfully in %.1f s' % (ms / 1000.0), 'fg', ''),
+                               ('  (%d warning%s)' % (nwarn, '' if nwarn == 1 else 's') if nwarn else '', 'warning', '')], None))
+            else:
+                items.append(([('✖ ', 'red', 'b'), ('Build failed: ' + (err or '%d error%s' % (nerr, '' if nerr == 1 else 's')), 'red', '')], None))
+            for d in sorted(diags, key=lambda d: (not d.is_error, d.path, d.row)):
+                items.append(([('  %s ' % ('●' if d.is_error else '▲'), 'red' if d.is_error else 'warning', ''),
+                               ('%s:%d:%d  ' % (rel(d.path, root), d.row + 1, d.col + 1), 'link', 'u'),
+                               (d.first_line(), 'fg', '')], (d.path, d.row, d.col)))
+                for extra in d.message.split('\n')[1:]:
+                    items.append(([('      ' + extra.strip(), 'dim', '')], (d.path, d.row, d.col)))
+            self.lists['Build'] = items
+            self.list_sel['Build'] = 1 if len(items) > 1 and not ok else 0
+            if ok:
+                self.status('Build completed successfully in %.1f s' % (ms / 1000.0))
+                if then:
+                    then()
+            else:
+                self.status('Build failed: %s' % (err or '%d error(s)' % nerr), error=True)
+                self.show_bottom('Build', focus=False)
+                if diags:
+                    by = {}
+                    for d in diags:
+                        by.setdefault(d.path, []).append(d)
+                    for p, ds in by.items():
+                        self.diagnostics[p] = ds
+                    for b in self.buffers:
+                        if b.path in by:
+                            b.diags = by[b.path]
+                    self.rebuild_problems()
+            self.project.invalidate_tree()
+        self.builder.build(done)
+
+    def action_clean(self):
+        out = os.path.join(self.project.root, 'out')
+        if os.path.isdir(out):
+            shutil.rmtree(out, ignore_errors=True)
+        self.project.invalidate_tree()
+        self.status('Removed out/')
+
+    def current_file_main(self):
+        b = self.buf
+        if not b or not b.is_java:
+            return None
+        info = javaparse.parse(b.text())
+        off = info.offset(b.row, b.col)
+        t = info.type_at(off)
+        cands = []
+        while t is not None:
+            if is_runnable(t):
+                cands.append(t)
+            t = t.outer
+        if not cands:
+            cands = [t for t in info.all_types() if is_runnable(t)]
+        if not cands:
+            return None
+        t = cands[0]
+        return (info.package + '.' if info.package else '') + t.binary
+
+    def action_run(self):
+        if not self.project:
+            return
+        self.refresh_index(force=True)
+        main = self.current_file_main()
+        rc = None
+        if main:
+            rc = self.project.ensure_run_config(main)
+        else:
+            rc = self.project.run_config()
+            if rc is None:
+                mains = self.project.main_classes()
+                if len(mains) == 1:
+                    rc = self.project.ensure_run_config(mains[0][0])
+                elif mains:
+                    self.choose_run_config()
+                    return
+                else:
+                    self.status('No runnable class found (needs main() or extends SuperKarel)', error=True)
+                    return
+        self.run_config_now(rc)
+
+    def run_type_from_gutter(self, tp):
+        b = self.buf
+        info = javaparse.parse(b.text())
+        main = (info.package + '.' if info.package else '') + tp.binary
+        self.run_config_now(self.project.ensure_run_config(main))
+
+    def choose_run_config(self):
+        self.refresh_index(force=True)
+        items = []
+        names = set()
+        for rc in self.project.config['run_configs']:
+            names.add(rc['main'])
+            items.append(ListItem(rc['name'], rc['main'], ('rc', rc['name']), 'run'))
+        for binary, f, t in self.project.main_classes():
+            if binary not in names:
+                items.append(ListItem(binary.rsplit('.', 1)[-1], binary, ('main', binary), 'run'))
+        items.append(ListItem('Edit Configurations…', '', ('edit', None), 'action'))
+
+        def pick(it):
+            kind, v = it.value
+            if kind == 'edit':
+                self.edit_configurations()
+                return
+            rc = self.project.run_config(v) if kind == 'rc' else self.project.ensure_run_config(v)
+            self.project.config['selected'] = rc['name']
+            self.project.save_config()
+            self.run_config_now(rc)
+        self.popups.append(ListPopup('Run', items, pick, width=70))
+
+    def edit_configurations(self):
+        rc = self.project.run_config()
+        if rc is None:
+            mains = self.project.main_classes()
+            if not mains:
+                self.status('No runnable classes yet')
+                return
+            rc = self.project.ensure_run_config(mains[0][0])
+
+        def ok(vals):
+            name, main, args, vm = [v.strip() for v in vals]
+            try:
+                shlex.split(args)
+                shlex.split(vm)
+            except ValueError as e:
+                return 'Bad quoting: %s' % e
+            if not name or not main:
+                return 'Name and main class are required'
+            rc.update(name=name, main=main, args=args, vm=vm)
+            self.project.config['selected'] = name
+            self.project.save_config()
+            self.status('Saved run configuration "%s"' % name)
+        self.popups.append(InputDialog('Run/Debug Configuration', [
+            Field('Name:', rc['name']), Field('Main class:', rc['main']),
+            Field('Program arguments:', rc.get('args', '')), Field('VM options:', rc.get('vm', ''))], ok, width=70,
+            hint='Working directory: project root. Classpath: out/production, resources, *.jar in project root and lib/'))
+
+    def run_config_now(self, rc):
+        if self.run_session and self.run_session.alive:
+            self.run_session.stop()
+        self.last_run_config = rc['name']
+        self.action_build(then=lambda: self.start_run(rc))
+
+    def start_run(self, rc):
+        jb = java_bin()
+        if not jb:
+            self.status('java executable not found', error=True)
+            return
+        try:
+            vm = shlex.split(rc.get('vm', ''))
+            args = shlex.split(rc.get('args', ''))
+        except ValueError as e:
+            self.status('Bad run configuration: %s' % e, error=True)
+            return
+        cp = self.project.run_classpath()
+        cmd = [jb] + vm + ['-Dfile.encoding=UTF-8', '-Dstdout.encoding=UTF-8', '-Dstderr.encoding=UTF-8',
+                           '-cp', cp, rc['main']] + args
+        from .javatools import Console
+        self.run_console = Console()
+        shown = ' '.join(shlex.quote(c) for c in cmd)
+        self.run_console.write(shown + '\n', 'sys')
+        self.run_input = ''
+        self.run_scroll = 0
+
+        def exited(sess):
+            if sess is self.run_session:
+                self.status('Process finished with exit code %d' % sess.exit_code, error=sess.exit_code != 0)
+        self.run_session = RunSession(self, cmd, self.project.root, self.run_console, exited)
+        try:
+            self.run_session.start()
+        except OSError as e:
+            self.run_console.write('Cannot start: %s\n' % e, 'err')
+            return
+        self.show_bottom('Run', focus=True)
+        self.status('Running %s' % rc['name'])
+
+    def action_stop(self):
+        if self.run_session and self.run_session.alive:
+            self.run_session.stop()
+            self.status('Stopping…')
+        else:
+            self.status('Nothing is running')
+
+    def action_rerun(self):
+        rc = self.project.run_config(self.last_run_config) if self.last_run_config else None
+        if rc:
+            self.run_config_now(rc)
+        else:
+            self.action_run()
+
+    # ================================================================ code actions
+    def quick_fix(self):
+        b = self.buf
+        if not b or not b.is_java:
+            return
+        self.refresh_index(force=True)
+        info = javaparse.parse(b.text())
+        acts = []
+        seen = set()
+
+        def add(label, fn, icon='bulb'):
+            if label not in seen:
+                seen.add(label)
+                acts.append(ListItem(label, '', fn, icon))
+        here = sorted([d for d in b.diags if d.row == b.row], key=lambda d: (not d.is_error, abs(d.col - b.col)))
+        for d in here:
+            msg = d.message
+            m = re.search(r'symbol:\s+(class|variable)\s+([\w$]+)', msg)
+            if m and m.group(2)[:1].isupper():
+                name = m.group(2)
+                for fq in (self.intel.import_candidates(name) if self.intel else [])[:12]:
+                    add("Import class '%s'" % fq, lambda fq=fq: self._fix_import(fq))
+                add("Create class '%s'" % name, lambda n=name: self._fix_create_class(n))
+            m = re.search(r'symbol:\s+method\s+([\w$]+)\((.*?)\)', msg)
+            if m and 'location: class' in msg:
+                add("Create method '%s'" % m.group(1), lambda n=m.group(1), a=m.group(2): self._fix_create_method(n, a))
+            if "';' expected" in msg:
+                add("Insert ';'", lambda d=d: self._fix_insert(d.row, d.col, ';'))
+            if "')' expected" in msg:
+                add("Insert ')'", lambda d=d: self._fix_insert(d.row, d.col, ')'))
+            m = re.search(r'unreported exception ([\w.$]+); must be caught', msg)
+            if m:
+                exc = m.group(1)
+                add("Add exception to method signature", lambda e=exc: self._fix_throws(e))
+                add("Surround with try/catch", lambda e=exc: self._fix_try(e))
+            m = re.search(r'non-static (method|variable) ([\w$]+)', msg)
+            if m:
+                add("Make '%s' static" % m.group(2), lambda n=m.group(2): self._fix_make_static(n))
+            m = re.search(r'class ([\w$]+) is public, should be declared in a file named ([\w$]+)\.java', msg)
+            if m:
+                add("Rename file to %s.java" % m.group(1), lambda n=m.group(1): self._fix_rename_file(n))
+                base = os.path.basename(b.path)[:-5]
+                add("Rename class to '%s'" % base, lambda o=m.group(1), n=base: self._rename_in_buffer(b, o, n))
+            m = re.search(r'([\w$]+) is not abstract and does not override abstract method ([\w$]+)\((.*?)\) in ([\w$.]+)', msg)
+            if m:
+                add("Implement methods", lambda m=m: self._fix_implement(m.group(2), m.group(3), m.group(4)))
+            m = re.search(r'possible lossy conversion from (\w+) to (\w+)', msg)
+            if m:
+                add("Cast to '%s'" % m.group(2), lambda d=d, t=m.group(2): self._fix_insert(d.row, d.col, '(%s) ' % t))
+            if 'missing return statement' in msg:
+                add("Add 'return' statement", lambda d=d: self._fix_insert_line(d.row, 'return null;'))
+            if 'might not have been initialized' in msg:
+                vm = re.search(r'variable ([\w$]+)', msg)
+                if vm:
+                    add("Initialize variable '%s'" % vm.group(1), lambda n=vm.group(1): self._fix_init_var(n))
+        # intention without diagnostics: unresolved capitalized identifier
+        s, e = word_bounds(b.lines[b.row], b.col)
+        word = b.lines[b.row][s:e]
+        if word[:1].isupper() and self.intel and self.intel.loaded:
+            if self.intel.resolve_class(word, info) is None:
+                for fq in self.intel.import_candidates(word)[:12]:
+                    add("Import class '%s'" % fq, lambda fq=fq: self._fix_import(fq))
+        if info.imports:
+            add('Optimize imports', self.optimize_imports, 'action')
+        if not acts:
+            self.status('No intentions available here')
+            return
+        self.popups.append(ListPopup('Intention actions', acts, lambda it: it.value(), filterable=True,
+                                     anchor=self.caret_anchor(), width=60))
+
+    def _fix_import(self, fq):
+        if codegen.add_import(self.buf, fq):
+            self.status('Imported %s' % fq)
+
+    def _fix_insert(self, row, col, text):
+        b = self.buf
+        b.snapshot('edit')
+        line = b.lines[row]
+        col = min(col, len(line))
+        b.lines[row] = line[:col] + text + line[col:]
+        b.changed(row)
+        b.move_to(row, col + len(text))
+
+    def _fix_insert_line(self, row, text):
+        b = self.buf
+        b.snapshot('edit')
+        from .buffer import indent_of, INDENT
+        ind = indent_of(b.lines[row]) + INDENT
+        b.lines.insert(row, ind + text)
+        b.changed(row)
+        b.move_to(row, len(ind + text))
+
+    def _fix_init_var(self, name):
+        b = self.buf
+        info = javaparse.parse(b.text())
+        off = info.offset(b.row, b.col)
+        pat = re.compile(r'\b([\w$<>\[\]]+)\s+(' + re.escape(name) + r')\s*;')
+        best = None
+        for m in pat.finditer(info.cleaned, 0, off):
+            best = m
+        if not best:
+            return
+        r, c = info.pos(best.end(2))
+        typ = best.group(1)
+        val = '0' if typ in ('int', 'long', 'short', 'byte', 'double', 'float') else 'false' if typ == 'boolean' else "'\\0'" if typ == 'char' else 'null'
+        self._fix_insert(r, c, ' = ' + val)
+
+    def _fix_create_class(self, name):
+        d = os.path.dirname(self.buf.path)
+        pkg = self.project.package_of_dir(d)
+        path = os.path.join(d, name + '.java')
+        if not os.path.exists(path):
+            with open(path, 'w', encoding='utf-8') as f:
+                f.write(codegen.new_class_source(pkg, name, 'Class'))
+        self.project.invalidate_tree()
+        self.open_file(path)
+        self.refresh_index(force=True)
+
+    def _fix_create_method(self, name, args):
+        b = self.buf
+        info = javaparse.parse(b.text())
+        off = info.offset(b.row, b.col)
+        t = info.type_at(off)
+        m = info.member_at(off)
+        if not t:
+            return
+        params = []
+        for i, a in enumerate([x.strip() for x in split_args(args)]):
+            simple = re.sub(r'\b(?:[a-z_]\w*\.)+', '', a) or 'Object'
+            params.append('%s arg%d' % (simple, i))
+        static = 'static ' if m is not None and m.static else ''
+        text = 'private %svoid %s(%s) {\n}' % (static, name, ', '.join(params))
+        row = codegen.finfo_row_after(info, m) if m is not None and m.close is not None else None
+        codegen.insert_member(b, info, t, text, row=row)
+        b.move_to(b.row + 1, 0) if b.row + 1 < len(b.lines) else None
+        self.status("Created method %s — fix the return type if needed" % name)
+
+    def _fix_throws(self, exc):
+        b = self.buf
+        info = javaparse.parse(b.text())
+        m = info.member_at(info.offset(b.row, b.col))
+        simple = exc.rsplit('.', 1)[-1]
+        if codegen.add_throws(b, info, m, simple):
+            if '.' in exc and not exc.startswith('java.lang.'):
+                codegen.add_import(b, exc)
+
+    def _fix_try(self, exc):
+        b = self.buf
+        codegen.surround_try_catch(b, b.row, exc)
+        if '.' in exc and not exc.startswith('java.lang.'):
+            codegen.add_import(b, exc)
+
+    def _fix_make_static(self, name):
+        b = self.buf
+        info = javaparse.parse(b.text())
+        t = info.type_at(info.offset(b.row, b.col))
+        while t is not None:
+            for mem in t.members:
+                if mem.name == name and not mem.static:
+                    line = b.lines[mem.line]
+                    m = re.match(r'^(\s*(?:@\w+\s+)*(?:(?:public|private|protected)\s+)?)', line)
+                    pos = m.end() if m else len(line) - len(line.lstrip())
+                    b.snapshot('edit')
+                    b.lines[mem.line] = line[:pos] + 'static ' + line[pos:]
+                    if b.row == mem.line and b.col >= pos:
+                        b.col += 7
+                    b.changed(mem.line)
+                    self.status("Made '%s' static" % name)
+                    return
+            t = t.outer
+        self.status("Cannot find declaration of '%s'" % name)
+
+    def _fix_rename_file(self, cls):
+        b = self.buf
+        new = os.path.join(os.path.dirname(b.path), cls + '.java')
+        if os.path.exists(new):
+            self.status('%s already exists' % os.path.basename(new), error=True)
+            return
+        self.save_buffer(b)
+        os.rename(b.path, new)
+        b.path = new
+        b.mtime = os.path.getmtime(new)
+        self.project.invalidate_tree()
+        self.refresh_index(force=True)
+
+    def _fix_implement(self, method, params, iface):
+        b = self.buf
+        info = javaparse.parse(b.text())
+        t = info.type_at(info.offset(b.row, b.col))
+        if t is None:
+            return
+        ret = 'void'
+        ptypes = [x.strip() for x in split_args(params)]
+        if self.intel:
+            ref = self.intel.resolve_class(iface.rsplit('.', 1)[-1], info) or self.intel.resolve_class(iface, info)
+            if ref:
+                for mem in self.intel.members(ref):
+                    if mem.kind == 'method' and mem.name == method and mem.count == len(ptypes):
+                        ret = mem.ret
+                        break
+        if len(ret) == 1 and ret.isupper():
+            ret = 'Object'
+        names = []
+        for i, p in enumerate(ptypes):
+            base = re.sub(r'<.*', '', p.split('.')[-1]).replace('[]', '')
+            n = codegen.lower_camel(base) if base and base[0].isupper() else 'arg%d' % i
+            if n in names:
+                n += str(i)
+            names.append(n)
+        simple_params = ', '.join('%s %s' % (re.sub(r'\b(?:[a-z_]\w*\.)+', '', p), n) for p, n in zip(ptypes, names))
+        default = {'void': '', 'boolean': 'return false;', 'int': 'return 0;', 'long': 'return 0;', 'double': 'return 0;',
+                   'float': 'return 0;', 'char': "return '\\0';", 'short': 'return 0;', 'byte': 'return 0;'}.get(ret, 'return null;')
+        body = '\n    ' + default if default else '\n    '
+        text = '@Override\npublic %s %s(%s) {%s\n}' % (ret, method, simple_params, body)
+        codegen.insert_member(b, info, t, text, row=codegen.finfo_row_close(info, t))
+        self.status('Implemented %s()' % method)
+
+    def generate(self):
+        b = self.buf
+        if not b or not b.is_java:
+            if self.focus == 'project' or not b:
+                self.new_popup()
+            return
+        info = javaparse.parse(b.text())
+        t = info.type_at(info.offset(b.row, b.col))
+        if t is None:
+            self.new_class_dialog()
+            return
+        fields = t.fields(include_static=False)
+        if t.kind == 'record':
+            fields = []
+        labels = ['%s: %s' % (f.name, f.type) for f in fields]
+
+        def run_gen(kind):
+            def with_fields(idxs):
+                sel = [fields[i] for i in idxs]
+                if kind == 'Constructor':
+                    text = codegen.gen_constructor(t, sel)
+                elif kind == 'Getter':
+                    text = '\n\n'.join(codegen.gen_getter(f) for f in sel)
+                elif kind == 'Setter':
+                    text = '\n\n'.join(codegen.gen_setter(f) for f in sel if 'final' not in f.mods)
+                elif kind == 'Getter and Setter':
+                    text = '\n\n'.join(codegen.gen_getter(f) + '\n\n' + codegen.gen_setter(f) for f in sel)
+                elif kind == 'toString()':
+                    text = codegen.gen_tostring(t, sel)
+                else:
+                    text = codegen.gen_equals_hashcode(t, sel)
+                if not text.strip():
+                    return
+                info2 = javaparse.parse(b.text())
+                t2 = next((x for x in info2.all_types() if x.qualified == t.qualified), None)
+                if t2 is None:
+                    return
+                codegen.insert_member(b, info2, t2, text)
+                if kind == 'equals() and hashCode()':
+                    codegen.add_import(b, 'java.util.Objects')
+                self.follow_caret = True
+            if kind in ('toString()', 'equals() and hashCode()', 'Constructor', 'Getter', 'Setter', 'Getter and Setter') and fields:
+                self.popups.append(ChecklistPopup('Select fields — %s' % kind, labels, with_fields, checked=kind != 'Constructor' or True))
+            else:
+                with_fields([])
+        kinds = ['Constructor', 'Getter', 'Setter', 'Getter and Setter', 'equals() and hashCode()', 'toString()']
+        if t.kind in ('interface',):
+            kinds = []
+        items = [ListItem(k, '', k, 'method') for k in kinds]
+        items += [ListItem('main() method', '', 'main', 'run')]
+        if not items:
+            return
+
+        def pick(it):
+            if it.value == 'main':
+                info2 = javaparse.parse(b.text())
+                t2 = next((x for x in info2.all_types() if x.qualified == t.qualified), None)
+                codegen.insert_member(b, info2, t2, 'public static void main(String[] args) {\n    \n}')
+                b.move_to(b.row + 1, len(b.lines[b.row + 1]) if b.row + 1 < len(b.lines) else 0)
+            else:
+                run_gen(it.value)
+        self.popups.append(ListPopup('Generate', items, pick, filterable=False, anchor=self.caret_anchor(), width=36))
+
+    def surround_with(self):
+        b = self.buf
+        if not b:
+            return
+        items = [ListItem(label, '', (h, f), 'template') for label, h, f in codegen.SURROUND]
+        self.popups.append(ListPopup('Surround With', items, lambda it: codegen.surround(b, *it.value),
+                                     anchor=self.caret_anchor(), width=36))
+
+    def reformat_code(self):
+        b = self.buf
+        if not b or not b.is_java:
+            return
+        s = b.sel()
+        if s:
+            r1, r2 = b.sel_rows()
+            ch = codegen.reformat(b, r1, r2)
+        else:
+            ch = codegen.reformat(b)
+        self.status('Code reformatted' if ch else 'Code is already formatted')
+
+    def optimize_imports(self):
+        b = self.buf
+        if not b or not b.is_java:
+            return
+        n = codegen.optimize_imports(b)
+        self.status('Imports are already optimized' if n < 0 else 'Removed %d unused import%s' % (n, '' if n == 1 else 's') if n else 'Imports sorted')
+
+    # ---------------------------------------------------------------- rename
+    def rename(self):
+        b = self.buf
+        if not b:
+            return
+        s, e = word_bounds(b.lines[b.row], b.col)
+        if s == e:
+            self.status('Place the caret on an identifier to rename it')
+            return
+        old = b.lines[b.row][s:e]
+        if old in KEYWORDS:
+            self.status('Cannot rename a keyword')
+            return
+        self.refresh_index(force=True)
+        is_class = old[:1].isupper() and old in self.project.index
+
+        def ok(vals):
+            new = vals[0].strip()
+            if not IDENT_RE.match(new) or new in KEYWORDS:
+                return 'Not a valid identifier'
+            if new == old:
+                return None
+            if is_class:
+                self.rename_class(old, new)
+            else:
+                n = self._rename_in_buffer(b, old, new)
+                self.status('Renamed %d occurrence%s in %s' % (n, '' if n == 1 else 's', b.name))
+        title = 'Rename class' if is_class else 'Rename'
+        self.popups.append(InputDialog(title, [Field("Rename '%s' and its usages to:" % old, old)], ok, width=56,
+                                       hint='Classes are renamed in the whole project; other symbols in this file.'))
+
+    def _rename_in_buffer(self, b, old, new):
+        new_lines, n = rename_tokens(b.lines, old, new)
+        if n:
+            b.snapshot('edit')
+            line_before = b.lines[b.row]
+            b.lines = new_lines
+            b.changed(0)
+            b.col = max(0, b.col + (len(b.lines[b.row]) - len(line_before)) if b.col > 0 else 0)
+            b.clamp()
+        return n
+
+    def rename_class(self, old, new):
+        total = 0
+        files = 0
+        bufs = {b.path: b for b in self.buffers}
+        for f in self.project.java_files():
+            if f in bufs:
+                n = self._rename_in_buffer(bufs[f], old, new)
+            else:
+                try:
+                    with open(f, encoding='utf-8', errors='replace') as fh:
+                        lines = fh.read().split('\n')
+                except OSError:
+                    continue
+                new_lines, n = rename_tokens(lines, old, new)
+                if n:
+                    with open(f, 'w', encoding='utf-8') as fh:
+                        fh.write('\n'.join(new_lines))
+            if n:
+                total += n
+                files += 1
+        for f in self.project.java_files():
+            if os.path.basename(f) == old + '.java':
+                dst = os.path.join(os.path.dirname(f), new + '.java')
+                if not os.path.exists(dst):
+                    b = bufs.get(f)
+                    if b:
+                        self.save_buffer(b)
+                    os.rename(f, dst)
+                    if b:
+                        b.path = dst
+                        b.mtime = os.path.getmtime(dst)
+        self.save_all(quiet=True)
+        self.project.invalidate_tree()
+        self.refresh_index(force=True)
+        if self.analyzer:
+            self.analyzer.schedule(0.2)
+        self.status('Renamed class %s → %s: %d usage%s in %d file%s' % (old, new, total, '' if total == 1 else 's', files, '' if files == 1 else 's'))
+
+    # ---------------------------------------------------------------- search
+    def find_usages(self):
+        b = self.buf
+        if not b:
+            return
+        s, e = word_bounds(b.lines[b.row], b.col)
+        if s == e:
+            self.status('Place the caret on an identifier')
+            return
+        word = b.lines[b.row][s:e]
+        bufs = {x.path: x for x in self.buffers}
+        items = []
+        root = self.project.root
+        files = self.project.java_files()
+        if b.path and b.path not in files:
+            files.append(b.path)
+        for f in files:
+            lines = bufs[f].lines if f in bufs else read_lines(f)
+            state = NORMAL
+            for i, line in enumerate(lines):
+                toks, st2 = tokenize(line, state)
+                state = st2
+                for ts, te, k in toks:
+                    if k in ('ident', 'call', 'method_decl', 'constant', 'field') and line[ts:te] == word:
+                        items.append(([('%s:%d  ' % (rel(f, root), i + 1), 'link', ''), (line[:ts].lstrip(), 'fg', ''),
+                                       (word, 'match', 'b'), (line[te:].rstrip()[:200], 'fg', '')], (f, i, ts)))
+        self.lists['Find'] = items
+        self.list_sel['Find'] = 0
+        self.find_title = "Usages of '%s' — %d found" % (word, len(items))
+        self.show_bottom('Find', focus=True)
+
+    def find_in_files(self):
+        b = self.buf
+        init = b.sel_text() if b and b.sel() and '\n' not in b.sel_text() else ''
+
+        def ok(vals):
+            q, mask = vals[0], vals[1].strip()
+            if not q:
+                return 'Enter text to find'
+            ql = q.lower()
+            items = []
+            bufs = {x.path: x for x in self.buffers}
+            root = self.project.root
+            pats = [m.strip() for m in mask.split(',') if m.strip()]
+            import fnmatch
+            for f in self.project.all_files():
+                base = os.path.basename(f)
+                if pats and not any(fnmatch.fnmatch(base, p) for p in pats):
+                    continue
+                if f in bufs:
+                    lines = bufs[f].lines
+                else:
+                    try:
+                        if os.path.getsize(f) > 2 * 1024 * 1024:
+                            continue
+                        with open(f, 'rb') as fh:
+                            data = fh.read()
+                        if b'\0' in data[:4096]:
+                            continue
+                        lines = data.decode('utf-8', 'replace').split('\n')
+                    except OSError:
+                        continue
+                for i, line in enumerate(lines):
+                    j = line.lower().find(ql)
+                    if j >= 0:
+                        items.append(([('%s:%d  ' % (rel(f, root), i + 1), 'link', ''), (line[:j].lstrip()[-60:], 'fg', ''),
+                                       (line[j:j + len(q)], 'match', 'b'), (line[j + len(q):][:200], 'fg', '')], (f, i, j)))
+                        if len(items) > 5000:
+                            break
+            self.lists['Find'] = items
+            self.list_sel['Find'] = 0
+            self.find_title = "'%s' in %s — %d match%s" % (q, mask or 'all files', len(items), '' if len(items) == 1 else 'es')
+            self.show_bottom('Find', focus=True)
+        self.popups.append(InputDialog('Find in Files', [Field('Text to find (case-insensitive):', init),
+                                                         Field('File mask (e.g. *.java, empty = all):', '')], ok, width=64))
+
+    # ================================================================ help
+    def show_keymap(self):
+        lines = [
+            '# Editing',
+            'Ctrl+Space\tBasic completion (auto-popup on typing and after ".")',
+            'Alt+Enter\tShow intention actions / quick fixes',
+            'Alt+Insert\tGenerate (constructor, getters/setters, toString, equals/hashCode, main)',
+            'Tab\tExpand live template (psvm, sout, fori, iter, …) or postfix (expr.var, .sout, .for …)',
+            'Ctrl+J\tInsert live template',
+            'Ctrl+Alt+T\tSurround with (if, for, try/catch …)',
+            'Ctrl+Alt+L\tReformat code',
+            'Ctrl+Alt+O\tOptimize imports',
+            'Ctrl+/\tComment / uncomment line',
+            'Ctrl+D\tDuplicate line or selection',
+            'Ctrl+Y\tDelete line',
+            'Ctrl+W\tExtend selection',
+            'Alt+Shift+Up/Down\tMove line up / down',
+            'Ctrl+Z / Alt+Shift+Z\tUndo / Redo',
+            'Ctrl+X / C / V\tCut / Copy / Paste (whole line when nothing is selected)',
+            'Shift+F6\tRename (class: whole project + file)',
+            'Ctrl+Backspace/Del\tDelete word',
+            '',
+            '# Search & navigation',
+            'Ctrl+F / Ctrl+R\tFind / Replace in file (F3, Shift+F3 next/previous)',
+            'Alt+Shift+F\tFind in files',
+            'Alt+F7\tFind usages',
+            'Ctrl+N\tGo to class / file (CamelHumps)',
+            'Ctrl+E\tRecent files',
+            'Ctrl+F12\tFile structure',
+            'Ctrl+B, Ctrl+Click\tGo to declaration',
+            'Ctrl+Alt+Left/Right\tNavigate back / forward',
+            'Ctrl+G\tGo to line:column',
+            'F2 / Shift+F2\tNext / previous error',
+            'Alt+Left/Right\tPrevious / next editor tab',
+            'Ctrl+F4\tClose tab',
+            '',
+            '# Build & run',
+            'Shift+F10 or F5\tRun current file (main or Karel program)',
+            'Alt+Shift+F10 or F6\tChoose what to run',
+            'Ctrl+F9 or F9\tBuild project',
+            'Ctrl+F5\tRerun',
+            'Ctrl+F2\tStop',
+            '',
+            '# Tool windows',
+            'Alt+1\tProject view (Alt+Insert new, Del delete, Shift+F6 rename, type to search)',
+            'Alt+4 / Alt+0\tRun / Build',
+            'Alt+6\tProblems',
+            'Alt+3 / Alt+2\tFind / TODO',
+            'Alt+F12 or Alt+T\tTerminal',
+            'Esc\tBack to the editor;  Shift+Esc hides the tool window',
+            'F10, Alt+F/E/V/N/C/B/U/H\tMain menu',
+            'Ctrl+S\tSave all;  Ctrl+Q exit',
+            '',
+            '# Run console',
+            'type + Enter\tSend input to the program (System.in)',
+            'Ctrl+D\tClose program input (EOF)',
+            'PgUp/PgDn\tScroll output;  click a stack-trace line to jump to source',
+        ]
+        self.popups.append(TextViewer('Keymap Reference', lines, width=96))
+
+    def show_about(self):
+        lines = ['Terminal IDEA — an IntelliJ-style Java IDE for the terminal.', '',
+                 'Java runtime: %s' % (java_bin() or 'not found'),
+                 'Code analysis: javax.tools (javac) in a background helper process.',
+                 'Project: %s' % shorten_home(self.project.root) if self.project else '',
+                 'Source roots: %s' % ', '.join(rel(r, self.project.root) for r in self.project.source_roots()) if self.project else '',
+                 'Libraries: %s' % (', '.join(os.path.basename(j) for j in self.project.libs()) or 'none (put *.jar into lib/)') if self.project else '',
+                 '', 'Logs: ~/.cache/terminal-idea/error.log']
+        self.popups.append(TextViewer('About', lines, width=80))
+
+
+# ---------------------------------------------------------------- helpers
+def split_args(s):
+    return javaparse.split_top(s, ',') if s.strip() else []
+
+
+def read_lines(path):
+    try:
+        with open(path, encoding='utf-8', errors='replace') as f:
+            return f.read().split('\n')
+    except OSError:
+        return []
+
+
+def rename_tokens(lines, old, new):
+    out = []
+    n = 0
+    state = NORMAL
+    for line in lines:
+        toks, st2 = tokenize(line, state)
+        state = st2
+        hits = [(s, e) for s, e, k in toks if k in ('ident', 'call', 'method_decl', 'constant', 'field') and line[s:e] == old]
+        if hits:
+            parts = []
+            last = 0
+            for s, e in hits:
+                parts.append(line[last:s])
+                parts.append(new)
+                last = e
+            parts.append(line[last:])
+            line = ''.join(parts)
+            n += len(hits)
+        out.append(line)
+    return out, n

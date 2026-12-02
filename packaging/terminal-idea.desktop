@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Terminal IDEA
+GenericName=Java IDE
+Comment=IntelliJ-style Java IDE that runs in a terminal
+Exec=tidea %f
+Icon=terminal-idea
+Terminal=false
+Categories=Development;IDE;Java;
+Keywords=java;ide;karel;editor;
+StartupNotify=false

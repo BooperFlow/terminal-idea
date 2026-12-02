@@ -1,0 +1,104 @@
+# Terminal IDEA
+
+Java IDE для терминала Linux с логикой и раскладкой в стиле IntelliJ IDEA:
+дерево проекта, вкладки, подсветка Darcula, анализ ошибок «на лету», автодополнение,
+quick fixes (Alt+Enter), Generate, рефакторинг Rename, запуск/сборка, консоль с вводом,
+встроенный терминал. Работает поверх `curses` (Python 3, без сторонних библиотек).
+
+## Установка и запуск
+
+```sh
+./install.sh            # ссылка ~/.local/bin/tidea + ярлык в меню приложений
+tidea                   # экран приветствия: новый проект / открыть / недавние
+tidea ~/IdeaProjects/app      # открыть папку как проект
+tidea src/Main.java           # открыть файл (корень проекта найдётся сам)
+```
+
+## AppImage (отдельное приложение)
+
+```sh
+packaging/build-appimage.sh        # -> dist/Terminal_IDEA-1.0.0-x86_64.AppImage
+```
+Скрипт скачивает (с проверкой SHA-256) портативный Python 3.12 (python-build-standalone),
+JDK Temurin 21 (из него через `jlink` собирается урезанная Java-среда с компилятором,
+JDI и Swing для Karel) и рантайм AppImage. Нужны `curl`, `tar`, `mksquashfs` (пакет squashfs-tools).
+Скачанное кэшируется в `build/downloads`.
+
+Готовый файл не требует ни Python, ни Java на целевой машине (нужен только Linux x86_64 с glibc ≥ 2.17):
+```sh
+chmod +x Terminal_IDEA-1.0.0-x86_64.AppImage
+./Terminal_IDEA-1.0.0-x86_64.AppImage [проект]   # из терминала
+./Terminal_IDEA-1.0.0-x86_64.AppImage --install  # команда tidea + ярлык в меню приложений
+./Terminal_IDEA-1.0.0-x86_64.AppImage --uninstall
+./Terminal_IDEA-1.0.0-x86_64.AppImage --selftest # проверка Java/компилятора
+```
+При запуске двойным кликом или из меню приложение само открывает окно терминала (берёт `$TERMINAL`,
+GNOME Console/Terminal, Konsole, kitty, Alacritty, foot, xterm…). Встроенную Java можно заменить своей:
+`TIDEA_JAVA_HOME=/usr/lib/jvm/jdk-25 ./Terminal_IDEA-…AppImage`.
+
+## Без AppImage
+
+Нужно: Python 3.8+, Java 17+ (JDK). Если в системе только JRE без `javac`, IDE использует
+модуль `jdk.compiler` самой JVM; если нет и его — `sudo apt install openjdk-21-jdk`.
+
+## Структура проекта
+
+- исходники: `src/main/java` (Maven/Gradle-раскладка) или `src/`, иначе корень;
+- библиотеки: все `*.jar` в корне проекта и в `lib/` — попадают в classpath для анализа,
+  автодополнения, сборки и запуска;
+- сборка: `out/production/<имя>` (как в IntelliJ), ресурсы из `src/main/resources`;
+- настройки: `.tidea/project.json` (конфигурации запуска), `.tidea/workspace.json` (открытые вкладки).
+
+## Karel (Stanford)
+
+1. Создайте проект: экран приветствия → **New Project** → шаблон **Karel (Stanford)**
+   (или откройте существующую папку с заданием).
+2. Положите `karel.jar` в `lib/` (или в корень проекта), миры (`*.w`) — в `worlds/`.
+3. Классы `extends SuperKarel` / `Karel` (а также ACM `ConsoleProgram`, `GraphicsProgram`)
+   запускаются без `main()` — значок ▶ стоит у класса и у `run()`; **F5** / **Shift+F10**.
+   Окно Karel откроется в графической сессии (нужен `DISPLAY`/Wayland).
+4. Автодополнение знает методы Karel (`move()`, `turnLeft()`, `frontIsClear()` …), новый класс:
+   **Alt+Insert → Java Class → Karel program**.
+
+## Основные клавиши (как в IntelliJ)
+
+| Действие | Клавиши |
+|---|---|
+| Автодополнение | Ctrl+Space (и автоматически при наборе / после `.`) |
+| Quick fix / интенции | Alt+Enter |
+| Generate (конструктор, геттеры/сеттеры, toString, equals/hashCode) | Alt+Insert |
+| Live templates: `psvm`, `sout`, `fori`, `iter`, `ifn`, `try`, `scan` … | набрать + Tab |
+| Postfix: `expr.var`, `.sout`, `.for`, `.fori`, `.if`, `.nn`, `.return` … | набрать + Tab |
+| Запуск / выбрать что запустить / стоп / перезапуск | Shift+F10 или F5 / Alt+Shift+F10 или F6 / Ctrl+F2 / Ctrl+F5 |
+| Сборка | Ctrl+F9 или F9 |
+| Перейти к классу/файлу, недавние, структура файла | Ctrl+N, Ctrl+E, Ctrl+F12 |
+| К объявлению, назад/вперёд | Ctrl+B или Ctrl+клик, Ctrl+Alt+←/→ |
+| Найти / заменить / в файлах / использования | Ctrl+F, Ctrl+R, Alt+Shift+F, Alt+F7 |
+| Rename | Shift+F6 |
+| Reformat, Optimize imports, Surround with | Ctrl+Alt+L, Ctrl+Alt+O, Ctrl+Alt+T |
+| Комментарий, дублировать, удалить строку, перенести строку | Ctrl+/, Ctrl+D, Ctrl+Y, Alt+Shift+↑/↓ |
+| Undo / Redo | Ctrl+Z / Alt+Shift+Z |
+| Окна: Project, Run, Problems, Terminal | Alt+1, Alt+4, Alt+6, Alt+F12 или Alt+T |
+| Меню | F10 или Alt+F/E/V/N/C/B/U/H |
+| Вернуться в редактор / скрыть окно | Esc / Shift+Esc |
+| Сохранить всё / выход | Ctrl+S / Ctrl+Q |
+
+Полный список — **Help → Keymap Reference** (F1).
+
+Подсказки по терминалу: если эмулятор перехватывает F10/Shift+F10/F1 (GNOME Terminal), используйте
+F5/Alt+F или отключите эти сочетания в его настройках. Выделять текст мышью для системного буфера
+можно с зажатым Shift.
+
+## Как это устроено
+
+- `tidea/app.py`, `tidea/actions.py` — интерфейс и действия IDE;
+- `tidea/java/IdeaHelper.java` — фоновый Java-процесс: компиляция и диагностика через `javax.tools`,
+  reflection для автодополнения по JDK и jar-библиотекам (компилируется сам в `~/.cache/terminal-idea`);
+- `tidea/codeinsight.py` — разрешение типов, автодополнение, переход к объявлению;
+- `tidea/codegen.py` — шаблоны, Generate, импорты, форматирование;
+- `tidea/terminal.py` — встроенный терминал (pty).
+
+Ошибки самой IDE пишутся в `~/.cache/terminal-idea/error.log`.
+
+Ограничения: нет отладчика и интеграции с Maven/Gradle-зависимостями (кладите jar-файлы в `lib/`);
+Rename для полей/методов работает в пределах файла, для классов — по всему проекту.

@@ -1,0 +1,343 @@
+"""Project model: roots, file tree, run configurations, class index, workspace persistence."""
+import glob
+import json
+import os
+import time
+
+from . import javaparse
+
+SKIP_DIRS = {'.git', '.hg', '.svn', '.idea', '.tidea', 'node_modules', '__pycache__', '.gradle', '.mvn'}
+EXCLUDED = {'out', 'target', 'build'}
+CONFIG_HOME = os.path.join(os.environ.get('XDG_CONFIG_HOME', os.path.expanduser('~/.config')), 'terminal-idea')
+CACHE_HOME = os.path.join(os.environ.get('XDG_CACHE_HOME', os.path.expanduser('~/.cache')), 'terminal-idea')
+
+
+def load_json(path, default):
+    try:
+        with open(path, encoding='utf-8') as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return default
+
+
+def save_json(path, data):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + '.tmp'
+    with open(tmp, 'w', encoding='utf-8') as f:
+        json.dump(data, f, indent=2, ensure_ascii=False)
+    os.replace(tmp, path)
+
+
+def recent_projects():
+    return [p for p in load_json(os.path.join(CONFIG_HOME, 'recent.json'), []) if os.path.isdir(p)]
+
+
+def add_recent_project(path):
+    lst = [p for p in recent_projects() if p != path]
+    lst.insert(0, path)
+    save_json(os.path.join(CONFIG_HOME, 'recent.json'), lst[:15])
+
+
+HELLO = '''{pkg}// Press Shift+F10 (or F5) to run this program.
+// Ctrl+Space - completion, Alt+Enter - quick fixes, Ctrl+N - go to class, F10 - menu.
+public class Main {{
+    public static void main(String[] args) {{
+        System.out.println("Hello and welcome!");
+
+        for (int i = 1; i <= 5; i++) {{
+            System.out.println("i = " + i);
+        }}
+    }}
+}}
+'''
+
+
+def create_project(location, name, sample=True):
+    root = os.path.join(os.path.expanduser(location), name)
+    os.makedirs(os.path.join(root, 'src'), exist_ok=True)
+    if sample and not os.path.exists(os.path.join(root, 'src', 'Main.java')):
+        with open(os.path.join(root, 'src', 'Main.java'), 'w', encoding='utf-8') as f:
+            f.write(HELLO.format(pkg=''))
+    gi = os.path.join(root, '.gitignore')
+    if not os.path.exists(gi):
+        with open(gi, 'w', encoding='utf-8') as f:
+            f.write('out/\n.tidea/workspace.json\n')
+    return root
+
+
+# Stanford Karel / ACM programs have no main(): their base class supplies it.
+PROGRAM_BASES = {'Karel', 'SuperKarel', 'KarelProgram', 'ConsoleProgram', 'GraphicsProgram', 'DialogProgram',
+                 'Program', 'stanford.karel.Karel', 'stanford.karel.SuperKarel', 'acm.program.ConsoleProgram',
+                 'acm.program.GraphicsProgram', 'acm.program.DialogProgram'}
+
+
+def is_runnable(t):
+    if t.has_main():
+        return True
+    return t.outer is None and t.kind == 'class' and 'abstract' not in t.mods and any(
+        e in PROGRAM_BASES for e in t.extends)
+
+
+def run_entry(t):
+    """Member that gets the gutter run icon: main(), or run() of a Karel/ACM program."""
+    for m in t.members:
+        if m.kind == 'method' and m.name == 'main' and m.static:
+            return m
+    if is_runnable(t):
+        for m in t.members:
+            if m.kind == 'method' and m.name == 'run' and not m.params.strip():
+                return m
+    return None
+
+
+class TreeNode:
+    __slots__ = ('path', 'name', 'is_dir', 'depth')
+
+    def __init__(self, path, name, is_dir, depth):
+        self.path, self.name, self.is_dir, self.depth = path, name, is_dir, depth
+
+
+class Project:
+    def __init__(self, root):
+        self.root = os.path.realpath(root)
+        self.name = os.path.basename(self.root) or self.root
+        self.cfg_dir = os.path.join(self.root, '.tidea')
+        self.config = load_json(os.path.join(self.cfg_dir, 'project.json'), {})
+        self.config.setdefault('run_configs', [])
+        self.config.setdefault('selected', '')
+        self.config.setdefault('release', '')
+        self.workspace = load_json(os.path.join(self.cfg_dir, 'workspace.json'), {})
+        self.expanded = set(os.path.join(self.root, p) if p != '.' else self.root
+                            for p in self.workspace.get('expanded', ['.']))
+        self.expanded.add(self.root)
+        for sr in self.source_roots():
+            d = sr
+            while d.startswith(self.root) and d != self.root:
+                self.expanded.add(d)
+                d = os.path.dirname(d)
+        self._dir_cache = {}
+        self._files_cache = (0, [])
+        self.index = {}       # simple name -> [(qualified, path, TypeInfo, FileInfo)]
+        self._index_stamp = {}
+
+    # ---------- layout ----------
+    def source_roots(self):
+        roots = []
+        for cand in ('src/main/java', 'src/test/java'):
+            p = os.path.join(self.root, cand)
+            if os.path.isdir(p):
+                roots.append(p)
+        if not roots:
+            p = os.path.join(self.root, 'src')
+            roots.append(p if os.path.isdir(p) else self.root)
+        return roots
+
+    def main_source_roots(self):
+        r = [s for s in self.source_roots() if not s.endswith('src/test/java')]
+        return r or self.source_roots()
+
+    def resource_roots(self):
+        p = os.path.join(self.root, 'src', 'main', 'resources')
+        return [p] if os.path.isdir(p) else []
+
+    @property
+    def out_dir(self):
+        return os.path.join(self.root, 'out', 'production', self.name)
+
+    def libs(self):
+        jars = glob.glob(os.path.join(self.root, '*.jar'))
+        for d in ('lib', 'libs'):
+            jars += glob.glob(os.path.join(self.root, d, '**', '*.jar'), recursive=True)
+        return sorted(set(jars))
+
+    def compile_classpath(self):
+        return os.pathsep.join(self.libs())
+
+    def run_classpath(self):
+        return os.pathsep.join([self.out_dir] + self.resource_roots() + self.libs())
+
+    def source_root_of(self, path):
+        best = None
+        for r in self.source_roots():
+            if path == r or path.startswith(r + os.sep):
+                if best is None or len(r) > len(best):
+                    best = r
+        return best
+
+    def package_of_dir(self, d):
+        r = self.source_root_of(d)
+        if not r or d == r:
+            return ''
+        return os.path.relpath(d, r).replace(os.sep, '.')
+
+    def is_excluded(self, path):
+        rel = os.path.relpath(path, self.root)
+        return rel.split(os.sep)[0] in EXCLUDED
+
+    # ---------- files ----------
+    def walk_files(self, roots=None, exts=None, limit=20000):
+        out = []
+        for base in roots or [self.root]:
+            for dp, dns, fns in os.walk(base):
+                dns[:] = sorted(d for d in dns if d not in SKIP_DIRS and not (
+                    dp == self.root and d in EXCLUDED))
+                for fn in sorted(fns):
+                    if exts and not fn.endswith(exts):
+                        continue
+                    out.append(os.path.join(dp, fn))
+                    if len(out) >= limit:
+                        return out
+        return out
+
+    def all_files(self):
+        t, files = self._files_cache
+        if time.time() - t > 3:
+            files = self.walk_files()
+            self._files_cache = (time.time(), files)
+        return files
+
+    def java_files(self, main_only=False):
+        roots = self.main_source_roots() if main_only else self.source_roots()
+        seen, out = set(), []
+        for f in self.walk_files(roots, ('.java',)):
+            if f not in seen:
+                seen.add(f)
+                out.append(f)
+        return out
+
+    def invalidate_tree(self):
+        self._dir_cache.clear()
+        self._files_cache = (0, [])
+
+    def list_dir(self, d):
+        hit = self._dir_cache.get(d)
+        if hit and time.time() - hit[0] < 2:
+            return hit[1]
+        try:
+            entries = []
+            with os.scandir(d) as it:
+                for e in it:
+                    if e.name in SKIP_DIRS:
+                        continue
+                    try:
+                        isd = e.is_dir()
+                    except OSError:
+                        isd = False
+                    entries.append((e.name, e.path, isd))
+        except OSError:
+            entries = []
+        entries.sort(key=lambda x: (not x[2], x[0].lower()))
+        self._dir_cache[d] = (time.time(), entries)
+        return entries
+
+    def tree(self):
+        nodes = [TreeNode(self.root, self.name, True, 0)]
+
+        def walk(d, depth):
+            for name, path, isd in self.list_dir(d):
+                nodes.append(TreeNode(path, name, isd, depth))
+                if isd and path in self.expanded:
+                    walk(path, depth + 1)
+        if self.root in self.expanded:
+            walk(self.root, 1)
+        return nodes
+
+    def reveal(self, path):
+        d = os.path.dirname(path)
+        while d.startswith(self.root):
+            self.expanded.add(d)
+            if d == self.root:
+                break
+            d = os.path.dirname(d)
+
+    # ---------- class index ----------
+    def refresh_index(self, open_buffers=()):
+        """Re-parse changed sources. open_buffers: {path: Buffer} to use unsaved text."""
+        files = self.java_files()
+        live = set()
+        for f in files:
+            live.add(f)
+            buf = open_buffers.get(f)
+            if buf is not None:
+                stamp = ('buf', buf.version, id(buf))
+            else:
+                try:
+                    stamp = ('disk', os.path.getmtime(f))
+                except OSError:
+                    continue
+            old = self._index_stamp.get(f)
+            if old and old[:-1] == stamp:
+                continue
+            try:
+                text = buf.text() if buf is not None else open(f, encoding='utf-8', errors='replace').read()
+            except OSError:
+                continue
+            info = javaparse.parse(text)
+            self._index_stamp[f] = stamp + (info,)
+        for f in list(self._index_stamp):
+            if f not in live:
+                del self._index_stamp[f]
+        index = {}
+        for f, st in self._index_stamp.items():
+            info = st[-1]
+            for t in info.all_types():
+                q = (info.package + '.' if info.package else '') + t.qualified
+                index.setdefault(t.name, []).append((q, f, t, info))
+        self.index = index
+
+    def file_info(self, path):
+        st = self._index_stamp.get(path)
+        return st[-1] if st else None
+
+    def classes(self):
+        for name, lst in self.index.items():
+            for q, f, t, info in lst:
+                yield name, q, f, t, info
+
+    def classes_by_qualified(self, qualified):
+        for name, q, f, t, info in self.classes():
+            if q == qualified:
+                yield q, f, t, info
+
+    def main_classes(self):
+        res = []
+        for name, q, f, t, info in self.classes():
+            if is_runnable(t):
+                binary = (info.package + '.' if info.package else '') + t.binary
+                res.append((binary, f, t))
+        res.sort()
+        return res
+
+    # ---------- run configurations ----------
+    def run_config(self, name=None):
+        name = name or self.config.get('selected')
+        for rc in self.config['run_configs']:
+            if rc['name'] == name:
+                return rc
+        return None
+
+    def ensure_run_config(self, main_class):
+        simple = main_class.rsplit('.', 1)[-1].replace('$', '.')
+        for rc in self.config['run_configs']:
+            if rc.get('main') == main_class:
+                self.config['selected'] = rc['name']
+                self.save_config()
+                return rc
+        names = {rc['name'] for rc in self.config['run_configs']}
+        name, i = simple, 2
+        while name in names:
+            name = '%s (%d)' % (simple, i)
+            i += 1
+        rc = {'name': name, 'main': main_class, 'args': '', 'vm': ''}
+        self.config['run_configs'].append(rc)
+        self.config['selected'] = name
+        self.save_config()
+        return rc
+
+    def save_config(self):
+        save_json(os.path.join(self.cfg_dir, 'project.json'), self.config)
+
+    def save_workspace(self, data):
+        exp = sorted(os.path.relpath(p, self.root) for p in self.expanded if p.startswith(self.root))
+        data['expanded'] = exp
+        save_json(os.path.join(self.cfg_dir, 'workspace.json'), data)

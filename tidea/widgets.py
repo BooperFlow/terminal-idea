@@ -1,0 +1,756 @@
+"""Popup widgets: line edit, list popup, input dialog, confirm, checklist, menu, text viewer, completion."""
+import curses
+import os
+
+from .util import clip, fuzzy, fuzzy_positions, pad, swidth, is_ident_char
+
+ICONS = {
+    'class': ('C', 'blue'), 'interface': ('I', 'green'), 'enum': ('E', 'yellow'), 'record': ('R', 'blue'),
+    'method': ('m', 'red'), 'ctor': ('m', 'red'), 'field': ('f', 'yellow'), 'const': ('f', 'constant'),
+    'var': ('v', 'fg'), 'param': ('p', 'fg'), 'keyword': ('k', 'keyword'), 'template': ('t', 'green'),
+    'postfix': ('.', 'green'), 'package': ('P', 'dim'), 'file': ('≡', 'dim'), 'dir': ('▸', 'dim'),
+    'error': ('✖', 'red'), 'warning': ('▲', 'warning'), 'action': ('›', 'accent'), 'run': ('▶', 'green'),
+    'bulb': ('●', 'yellow'), 'java': ('C', 'blue'),
+}
+
+
+class ListItem:
+    __slots__ = ('label', 'detail', 'value', 'icon', 'sep', 'score', 'right')
+
+    def __init__(self, label, detail='', value=None, icon=None, sep=False, right=''):
+        self.label, self.detail, self.value, self.icon, self.sep, self.right = label, detail, value, icon, sep, right
+        self.score = 0
+
+
+class LineEdit:
+    def __init__(self, text='', select_all=False):
+        self.text = text
+        self.pos = len(text)
+        self.scroll = 0
+        self.selected = select_all and bool(text)
+
+    def set(self, text):
+        self.text, self.pos, self.selected = text, len(text), False
+
+    def key(self, k):
+        if isinstance(k, tuple) and k[0] == 'Paste':
+            s = k[1].replace('\n', ' ')
+            self._ins(s)
+            return True
+        if k is None:
+            return False
+        if len(k) == 1 and (k.isprintable()):
+            self._ins(k)
+            return True
+        if k == 'Backspace':
+            if self.selected:
+                self.text, self.pos, self.selected = '', 0, False
+            elif self.pos > 0:
+                self.text = self.text[:self.pos - 1] + self.text[self.pos:]
+                self.pos -= 1
+            return True
+        if k == 'C-Backspace' or k == 'C-w':
+            p = self.pos
+            while p > 0 and not is_ident_char(self.text[p - 1]):
+                p -= 1
+            while p > 0 and is_ident_char(self.text[p - 1]):
+                p -= 1
+            self.text = self.text[:p] + self.text[self.pos:]
+            self.pos, self.selected = p, False
+            return True
+        if k == 'Del':
+            if self.selected:
+                self.text, self.pos, self.selected = '', 0, False
+            else:
+                self.text = self.text[:self.pos] + self.text[self.pos + 1:]
+            return True
+        if k in ('Left', 'Right', 'Home', 'End', 'C-a', 'C-e', 'C-Left', 'C-Right'):
+            self.selected = False
+            if k == 'Left':
+                self.pos = max(0, self.pos - 1)
+            elif k == 'Right':
+                self.pos = min(len(self.text), self.pos + 1)
+            elif k in ('Home', 'C-a'):
+                self.pos = 0
+            elif k in ('End', 'C-e'):
+                self.pos = len(self.text)
+            elif k == 'C-Left':
+                p = self.pos
+                while p > 0 and not is_ident_char(self.text[p - 1]):
+                    p -= 1
+                while p > 0 and is_ident_char(self.text[p - 1]):
+                    p -= 1
+                self.pos = p
+            else:
+                p = self.pos
+                while p < len(self.text) and not is_ident_char(self.text[p]):
+                    p += 1
+                while p < len(self.text) and is_ident_char(self.text[p]):
+                    p += 1
+                self.pos = p
+            return True
+        if k == 'C-u':
+            self.text, self.pos, self.selected = '', 0, False
+            return True
+        return False
+
+    def _ins(self, s):
+        if self.selected:
+            self.text, self.pos, self.selected = '', 0, False
+        self.text = self.text[:self.pos] + s + self.text[self.pos:]
+        self.pos += len(s)
+
+    def draw(self, app, y, x, w, attr, sel_attr=None):
+        if w <= 0:
+            return x
+        cur = swidth(self.text[:self.pos])
+        if cur - self.scroll >= w:
+            self.scroll = cur - w + 1
+        if cur < self.scroll:
+            self.scroll = cur
+        # find char index of scroll
+        acc, start = 0, 0
+        while start < len(self.text) and acc < self.scroll:
+            acc += swidth(self.text[start])
+            start += 1
+        vis = clip(self.text[start:], w)
+        app.put(y, x, pad(vis, w), attr)
+        if self.selected and vis:
+            app.put(y, x, vis, sel_attr or app.theme.attr('white', 'selection'))
+        return x + cur - self.scroll
+
+
+class Popup:
+    modal = True
+    done = False
+
+    def draw(self, app):
+        return None
+
+    def key(self, app, k):
+        return False
+
+    def mouse(self, app, y, x, bstate):
+        return False
+
+    def close(self, app):
+        self.done = True
+
+
+def draw_box(app, y, x, h, w, title='', focused=True):
+    t = app.theme
+    bg = t.attr('fg', 'popup_bg')
+    border = t.attr('popup_border', 'popup_bg')
+    for r in range(h):
+        app.put(y + r, x, ' ' * w, bg)
+    app.put(y, x, '┌' + '─' * (w - 2) + '┐', border)
+    for r in range(1, h - 1):
+        app.put(y + r, x, '│', border)
+        app.put(y + r, x + w - 1, '│', border)
+    app.put(y + h - 1, x, '└' + '─' * (w - 2) + '┘', border)
+    if title:
+        app.put(y, x + 2, ' ' + clip(title, w - 6) + ' ', t.attr('bright', 'popup_bg', 'b'))
+
+
+class ListPopup(Popup):
+    def __init__(self, title, items, on_select, filterable=True, provider=None, width=None, height=None,
+                 anchor=None, placeholder='', on_cancel=None, initial=0, query=''):
+        self.title, self.items, self.on_select = title, items, on_select
+        self.filterable, self.provider = filterable, provider
+        self.width, self.height, self.anchor = width, height, anchor
+        self.placeholder = placeholder
+        self.on_cancel = on_cancel
+        self.edit = LineEdit(query)
+        self.sel = initial
+        self.top = 0
+        self.view = []
+        self.rect = (0, 0, 0, 0)
+        self.refilter()
+        if initial:
+            self.sel = min(initial, len(self.view) - 1) if self.view else 0
+
+    def refilter(self):
+        q = self.edit.text
+        if self.provider is not None:
+            self.view = self.provider(q)
+        elif not q or not self.filterable:
+            self.view = [it for it in self.items]
+        else:
+            res = []
+            for it in self.items:
+                if it.sep:
+                    continue
+                s = fuzzy(q, it.label)
+                if s is None and it.detail:
+                    s2 = fuzzy(q, it.detail)
+                    s = s2 - 3000 if s2 is not None else None
+                if s is not None:
+                    it.score = s
+                    res.append(it)
+            res.sort(key=lambda it: -it.score)
+            self.view = res
+        self.sel = 0
+        while self.sel < len(self.view) and self.view[self.sel].sep:
+            self.sel += 1
+        self.top = 0
+
+    def _move(self, d):
+        n = len(self.view)
+        if not n:
+            return
+        s = self.sel
+        for _ in range(n):
+            s = (s + d) % n
+            if not self.view[s].sep:
+                break
+        self.sel = s
+
+    def key(self, app, k):
+        if k == 'Esc':
+            self.done = True
+            if self.on_cancel:
+                self.on_cancel()
+            return True
+        if k in ('Up', 'C-p'):
+            self._move(-1)
+        elif k in ('Down', 'C-n'):
+            self._move(1)
+        elif k == 'PgUp':
+            self.sel = max(0, self.sel - 10)
+        elif k == 'PgDn':
+            self.sel = min(len(self.view) - 1, self.sel + 10)
+        elif k == 'Enter' or k == 'Tab':
+            if self.view and 0 <= self.sel < len(self.view) and not self.view[self.sel].sep:
+                self.done = True
+                self.on_select(self.view[self.sel])
+            elif not self.view and self.provider is None:
+                pass
+        elif self.filterable and self.edit.key(k):
+            self.refilter()
+        else:
+            return True
+        return True
+
+    def draw(self, app):
+        H, W = app.H, app.W
+        maxw = max([swidth(it.label) + swidth(it.detail or '') + 8 for it in self.view[:200]] + [len(self.title) + 8, 40])
+        w = min(W - 4, self.width or max(50, min(maxw, 100)))
+        rows = len(self.view)
+        h = min(H - 4, self.height or max(6, min(rows + (4 if self.filterable else 2), H * 2 // 3)))
+        if self.anchor:
+            y, x = self.anchor
+            y = min(y, H - h - 1)
+            x = max(0, min(x, W - w))
+        else:
+            y, x = max(1, (H - h) // 3), (W - w) // 2
+        self.rect = (y, x, h, w)
+        draw_box(app, y, x, h, w, self.title)
+        t = app.theme
+        bg = t.attr('fg', 'popup_bg')
+        ly = y + 1
+        cursor = None
+        if self.filterable:
+            app.put(ly, x + 2, '⌕ ', t.attr('dim', 'popup_bg'))
+            if not self.edit.text and self.placeholder:
+                app.put(ly, x + 4, clip(self.placeholder, w - 6), t.attr('dim', 'popup_bg', 'i'))
+                cursor = (ly, x + 4)
+            else:
+                cx = self.edit.draw(app, ly, x + 4, w - 6, t.attr('bright', 'popup_bg'))
+                cursor = (ly, cx)
+            app.put(ly + 1, x + 1, '─' * (w - 2), t.attr('popup_border', 'popup_bg'))
+            ly += 2
+        list_h = y + h - 1 - ly
+        if self.sel < self.top:
+            self.top = self.sel
+        if self.sel >= self.top + list_h:
+            self.top = self.sel - list_h + 1
+        if not self.view:
+            app.put(ly, x + 2, 'Nothing found', t.attr('dim', 'popup_bg', 'i'))
+        q = self.edit.text if self.filterable else ''
+        for i in range(list_h):
+            idx = self.top + i
+            if idx >= len(self.view):
+                break
+            it = self.view[idx]
+            yy = ly + i
+            if it.sep:
+                app.put(yy, x + 1, '─' * (w - 2), t.attr('popup_border', 'popup_bg'))
+                if it.label:
+                    app.put(yy, x + 3, ' ' + it.label + ' ', t.attr('dim', 'popup_bg'))
+                continue
+            selected = idx == self.sel
+            rbg = 'popup_sel' if selected else 'popup_bg'
+            app.put(yy, x + 1, ' ' * (w - 2), t.attr('fg', rbg))
+            cx = x + 2
+            if it.icon:
+                ch, col = ICONS.get(it.icon, (it.icon[:1], 'fg'))
+                app.put(yy, cx, ch, t.attr(col if not selected else 'white', rbg, 'b'))
+                cx += 2
+            right = it.right or ''
+            rw = min(swidth(right), w // 3)
+            avail = w - 4 - (cx - x - 2) - (rw + 1 if rw else 0)
+            label = clip(it.label, avail)
+            pos = fuzzy_positions(q, it.label) if q else set()
+            for j, chh in enumerate(label):
+                a = t.attr('match' if j in pos else ('white' if selected else 'fg'), rbg, 'b' if j in pos else '')
+                app.put(yy, cx, chh, a)
+                cx += swidth(chh)
+            if it.detail and avail - swidth(label) > 3:
+                app.put(yy, cx + 1, clip(it.detail, avail - swidth(label) - 2), t.attr('bright' if selected else 'dim', rbg))
+            if rw:
+                app.put(yy, x + w - 2 - rw, clip(right, rw), t.attr('bright' if selected else 'dim', rbg))
+        if len(self.view) > list_h > 0:
+            frac = self.top / max(1, len(self.view) - list_h)
+            sy = ly + int(frac * (list_h - 1))
+            app.put(sy, x + w - 1, '┃', t.attr('dim', 'popup_bg'))
+        return cursor
+
+    def mouse(self, app, y, x, bstate):
+        py, px, h, w = self.rect
+        if not (py <= y < py + h and px <= x < px + w):
+            if bstate & (curses.BUTTON1_PRESSED | curses.BUTTON1_CLICKED):
+                self.done = True
+                if self.on_cancel:
+                    self.on_cancel()
+            return True
+        if bstate & getattr(curses, 'BUTTON4_PRESSED', 0):
+            self._move(-1)
+            return True
+        if bstate & getattr(curses, 'BUTTON5_PRESSED', 1 << 21):
+            self._move(1)
+            return True
+        ly = py + (3 if self.filterable else 1)
+        idx = self.top + (y - ly)
+        if 0 <= idx < len(self.view) and y >= ly and not self.view[idx].sep:
+            if bstate & (curses.BUTTON1_PRESSED | curses.BUTTON1_CLICKED | curses.BUTTON1_DOUBLE_CLICKED):
+                if self.sel == idx or bstate & curses.BUTTON1_DOUBLE_CLICKED or True:
+                    self.sel = idx
+                    self.done = True
+                    self.on_select(self.view[idx])
+        return True
+
+
+class Field:
+    def __init__(self, label, value='', choices=None, path=False, secret=False):
+        self.label = label
+        self.edit = LineEdit(value, select_all=True)
+        self.choices = choices
+        self.choice = 0
+        self.path = path
+
+    @property
+    def value(self):
+        return self.choices[self.choice] if self.choices else self.edit.text
+
+
+class InputDialog(Popup):
+    def __init__(self, title, fields, on_ok, width=60, hint=''):
+        self.title, self.fields, self.on_ok, self.width = title, fields, on_ok, width
+        self.focus = 0
+        self.error = ''
+        self.hint = hint
+
+    def key(self, app, k):
+        f = self.fields[self.focus]
+        if k == 'Esc':
+            self.done = True
+            return True
+        if k == 'Enter':
+            err = self.on_ok([fl.value for fl in self.fields])
+            if err:
+                self.error = err
+            else:
+                self.done = True
+            return True
+        if k == 'Tab' and f.path:
+            self._complete_path(f)
+            return True
+        if k in ('Tab', 'Down') and not (f.choices and k == 'Down'):
+            self.focus = (self.focus + 1) % len(self.fields)
+            return True
+        if k in ('S-Tab', 'Up') and not (f.choices and k == 'Up'):
+            self.focus = (self.focus - 1) % len(self.fields)
+            return True
+        if f.choices:
+            if k in ('Up', 'Left'):
+                f.choice = (f.choice - 1) % len(f.choices)
+            elif k in ('Down', 'Right'):
+                f.choice = (f.choice + 1) % len(f.choices)
+            elif isinstance(k, str) and len(k) == 1:
+                for i, c in enumerate(f.choices):
+                    if c.lower().startswith(k.lower()):
+                        f.choice = i
+                        break
+            return True
+        if f.edit.key(k):
+            self.error = ''
+        return True
+
+    def _complete_path(self, f):
+        text = os.path.expanduser(f.edit.text)
+        d, base = os.path.split(text)
+        d = d or '.'
+        try:
+            names = sorted(n for n in os.listdir(d) if n.startswith(base) and os.path.isdir(os.path.join(d, n))
+                           and (not n.startswith('.') or base.startswith('.')))
+        except OSError:
+            return
+        if not names:
+            return
+        common = os.path.commonprefix(names)
+        new = os.path.join(os.path.split(f.edit.text)[0], common)
+        if len(names) == 1:
+            new += '/'
+        f.edit.set(new)
+
+    def draw(self, app):
+        t = app.theme
+        h = 2 + sum(1 + (len(f.choices) if f.choices else 1) for f in self.fields) + 1 + (1 if self.error or self.hint else 0)
+        w = min(app.W - 4, self.width)
+        y, x = max(1, (app.H - h) // 3), (app.W - w) // 2
+        self.rect = (y, x, h, w)
+        draw_box(app, y, x, h, w, self.title)
+        bg = t.attr('fg', 'popup_bg')
+        cy = y + 1
+        cursor = None
+        for i, f in enumerate(self.fields):
+            focused = i == self.focus
+            app.put(cy, x + 2, f.label, t.attr('bright' if focused else 'fg', 'popup_bg', 'b' if focused else ''))
+            cy += 1
+            if f.choices:
+                for j, c in enumerate(f.choices):
+                    sel = j == f.choice
+                    a = t.attr('white', 'popup_sel' if focused else 'tab_active_bg') if sel else bg
+                    app.put(cy, x + 2, pad(('● ' if sel else '○ ') + c, w - 4), a)
+                    cy += 1
+            else:
+                cx = f.edit.draw(app, cy, x + 2, w - 4, t.attr('bright', 'bg'), t.attr('white', 'selection'))
+                if focused:
+                    cursor = (cy, cx)
+                cy += 1
+        if self.error:
+            app.put(cy, x + 2, clip(self.error, w - 4), t.attr('red', 'popup_bg'))
+        elif self.hint:
+            app.put(cy, x + 2, clip(self.hint, w - 4), t.attr('dim', 'popup_bg', 'i'))
+        app.put(y + h - 1, x + w - 26, ' Enter: OK  Esc: Cancel ', t.attr('dim', 'popup_bg'))
+        return cursor
+
+    def mouse(self, app, y, x, bstate):
+        py, px, h, w = self.rect
+        if not (py <= y < py + h and px <= x < px + w) and bstate & curses.BUTTON1_PRESSED:
+            self.done = True
+        return True
+
+
+class ConfirmDialog(Popup):
+    def __init__(self, title, message, buttons, default=0, danger=False):
+        self.title, self.message, self.buttons, self.sel = title, message, buttons, default
+        self.danger = danger
+        self.rect = (0, 0, 0, 0)
+        self.btn_pos = []
+
+    def _press(self, i):
+        self.done = True
+        cb = self.buttons[i][1]
+        if cb:
+            cb()
+
+    def key(self, app, k):
+        if k == 'Esc':
+            self.done = True
+            return True
+        if k in ('Left', 'S-Tab'):
+            self.sel = (self.sel - 1) % len(self.buttons)
+        elif k in ('Right', 'Tab'):
+            self.sel = (self.sel + 1) % len(self.buttons)
+        elif k in ('Enter', ' '):
+            self._press(self.sel)
+        elif isinstance(k, str) and len(k) == 1:
+            for i, (label, _) in enumerate(self.buttons):
+                if label.lower().startswith(k.lower()):
+                    self._press(i)
+                    break
+        return True
+
+    def draw(self, app):
+        t = app.theme
+        lines = []
+        for para in self.message.split('\n'):
+            while swidth(para) > 66:
+                cut = para.rfind(' ', 0, 66)
+                cut = cut if cut > 20 else 66
+                lines.append(para[:cut])
+                para = para[cut:].lstrip()
+            lines.append(para)
+        btns = '   '.join('[ %s ]' % b for b, _ in self.buttons)
+        w = min(app.W - 4, max(40, max(swidth(l) for l in lines) + 6, len(btns) + 6, len(self.title) + 8))
+        h = len(lines) + 5
+        y, x = max(1, (app.H - h) // 3), (app.W - w) // 2
+        self.rect = (y, x, h, w)
+        draw_box(app, y, x, h, w, self.title)
+        for i, l in enumerate(lines):
+            app.put(y + 2 + i, x + 3, clip(l, w - 6), t.attr('fg', 'popup_bg'))
+        bx = x + w - 3 - len(btns)
+        self.btn_pos = []
+        for i, (b, _) in enumerate(self.buttons):
+            s = '[ %s ]' % b
+            sel = i == self.sel
+            a = t.attr('white', ('red' if self.danger else 'popup_sel') if sel else 'tab_active_bg', 'b' if sel else '')
+            app.put(y + h - 2, bx, s, a)
+            self.btn_pos.append((bx, bx + len(s)))
+            bx += len(s) + 3
+        return None
+
+    def mouse(self, app, y, x, bstate):
+        py, px, h, w = self.rect
+        if y == py + h - 2 and bstate & (curses.BUTTON1_PRESSED | curses.BUTTON1_CLICKED):
+            for i, (a, b) in enumerate(self.btn_pos):
+                if a <= x < b:
+                    self._press(i)
+        return True
+
+
+class ChecklistPopup(Popup):
+    def __init__(self, title, items, on_ok, checked=True):
+        self.title, self.items, self.on_ok = title, items, on_ok
+        self.checked = [checked] * len(items)
+        self.sel = 0
+
+    def key(self, app, k):
+        if k == 'Esc':
+            self.done = True
+        elif k == 'Up':
+            self.sel = max(0, self.sel - 1)
+        elif k == 'Down':
+            self.sel = min(len(self.items) - 1, self.sel + 1)
+        elif k == ' ' and self.items:
+            self.checked[self.sel] = not self.checked[self.sel]
+        elif k == 'C-a':
+            v = not all(self.checked)
+            self.checked = [v] * len(self.items)
+        elif k == 'Enter':
+            self.done = True
+            self.on_ok([i for i, c in enumerate(self.checked) if c])
+        return True
+
+    def draw(self, app):
+        t = app.theme
+        w = min(app.W - 4, max(56, max([swidth(s) for s in self.items] + [0]) + 12))
+        h = min(app.H - 2, len(self.items) + 4)
+        y, x = max(1, (app.H - h) // 3), (app.W - w) // 2
+        draw_box(app, y, x, h, w, self.title)
+        top = max(0, self.sel - (h - 5))
+        for i in range(h - 4):
+            idx = top + i
+            if idx >= len(self.items):
+                break
+            sel = idx == self.sel
+            a = t.attr('white', 'popup_sel') if sel else t.attr('fg', 'popup_bg')
+            box = '[x] ' if self.checked[idx] else '[ ] '
+            app.put(y + 1 + i, x + 1, pad(' ' + box + self.items[idx], w - 2), a)
+        if not self.items:
+            app.put(y + 1, x + 2, 'No fields — press Enter', t.attr('dim', 'popup_bg', 'i'))
+        app.put(y + h - 2, x + 2, clip('Space: toggle  Ctrl+A: all  Enter: OK  Esc: cancel', w - 4), t.attr('dim', 'popup_bg'))
+        return None
+
+
+class MenuPopup(Popup):
+    def __init__(self, menus, index, positions):
+        self.menus, self.index, self.positions = menus, index, positions
+        self.sel = 0
+        self._skip_sep(1)
+        self.rect = (0, 0, 0, 0)
+
+    @property
+    def items(self):
+        return self.menus[self.index][1]
+
+    def _skip_sep(self, d):
+        items = self.items
+        n = len(items)
+        for _ in range(n):
+            if items[self.sel] is not None:
+                return
+            self.sel = (self.sel + d) % n
+
+    def key(self, app, k):
+        items = self.items
+        if k in ('Esc', 'F10'):
+            self.done = True
+        elif k == 'Up':
+            self.sel = (self.sel - 1) % len(items)
+            self._skip_sep(-1)
+        elif k == 'Down':
+            self.sel = (self.sel + 1) % len(items)
+            self._skip_sep(1)
+        elif k in ('Left', 'Right'):
+            self.index = (self.index + (1 if k == 'Right' else -1)) % len(self.menus)
+            self.sel = 0
+            self._skip_sep(1)
+        elif k in ('Enter', ' '):
+            self._activate(app, self.sel)
+        elif isinstance(k, str) and len(k) == 1 and k.isalnum():
+            for i, it in enumerate(items):
+                if it and it[0].lower().startswith(k.lower()):
+                    self._activate(app, i)
+                    break
+        elif isinstance(k, str) and k in getattr(app, 'MENU_KEYS', {}):
+            self.index = app.MENU_KEYS[k]
+            self.sel = 0
+            self._skip_sep(1)
+        return True
+
+    def _activate(self, app, i):
+        it = self.items[i]
+        if it is None:
+            return
+        self.done = True
+        app.post(it[2])
+
+    def draw(self, app):
+        t = app.theme
+        items = self.items
+        w = max(len(it[0]) + len(it[1]) + 8 for it in items if it) if items else 20
+        w = min(app.W - 2, max(w, 24))
+        h = min(app.H - 2, len(items) + 2)
+        x = min(self.positions[self.index], app.W - w)
+        y = 1
+        self.rect = (y, x, h, w)
+        draw_box(app, y, x, h, w)
+        for i, it in enumerate(items[:h - 2]):
+            yy = y + 1 + i
+            if it is None:
+                app.put(yy, x + 1, '─' * (w - 2), t.attr('popup_border', 'popup_bg'))
+                continue
+            sel = i == self.sel
+            a = t.attr('white', 'popup_sel') if sel else t.attr('fg', 'popup_bg')
+            app.put(yy, x + 1, pad(' ' + it[0], w - 2), a)
+            if it[1]:
+                app.put(yy, x + w - 2 - len(it[1]), it[1], t.attr('bright' if sel else 'dim', 'popup_sel' if sel else 'popup_bg'))
+        return None
+
+    def mouse(self, app, y, x, bstate):
+        py, px, h, w = self.rect
+        if py <= y < py + h and px <= x < px + w:
+            idx = y - py - 1
+            if bstate & (curses.BUTTON1_PRESSED | curses.BUTTON1_CLICKED | curses.BUTTON1_RELEASED) and 0 <= idx < len(self.items):
+                if self.items[idx] is not None:
+                    if bstate & curses.BUTTON1_RELEASED and self.sel != idx:
+                        self.sel = idx
+                        return True
+                    self._activate(app, idx)
+            return True
+        if y == 0:
+            for i, pos in enumerate(self.positions):
+                end = pos + len(self.menus[i][0]) + 2
+                if pos <= x < end:
+                    if bstate & (curses.BUTTON1_PRESSED | curses.BUTTON1_CLICKED):
+                        if i == self.index:
+                            self.done = True
+                        else:
+                            self.index, self.sel = i, 0
+                            self._skip_sep(1)
+                    return True
+        if bstate & (curses.BUTTON1_PRESSED | curses.BUTTON1_CLICKED):
+            self.done = True
+        return True
+
+
+class TextViewer(Popup):
+    def __init__(self, title, lines, width=90):
+        self.title, self.lines, self.width = title, lines, width
+        self.top = 0
+
+    def key(self, app, k):
+        page = max(1, app.H - 8)
+        if k in ('Esc', 'Enter', 'q'):
+            self.done = True
+        elif k == 'Up':
+            self.top = max(0, self.top - 1)
+        elif k == 'Down':
+            self.top = min(max(0, len(self.lines) - page), self.top + 1)
+        elif k == 'PgUp':
+            self.top = max(0, self.top - page)
+        elif k in ('PgDn', ' '):
+            self.top = min(max(0, len(self.lines) - page), self.top + page)
+        return True
+
+    def draw(self, app):
+        t = app.theme
+        w = min(app.W - 2, self.width)
+        h = min(app.H - 2, len(self.lines) + 3)
+        y, x = max(1, (app.H - h) // 2), (app.W - w) // 2
+        draw_box(app, y, x, h, w, self.title)
+        for i in range(h - 3):
+            idx = self.top + i
+            if idx >= len(self.lines):
+                break
+            line = self.lines[idx]
+            if line.startswith('# '):
+                app.put(y + 1 + i, x + 2, clip(line[2:], w - 4), t.attr('method_decl', 'popup_bg', 'b'))
+            elif '\t' in line:
+                a, b = line.split('\t', 1)
+                app.put(y + 1 + i, x + 2, clip(a, 26), t.attr('keyword', 'popup_bg'))
+                app.put(y + 1 + i, x + 30, clip(b, w - 32), t.attr('fg', 'popup_bg'))
+            else:
+                app.put(y + 1 + i, x + 2, clip(line, w - 4), t.attr('fg', 'popup_bg'))
+        more = '' if len(self.lines) <= h - 3 else ' %d/%d ' % (min(len(self.lines), self.top + h - 3), len(self.lines))
+        app.put(y + h - 1, x + 2, more + ' ↑↓ PgUp/PgDn scroll, Esc close ', t.attr('dim', 'popup_bg'))
+        return None
+
+    def mouse(self, app, y, x, bstate):
+        if bstate & getattr(curses, 'BUTTON4_PRESSED', 0):
+            self.top = max(0, self.top - 3)
+        elif bstate & getattr(curses, 'BUTTON5_PRESSED', 1 << 21):
+            self.top = min(max(0, len(self.lines) - 5), self.top + 3)
+        return True
+
+
+class CompletionPopup:
+    """Non-modal lookup list anchored at the caret."""
+
+    def __init__(self, start_col, items, row):
+        self.start_col, self.items, self.row = start_col, items, row
+        self.sel = 0
+        self.top = 0
+        self.rect = (0, 0, 0, 0)
+
+    def move(self, d):
+        if self.items:
+            self.sel = (self.sel + d) % len(self.items)
+
+    def draw(self, app, cy, cx):
+        t = app.theme
+        n = len(self.items)
+        h = min(12, n)
+        w = min(app.W - 2, max(40, min(90, max(len(it.label) + len(it.detail) + len(it.right) + 8 for it in self.items[:100]))))
+        y = cy + 1
+        if y + h > app.H - 1:
+            y = max(0, cy - h)
+        x = max(0, min(cx - 2, app.W - w))
+        self.rect = (y, x, h, w)
+        if self.sel < self.top:
+            self.top = self.sel
+        if self.sel >= self.top + h:
+            self.top = self.sel - h + 1
+        for i in range(h):
+            idx = self.top + i
+            if idx >= n:
+                break
+            it = self.items[idx]
+            sel = idx == self.sel
+            bg = 'popup_sel' if sel else 'popup_bg'
+            app.put(y + i, x, ' ' * w, t.attr('fg', bg))
+            ic, col = ICONS.get(it.kind, ('·', 'fg'))
+            app.put(y + i, x + 1, ic, t.attr('white' if sel else col, bg, 'b'))
+            label = clip(it.label, w - 6)
+            app.put(y + i, x + 3, label, t.attr('white' if sel else 'bright', bg, 'b' if it.score >= 10000 else ''))
+            rest = w - 5 - len(label)
+            right = clip(it.right or '', max(0, min(rest - 2, w // 3)))
+            det = clip(it.detail or '', max(0, rest - len(right) - 2))
+            if det:
+                app.put(y + i, x + 3 + len(label), det, t.attr('bright' if sel else 'dim', bg))
+            if right:
+                app.put(y + i, x + w - 1 - len(right), right, t.attr('bright' if sel else 'dim', bg))
+        if n > h:
+            app.put(y + h - 1, x + w - 8, ' %d/%d ' % (self.sel + 1, n), t.attr('dim', 'popup_bg'))

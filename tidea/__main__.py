@@ -1,0 +1,103 @@
+"""Entry point: python3 -m tidea [project-dir-or-file]"""
+import argparse
+import curses
+import locale
+import os
+import sys
+import tempfile
+
+from . import __version__
+
+
+def selftest():
+    """Non-interactive health check (used by the AppImage build)."""
+    import curses  # noqa: F401 - must be importable
+    from . import javatools
+    ok = True
+    print('Terminal IDEA', __version__)
+    print('python  ', sys.version.split()[0], sys.executable)
+    jb = javatools.java_bin()
+    print('java    ', jb, javatools.java_version())
+    if not jb:
+        return 1
+    h = javatools.Helper()
+    try:
+        print('helper  ', h.request('PING')[0], 'from', javatools.helper_dir())
+        with tempfile.TemporaryDirectory() as d:
+            src = os.path.join(d, 'A.java')
+            with open(src, 'w') as f:
+                f.write('public class A { int x = "s"; }\n')
+            rows = h.request('CHECK', '', '', '', src, '')
+            errs = [r for r in rows if r[0] == 'D']
+            print('analysis', '%d diagnostic(s): %s' % (len(errs), errs[0][6] if errs else '-'))
+            ok &= len(errs) == 1
+            with open(src, 'w') as f:
+                f.write('public class A { public static void main(String[] a) { System.out.println("run-ok"); } }\n')
+            out = os.path.join(d, 'out')
+            rows = h.request('BUILD', '', out, '', src, '')
+            built = any(r[0] == 'OK' and r[1] == 'true' for r in rows)
+            import subprocess
+            run = subprocess.run([jb, '-cp', out, 'A'], capture_output=True, text=True, timeout=60).stdout.strip()
+            print('build   ', 'ok' if built else 'FAILED', '/ run:', run)
+            ok &= built and run == 'run-ok'
+        n = sum(1 for r in h.request('CLASSES', '') if r[0] == 'C')
+        print('jdk index', n, 'classes')
+        ok &= n > 1000
+    except Exception as e:  # noqa: BLE001
+        print('ERROR   ', e)
+        ok = False
+    finally:
+        h.close()
+    print('SELFTEST', 'PASSED' if ok else 'FAILED')
+    return 0 if ok else 1
+
+
+def main():
+    parser = argparse.ArgumentParser(prog='tidea', description='Terminal IDEA - Java IDE for the terminal')
+    parser.add_argument('path', nargs='?', help='project directory or a .java file (default: welcome screen)')
+    parser.add_argument('--version', action='version', version='Terminal IDEA %s' % __version__)
+    parser.add_argument('--selftest', action='store_true', help='check Python, curses, Java and the compiler helper, then exit')
+    args = parser.parse_args()
+    if args.selftest:
+        return selftest()
+    path = args.path
+    if path and not os.path.exists(os.path.expanduser(path)):
+        if path.endswith('.java'):
+            os.makedirs(os.path.dirname(os.path.abspath(path)) or '.', exist_ok=True)
+            open(path, 'w').close()
+        else:
+            print('tidea: no such file or directory: %s' % path, file=sys.stderr)
+            return 2
+    if not sys.stdin.isatty() or not sys.stdout.isatty():
+        print('tidea: must be run in an interactive terminal', file=sys.stderr)
+        return 2
+    locale.setlocale(locale.LC_ALL, '')
+    os.environ.setdefault('ESCDELAY', '25')
+    from .app import App
+
+    def run(scr):
+        curses.raw()
+        curses.noecho()
+        scr.keypad(True)
+        try:
+            curses.start_color()
+            curses.use_default_colors()
+        except curses.error:
+            pass
+        curses.mousemask(curses.ALL_MOUSE_EVENTS | curses.REPORT_MOUSE_POSITION)
+        curses.mouseinterval(0)
+        sys.stdout.write('\x1b[?1002h\x1b[22;0t\x1b]0;Terminal IDEA\x07')
+        sys.stdout.flush()
+        app = App(scr, path)
+        try:
+            app.run()
+        finally:
+            sys.stdout.write('\x1b[?1002l\x1b[?2004l\x1b[0 q\x1b[23;0t')
+            sys.stdout.flush()
+
+    curses.wrapper(run)
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
