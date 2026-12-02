@@ -80,9 +80,8 @@ def is_runnable(t):
 
 def run_entry(t):
     """Member that gets the gutter run icon: main(), or run() of a Karel/ACM program."""
-    for m in t.members:
-        if m.kind == 'method' and m.name == 'main' and m.static:
-            return m
+    if t.has_main():
+        return t.main_method()
     if is_runnable(t):
         for m in t.members:
             if m.kind == 'method' and m.name == 'run' and not m.params.strip():
@@ -149,6 +148,22 @@ class Project:
         for d in ('lib', 'libs'):
             jars += glob.glob(os.path.join(self.root, d, '**', '*.jar'), recursive=True)
         return sorted(set(jars))
+
+    jdk_major = 0          # set by the app from the selected project SDK
+    preview_default = False  # IntelliJ language level JDK_NN_PREVIEW
+
+    @property
+    def preview(self):
+        """Preview language features (--enable-preview) are on unless the project turns them off."""
+        return self.config.get('preview', True)
+
+    def compile_flags(self):
+        """Extra javac flags: --release and --enable-preview."""
+        rel = str(self.config.get('release') or '').strip()
+        if self.preview:
+            ver = rel or self.jdk_major
+            return '--enable-preview --release %s' % ver if ver else ''
+        return '--release %s' % rel if rel else ''
 
     def compile_classpath(self):
         return os.pathsep.join(self.libs())
@@ -272,7 +287,7 @@ class Project:
                 text = buf.text() if buf is not None else open(f, encoding='utf-8', errors='replace').read()
             except OSError:
                 continue
-            info = javaparse.parse(text)
+            info = javaparse.parse(text, os.path.basename(f)[:-5])
             self._index_stamp[f] = stamp + (info,)
         for f in list(self._index_stamp):
             if f not in live:

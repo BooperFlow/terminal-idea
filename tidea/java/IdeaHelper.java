@@ -29,6 +29,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Enumeration;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -137,7 +138,8 @@ public class IdeaHelper {
                 "-Xlint:all,-serial,-processing,-classfile,-path,-options,-this-escape",
                 "-Xmaxerrs", "1000", "-Xmaxwarns", "1000"));
         if (!p[1].isEmpty()) { opts.add("-cp"); opts.add(p[1]); }
-        if (!p[3].isEmpty()) { opts.add("--release"); opts.add(p[3]); }
+        // p[3]: extra javac flags, e.g. "--release 25 --enable-preview"
+        if (!p[3].isBlank()) opts.addAll(Arrays.asList(p[3].trim().split("\\s+")));
         if (build) {
             Files.createDirectories(Paths.get(p[2]));
             opts.add("-d"); opts.add(p[2]);

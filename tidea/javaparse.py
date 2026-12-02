@@ -98,6 +98,7 @@ class TypeInfo:
         self.outer = None
         self.mods = set()
         self.enum_done = False
+        self.implicit = False  # Java 25 compact source file: top-level methods form an implicit class
 
     @property
     def qualified(self):
@@ -108,7 +109,22 @@ class TypeInfo:
         return (self.outer.binary + '$' if self.outer else '') + self.name
 
     def has_main(self):
-        return any(m.kind == 'method' and m.name == 'main' and m.static and 'String' in m.params for m in self.members)
+        """static main(String[]) or, since Java 25, an instance / no-argument main()."""
+        for m in self.members:
+            if m.kind == 'method' and m.name == 'main':
+                p = m.params.strip()
+                if m.static and 'String' in p:
+                    return True
+                if not p or re.match(r'^(final\s+)?String\s*(\[\s*\]|\.\.\.)', p):
+                    if 'private' not in m.mods and m.type == 'void':
+                        return True
+        return False
+
+    def main_method(self):
+        for m in self.members:
+            if m.kind == 'method' and m.name == 'main':
+                return m
+        return None
 
     def fields(self, include_static=False):
         return [m for m in self.members if m.kind == 'field' and (include_static or not m.static)]
@@ -189,7 +205,8 @@ def _blank_annotations(h):
     return _ANNOT.sub(lambda m: ' ' * len(m.group()), h)
 
 
-def parse(text):
+def parse(text, name='Main'):
+    """name: class name for a compact source file (the file name without .java)."""
     info = FileInfo()
     c = clean(text)
     info.cleaned = c
@@ -209,6 +226,23 @@ def parse(text):
 
     def ctx():
         return stack[-1] if stack else None
+
+    implicit = []
+
+    def implicit_type():
+        if not implicit:
+            t = TypeInfo('class', name, 0)
+            t.implicit = True
+            t.open = -1
+            t.close = len(c)
+            t.mods = {'final'}
+            info.types.append(t)
+            implicit.append(t)
+        return implicit[0]
+
+    def top_level_member(h):
+        s = h.strip()
+        return s and not s.startswith(('import ', 'import\t', 'package ', 'module ', 'open module'))
 
     def place(obj, off):
         obj.line, obj.col = info.pos(off)
@@ -310,6 +344,14 @@ def parse(text):
                     else:
                         info.types.append(t)
                     entry = ['type', t, paren]
+                elif t_outer is None and top_level_member(h):
+                    mm = _METHOD.match(h)
+                    if mm and mm.group('name') not in _KW_NOT_METHOD and mm.group('type'):
+                        m = make_method(implicit_type(), h, hoff, mm)
+                        m.open = i
+                        entry = ['method', m, paren]
+                    elif '=' in h.split('(')[0]:
+                        add_field_decl(implicit_type(), h, hoff)
                 elif t_outer is not None:
                     if t_outer.kind == 'enum' and not t_outer.enum_done:
                         enum_constants(t_outer, h, hoff, done=False)
@@ -336,6 +378,15 @@ def parse(text):
             seg = i + 1
         elif ch == ';':
             top = ctx()
+            if paren == 0 and top is None and top_level_member(c[seg:i]):
+                h = _blank_annotations(c[seg:i])
+                if _FIELD.match(h.split('=')[0]) or _METHOD.match(h):
+                    t = implicit_type()
+                    mm = _METHOD.match(h)
+                    if '=' not in h.split('(')[0] and mm and mm.group('type'):
+                        make_method(t, h, seg, mm)
+                    else:
+                        add_field_decl(t, h, seg)
             if paren == 0 and top is not None and top[0] == 'type':
                 t = top[1]
                 header, hoff = c[seg:i], seg
@@ -360,11 +411,11 @@ def parse(text):
 _cache = {}
 
 
-def parse_cached(key, version, text_fn):
+def parse_cached(key, version, text_fn, name='Main'):
     hit = _cache.get(key)
     if hit and hit[0] == version:
         return hit[1]
-    info = parse(text_fn())
+    info = parse(text_fn(), name)
     if len(_cache) > 500:
         _cache.clear()
     _cache[key] = (version, info)

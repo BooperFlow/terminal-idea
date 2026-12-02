@@ -5,9 +5,11 @@ import shlex
 import shutil
 import time
 
-from . import codegen, javaparse
+import threading
+
+from . import codegen, javaparse, updater, __version__
 from .buffer import Buffer
-from .codeinsight import Intel, LIVE_TEMPLATES, POSTFIX, backward_expr
+from .codeinsight import Intel, LIVE_TEMPLATES, POSTFIX, backward_expr, class_name
 from .highlight import tokenize, NORMAL, KEYWORDS
 from .javatools import Analyzer, Builder, RunSession, java_bin, java_version
 from .project import Project, add_recent_project, create_project, is_runnable, recent_projects
@@ -66,7 +68,86 @@ class ActionsMixin:
                 self.open_file(mains[0])
         self.status('Opened project %s' % shorten_home(self.project.root))
 
+    def select_jdk(self):
+        """Pick the project SDK: own setting > TIDEA_JAVA_HOME > IntelliJ project SDK > language level > bundled > newest."""
+        from . import javatools
+        p = self.project
+        jdks = javatools.find_jdks()
+        idea_home, level, preview = javatools.intellij_project_jdk(p.root)
+        p.preview_default = preview
+        chosen, why = None, ''
+        cfg = p.config.get('jdk')
+        if cfg and javatools.jdk_info(cfg):
+            chosen, why = javatools.jdk_info(cfg), 'project setting'
+        elif os.environ.get('TIDEA_JAVA_HOME') and javatools.jdk_info(os.environ['TIDEA_JAVA_HOME']):
+            chosen, why = javatools.jdk_info(os.environ['TIDEA_JAVA_HOME']), 'TIDEA_JAVA_HOME'
+        elif idea_home:
+            chosen, why = javatools.jdk_info(idea_home), 'IntelliJ project SDK'
+        if chosen is None and level:
+            fit = sorted((j for j in jdks if j['compiler'] and j['major'] >= level), key=lambda j: j['major'])
+            if fit:
+                chosen, why = fit[0], 'language level %d' % level
+        if chosen is None:
+            bundled = [j for j in jdks if j.get('bundled') and j['compiler']]
+            usable = [j for j in jdks if j['compiler']]
+            if bundled:
+                chosen, why = bundled[0], 'bundled'
+            elif usable:
+                chosen, why = usable[0], 'newest installed'
+            elif jdks:
+                chosen, why = jdks[0], 'only Java found'
+        javatools.set_java_home(chosen['home'] if chosen else None)
+        self.jdk = chosen
+        self.jdk_reason = why
+        p.jdk_major = chosen['major'] if chosen else 0
+        self.java_version = chosen['version'] if chosen else ''
+        if chosen and not chosen['compiler']:
+            self.status('Java %s at %s has no compiler (JRE). Choose a JDK: File > Project SDK…' % (chosen['version'], chosen['label'] if 'label' in chosen else chosen['home']), error=True)
+        if level and chosen and chosen['major'] < level:
+            self.status('Project needs Java %d but only Java %d was found — File > Project SDK…' % (level, chosen['major']), error=True)
+
+    def project_sdk_popup(self):
+        from . import javatools
+        jdks = javatools.find_jdks()
+        cur = self.jdk['home'] if getattr(self, 'jdk', None) else None
+        items = []
+        for j in jdks:
+            tags = []
+            if j.get('bundled'):
+                tags.append('bundled')
+            if not j['compiler']:
+                tags.append('JRE, no compiler')
+            if j['home'] == cur:
+                tags.append('current')
+            items.append(ListItem('Java %s' % j['version'], j.get('label', j['home']), ('jdk', j['home']), 'run' if j['home'] == cur else 'java',
+                                  right=', '.join(tags)))
+        items.append(ListItem('Automatic', 'IntelliJ project SDK / language level / bundled / newest', ('auto', None), 'action'))
+        items.append(ListItem('Preview features: %s' % ('ON' if self.project.preview else 'off'), 'javac/java --enable-preview',
+                              ('preview', None), 'action'))
+
+        def pick(it):
+            kind, home = it.value
+            if kind == 'jdk':
+                self.project.config['jdk'] = home
+            elif kind == 'auto':
+                self.project.config.pop('jdk', None)
+            else:
+                self.project.config['preview'] = not self.project.preview
+            self.project.save_config()
+            self.restart_services()
+            self.status('Project SDK: Java %s (%s)%s' % (self.java_version, self.jdk_reason,
+                                                          ', preview features ON' if self.project.preview else ''))
+        self.popups.append(ListPopup('Project SDK', items, pick, width=90))
+
+    def restart_services(self):
+        keep_term = self.terminal
+        self.terminal = None
+        self.stop_services()
+        self.terminal = keep_term
+        self.start_services()
+
     def start_services(self):
+        self.select_jdk()
         self.intel = Intel(self)
         self.intel.start()
         self.analyzer = Analyzer(self)
@@ -75,10 +156,7 @@ class ActionsMixin:
         self.refresh_index(force=True)
         self.analyzer.schedule(0.3)
         if not self.java_version:
-            jv = java_version()
-            self.java_version = jv or ''
-            if not jv:
-                self.status('Java not found: install a JDK (sudo apt install openjdk-21-jdk)', error=True)
+            self.status('Java not found: install a JDK (sudo apt install openjdk-25-jdk) or pick one in File > Project SDK…', error=True)
 
     def stop_services(self):
         if self.run_session and self.run_session.alive:
@@ -364,6 +442,7 @@ class ActionsMixin:
             ('File', [('New Project…', '', self.new_project_dialog), ('New Java Class…', 'Alt+Insert', self.new_class_dialog),
                       ('New File…', '', self.new_file_dialog), ('New Package / Directory…', '', self.new_dir_dialog), None,
                       ('Open Project…', '', self.open_project_dialog), ('Recent Projects…', '', self.recent_projects_popup), None,
+                      ('Project SDK (Java version)…', 'Ctrl+Alt+S', self.project_sdk_popup), None,
                       ('Save All', 'Ctrl+S', self.save_all), ('Reload from Disk', '', self.reload_from_disk),
                       ('Close Tab', 'Ctrl+F4', lambda: self.close_tab(self.cur)), None, ('Exit', 'Ctrl+Q', self.action_exit)]),
             ('Edit', [('Undo', 'Ctrl+Z', lambda: self.edit('undo')), ('Redo', 'Alt+Shift+Z', lambda: self.edit('redo')), None,
@@ -404,8 +483,11 @@ class ActionsMixin:
             ('Run', [('Run', 'Shift+F10 / F5', self.action_run), ('Run…', 'Alt+Shift+F10 / F6', self.choose_run_config),
                      ('Rerun', 'Ctrl+F5', self.action_rerun), ('Stop', 'Ctrl+F2', self.action_stop), None,
                      ('Edit Configurations…', '', self.edit_configurations)]),
-            ('Help', [('Keymap Reference', 'F1', self.show_keymap), ('Live Templates', '', self.show_templates_help),
-                      ('About', '', self.show_about)]),
+            ('Help', [('Keymap Reference', 'F1', self.show_keymap), ('Live Templates', '', self.show_templates_help), None,
+                      ('Check for Updates…', '', lambda: self.check_updates(manual=True)),
+                      ('Updates: %s' % {'ask': 'ask before installing', 'auto': 'install automatically',
+                                        'off': 'do not check'}[updater.settings()['update_mode']], '', self.cycle_update_mode),
+                      None, ('About', '', self.show_about)]),
         ]
 
     def open_menu(self, i):
@@ -636,7 +718,7 @@ class ActionsMixin:
         b = self.buf
         desc, body = LIVE_TEMPLATES[name]
         if '$CLASS$' in body or '$METHOD$' in body:
-            info = javaparse.parse(b.text())
+            info = javaparse.parse(b.text(), class_name(b.path))
             off = info.offset(b.row, b.col)
             t = info.type_at(off)
             m = info.member_at(off)
@@ -944,7 +1026,7 @@ class ActionsMixin:
         if not b or not b.is_java:
             self.status('File structure is available for Java files')
             return
-        info = javaparse.parse(b.text())
+        info = javaparse.parse(b.text(), class_name(b.path))
         items = []
 
         def walk(t, depth):
@@ -1386,6 +1468,11 @@ class ActionsMixin:
         for b in self.buffers:
             b.diags = by.get(b.path, [])
         self.rebuild_problems()
+        need = next((d for d in diags if re.search(r'preview feature|not supported in -source|not supported in -release|'
+                                                   r'release version \d+ not supported|class file has wrong version', d.message)), None)
+        if need:
+            self.status('This code needs a newer Java than %s (or preview features): File > Project SDK…' %
+                        (self.java_version or '?'), error=True)
 
     def rebuild_problems(self):
         items = []
@@ -1477,7 +1564,7 @@ class ActionsMixin:
         b = self.buf
         if not b or not b.is_java:
             return None
-        info = javaparse.parse(b.text())
+        info = javaparse.parse(b.text(), class_name(b.path))
         off = info.offset(b.row, b.col)
         t = info.type_at(off)
         cands = []
@@ -1516,7 +1603,7 @@ class ActionsMixin:
 
     def run_type_from_gutter(self, tp):
         b = self.buf
-        info = javaparse.parse(b.text())
+        info = javaparse.parse(b.text(), class_name(b.path))
         main = (info.package + '.' if info.package else '') + tp.binary
         self.run_config_now(self.project.ensure_run_config(main))
 
@@ -1588,8 +1675,8 @@ class ActionsMixin:
             self.status('Bad run configuration: %s' % e, error=True)
             return
         cp = self.project.run_classpath()
-        cmd = [jb] + vm + ['-Dfile.encoding=UTF-8', '-Dstdout.encoding=UTF-8', '-Dstderr.encoding=UTF-8',
-                           '-cp', cp, rc['main']] + args
+        cmd = [jb] + vm + (['--enable-preview'] if self.project.preview else []) + \
+            ['-Dfile.encoding=UTF-8', '-Dstdout.encoding=UTF-8', '-Dstderr.encoding=UTF-8', '-cp', cp, rc['main']] + args
         from .javatools import Console
         self.run_console = Console()
         shown = ' '.join(shlex.quote(c) for c in cmd)
@@ -1629,7 +1716,7 @@ class ActionsMixin:
         if not b or not b.is_java:
             return
         self.refresh_index(force=True)
-        info = javaparse.parse(b.text())
+        info = javaparse.parse(b.text(), class_name(b.path))
         acts = []
         seen = set()
 
@@ -1717,7 +1804,7 @@ class ActionsMixin:
 
     def _fix_init_var(self, name):
         b = self.buf
-        info = javaparse.parse(b.text())
+        info = javaparse.parse(b.text(), class_name(b.path))
         off = info.offset(b.row, b.col)
         pat = re.compile(r'\b([\w$<>\[\]]+)\s+(' + re.escape(name) + r')\s*;')
         best = None
@@ -1743,7 +1830,7 @@ class ActionsMixin:
 
     def _fix_create_method(self, name, args):
         b = self.buf
-        info = javaparse.parse(b.text())
+        info = javaparse.parse(b.text(), class_name(b.path))
         off = info.offset(b.row, b.col)
         t = info.type_at(off)
         m = info.member_at(off)
@@ -1762,7 +1849,7 @@ class ActionsMixin:
 
     def _fix_throws(self, exc):
         b = self.buf
-        info = javaparse.parse(b.text())
+        info = javaparse.parse(b.text(), class_name(b.path))
         m = info.member_at(info.offset(b.row, b.col))
         simple = exc.rsplit('.', 1)[-1]
         if codegen.add_throws(b, info, m, simple):
@@ -1777,7 +1864,7 @@ class ActionsMixin:
 
     def _fix_make_static(self, name):
         b = self.buf
-        info = javaparse.parse(b.text())
+        info = javaparse.parse(b.text(), class_name(b.path))
         t = info.type_at(info.offset(b.row, b.col))
         while t is not None:
             for mem in t.members:
@@ -1810,7 +1897,7 @@ class ActionsMixin:
 
     def _fix_implement(self, method, params, iface):
         b = self.buf
-        info = javaparse.parse(b.text())
+        info = javaparse.parse(b.text(), class_name(b.path))
         t = info.type_at(info.offset(b.row, b.col))
         if t is None:
             return
@@ -1846,7 +1933,7 @@ class ActionsMixin:
             if self.focus == 'project' or not b:
                 self.new_popup()
             return
-        info = javaparse.parse(b.text())
+        info = javaparse.parse(b.text(), class_name(b.path))
         t = info.type_at(info.offset(b.row, b.col))
         if t is None:
             self.new_class_dialog()
@@ -1873,7 +1960,7 @@ class ActionsMixin:
                     text = codegen.gen_equals_hashcode(t, sel)
                 if not text.strip():
                     return
-                info2 = javaparse.parse(b.text())
+                info2 = javaparse.parse(b.text(), class_name(b.path))
                 t2 = next((x for x in info2.all_types() if x.qualified == t.qualified), None)
                 if t2 is None:
                     return
@@ -1895,7 +1982,7 @@ class ActionsMixin:
 
         def pick(it):
             if it.value == 'main':
-                info2 = javaparse.parse(b.text())
+                info2 = javaparse.parse(b.text(), class_name(b.path))
                 t2 = next((x for x in info2.all_types() if x.qualified == t.qualified), None)
                 codegen.insert_member(b, info2, t2, 'public static void main(String[] args) {\n    \n}')
                 b.move_to(b.row + 1, len(b.lines[b.row + 1]) if b.row + 1 < len(b.lines) else 0)
@@ -2086,6 +2173,99 @@ class ActionsMixin:
         self.popups.append(InputDialog('Find in Files', [Field('Text to find (case-insensitive):', init),
                                                          Field('File mask (e.g. *.java, empty = all):', '')], ok, width=64))
 
+    # ================================================================ updates
+    def check_updates(self, manual=False):
+        st = updater.settings()
+        if not manual and (st['update_mode'] == 'off' or time.time() - st['last_update_check'] < updater.CHECK_INTERVAL):
+            return
+        if manual:
+            self.status('Checking for updates…')
+
+        def work():
+            try:
+                info = updater.fetch_latest()
+            except Exception as e:  # noqa: BLE001 - network problems are not fatal
+                if manual:
+                    self.post(lambda e=e: self.status('Update check failed: %s' % e, error=True))
+                return
+            st2 = updater.settings()
+            st2['last_update_check'] = time.time()
+            try:
+                updater.save_settings(st2)
+            except OSError:
+                pass
+            self.post(lambda: self.on_update_info(info, manual))
+        threading.Thread(target=work, daemon=True).start()
+
+    def on_update_info(self, info, manual):
+        st = updater.settings()
+        if not updater.is_newer(info['tag']):
+            if manual:
+                self.status('Terminal IDEA %s is the latest version' % __version__)
+            return
+        if not manual and info['tag'] == st['skip_version']:
+            return
+        ok, why = updater.can_install()
+        notes = '\n'.join(l for l in info['notes'].strip().splitlines()[:6] if l.strip())
+        if not ok:
+            self.popups.append(ConfirmDialog('Update available', 'Terminal IDEA %s is available (you have %s).\n%s\n\nAutomatic install is not possible: %s.\n%s' % (
+                info['tag'], __version__, notes, why, info['url']), [('OK', None)]))
+            return
+        if st['update_mode'] == 'auto' and not manual:
+            self.install_update(info, quiet=True)
+            return
+
+        def skip():
+            st3 = updater.settings()
+            st3['skip_version'] = info['tag']
+            updater.save_settings(st3)
+        self.popups.append(ConfirmDialog('Update available', 'Terminal IDEA %s is available (you have %s).\n\n%s' % (
+            info['tag'], __version__, notes or info['url']),
+            [('Update', lambda: self.install_update(info)), ('Skip This Version', skip), ('Later', None)]))
+
+    def install_update(self, info, quiet=False):
+        if getattr(self, '_updating', False):
+            return
+        self._updating = True
+        self.status('Downloading Terminal IDEA %s…' % info['tag'])
+
+        def progress(frac):
+            self.status_text = 'Downloading Terminal IDEA %s… %d%%' % (info['tag'], int(frac * 100))
+            self.status_err, self.status_time = False, time.time()
+            self.wake()
+
+        def work():
+            try:
+                updater.download_and_install(info, progress)
+            except Exception as e:  # noqa: BLE001
+                self.post(lambda e=e: self.status('Update failed: %s' % e, error=True))
+                self._updating = False
+                return
+            self._updating = False
+
+            def done():
+                self.status('Updated to %s — it starts with the next launch' % info['tag'])
+                if not quiet:
+                    self.popups.append(ConfirmDialog('Update installed', 'Terminal IDEA %s is installed.\nRestart now? Open files are saved first.' % info['tag'],
+                                                     [('Restart Now', self.restart_app), ('Later', None)]))
+            self.post(done)
+        threading.Thread(target=work, daemon=True).start()
+
+    def restart_app(self):
+        if self.project:
+            self.save_all(quiet=True)
+        if self.run_session and self.run_session.alive:
+            self.run_session.stop()
+        self.restart = True
+        self.quit = True
+
+    def cycle_update_mode(self):
+        st = updater.settings()
+        st['update_mode'] = updater.MODES[(updater.MODES.index(st['update_mode']) + 1) % len(updater.MODES)]
+        updater.save_settings(st)
+        self.status('Updates: %s' % {'ask': 'ask before installing', 'auto': 'install automatically',
+                                     'off': 'automatic checks disabled'}[st['update_mode']])
+
     # ================================================================ help
     def show_keymap(self):
         lines = [
@@ -2147,7 +2327,8 @@ class ActionsMixin:
         self.popups.append(TextViewer('Keymap Reference', lines, width=96))
 
     def show_about(self):
-        lines = ['Terminal IDEA — an IntelliJ-style Java IDE for the terminal.', '',
+        lines = ['Terminal IDEA %s — an IntelliJ-style Java IDE for the terminal.' % __version__, '',
+                 'Java (project SDK): %s — %s' % (self.java_version or 'none', getattr(self, 'jdk_reason', '')),
                  'Java runtime: %s' % (java_bin() or 'not found'),
                  'Code analysis: javax.tools (javac) in a background helper process.',
                  'Project: %s' % shorten_home(self.project.root) if self.project else '',

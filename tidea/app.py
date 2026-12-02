@@ -10,6 +10,7 @@ import traceback
 from . import javaparse
 from .actions import ActionsMixin
 from .buffer import Buffer
+from .codeinsight import class_name
 from .javatools import Console
 from .keys import KeyReader
 from .project import CACHE_HOME, run_entry
@@ -117,6 +118,9 @@ class App(ActionsMixin):
         self.welcome_sel = 0
         self.git_branch = ''
         self.java_version = ''
+        self.jdk = None
+        self.jdk_reason = ''
+        self.restart = False
         self.analysis_ms = 0
         self.spinner = 0
         self.last_run_config = None
@@ -171,6 +175,7 @@ class App(ActionsMixin):
     def run(self):
         sys.stdout.write('\x1b[6 q\x1b[?2004h')
         sys.stdout.flush()
+        self.check_updates()
         while not self.quit:
             try:
                 self.process_queue()
@@ -397,7 +402,7 @@ class App(ActionsMixin):
             else:
                 crumbs.append(b.path)
             if b.is_java:
-                info = self.intel.file_context_lazy(b) if self.intel else javaparse.parse(b.text())
+                info = self.intel.file_context_lazy(b) if self.intel else javaparse.parse(b.text(), class_name(b.path))
                 off = info.offset(b.row, b.col)
                 tp = info.type_at(off)
                 chain = []
@@ -482,9 +487,9 @@ class App(ActionsMixin):
         if path.endswith('.java'):
             info = self.project.file_info(path)
             if info and info.types:
-                tp = info.types[0]
-                if run_entry(tp) is not None:
+                if any(run_entry(x) is not None for x in info.types):
                     return '▶', 'green'
+                tp = info.types[0]
                 return {'interface': ('I', 'green'), 'enum': ('E', 'yellow'), 'record': ('R', 'blue'),
                         'annotation': ('@', 'green')}.get(tp.kind, ('C', 'blue'))
             return 'J', 'blue'
@@ -547,7 +552,8 @@ class App(ActionsMixin):
                 m = run_entry(tp)
                 if m is not None:
                     run_rows[m.line] = tp
-                    run_rows.setdefault(tp.line, tp)
+                    if not tp.implicit:
+                        run_rows.setdefault(tp.line, tp)
         gbg = t.attr('line_no', 'gutter_bg')
         for r in range(th):
             li = b.top + r
@@ -1046,10 +1052,13 @@ class App(ActionsMixin):
                 right_parts[-1] += ' (%d chars)' % chars
             right_parts += ['LF' if b.eol == '\n' else 'CRLF', b.encoding.upper(), '4 spaces']
         if self.java_version:
-            right_parts.append('Java ' + self.java_version.split('.')[0] if not self.java_version.startswith('1.') else self.java_version)
+            right_parts.append('Java ' + (self.java_version.split('.')[0] if not self.java_version.startswith('1.') else self.java_version) +
+                               (' preview' if self.project and self.project.preview else ''))
         right = '  '.join(right_parts) + ' '
         rx = self.W - swidth(right)
         self.put(y, rx, right, t.attr('panel_fg', 'status_bg'))
+        if self.project:
+            self.click.append((y, rx, self.W, self.project_sdk_popup))
         # left: buttons for tool windows + message
         x = 1
         if not self.bottom_visible:
@@ -1132,7 +1141,7 @@ class App(ActionsMixin):
             'M-F7': self.find_usages, 'C-M-Left': self.nav_go_back, 'C-M-Right': self.nav_go_forward,
             'M-Left': lambda: self.switch_tab(self.cur - 1), 'M-Right': lambda: self.switch_tab(self.cur + 1),
             'C-F4': lambda: self.close_tab(self.cur), 'S-Esc': self.hide_active_tool, 'M-F1': self.select_in_project,
-            'F1': self.show_keymap, 'S-F1': self.show_keymap,
+            'F1': self.show_keymap, 'S-F1': self.show_keymap, 'C-M-S-s': self.project_sdk_popup, 'C-M-s': self.project_sdk_popup,
         }
         for key, idx in self.MENU_KEYS.items():
             km[key] = (lambda i=idx: self.open_menu(i))

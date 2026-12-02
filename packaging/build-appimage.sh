@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Builds dist/Terminal_IDEA-<version>-x86_64.AppImage: a self-contained app with its own
-# Python (python-build-standalone) and a jlink'ed Java 21 runtime (Eclipse Temurin).
+# Builds dist/Terminal_IDEA-x86_64.AppImage: a self-contained app with its own
+# Python (python-build-standalone) and a jlink'ed Java 25 runtime (Eclipse Temurin).
 # Requirements on the build machine: bash, curl, tar, sha256sum, mksquashfs (squashfs-tools).
 set -euo pipefail
 
@@ -10,15 +10,16 @@ DL="$BUILD/downloads"
 APPDIR="$BUILD/AppDir"
 DIST="$ROOT/dist"
 VERSION="$(sed -n "s/^__version__ = '\(.*\)'/\1/p" "$ROOT/tidea/__init__.py")"
-OUT="$DIST/Terminal_IDEA-$VERSION-x86_64.AppImage"
+# Stable file name: in-place self-updates keep the `tidea` symlink and menu entry valid.
+OUT="$DIST/Terminal_IDEA-x86_64.AppImage"
 
 # Pinned inputs (immutable release files, verified by SHA-256).
 PY_FILE="cpython-3.12.16+20261201-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz"
 PY_URL="https://github.com/astral-sh/python-build-standalone/releases/download/20261201/cpython-3.12.16%2B20261201-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz"
 PY_SHA="9c494efad4224aa6f6ed2e0083ff26abd2a743c6698451fd99758974b453a617"
-JDK_FILE="OpenJDK21U-jdk_x64_linux_hotspot_21.0.13.1_2.tar.gz"
-JDK_URL="https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jdk_x64_linux_hotspot_21.0.13.1_2.tar.gz"
-JDK_SHA="bb8a93f9ae6e7a693b2b721e85dbeff26ae1a77447985a8d7afcdd9c7cf6222e"
+JDK_FILE="OpenJDK25U-jdk_x64_linux_hotspot_25.0.5.1_2.tar.gz"
+JDK_URL="https://github.com/adoptium/temurin25-binaries/releases/download/jdk-25.0.5.1%2B2/OpenJDK25U-jdk_x64_linux_hotspot_25.0.5.1_2.tar.gz"
+JDK_SHA="760f91b22c3efc9bd1b64ff950598231be82928cc807e30691a0e7a2995a62c0"
 # AppImage type2 runtime (static, needs no libfuse2 on the user's machine). Set RUNTIME_SHA to pin it.
 RUNTIME_URL="https://github.com/AppImage/type2-runtime/releases/download/continuous/runtime-x86_64"
 RUNTIME_SHA="${RUNTIME_SHA:-}"
@@ -67,7 +68,13 @@ rm -rf "$PYLIB"/{test,idlelib,tkinter,turtledemo,ensurepip,lib2to3,pydoc_data,un
 
 log "Creating Java runtime with jlink"
 tar -xzf "$DL/$JDK_FILE" -C "$BUILD/jdk" --strip-components=1
-"$BUILD/jdk/bin/jlink" --add-modules "$JAVA_MODULES" --strip-debug --no-header-files --no-man-pages \
+# keep only modules that exist in this JDK version
+AVAILABLE="$("$BUILD/jdk/bin/java" --list-modules | sed 's/@.*//' | tr '\n' ' ')"
+MODS=""
+for m in ${JAVA_MODULES//,/ }; do
+    case " $AVAILABLE " in *" $m "*) MODS="$MODS${MODS:+,}$m" ;; *) log "skipping module $m (not in this JDK)" ;; esac
+done
+"$BUILD/jdk/bin/jlink" --add-modules "$MODS" --strip-debug --no-header-files --no-man-pages \
     --include-locales=en,ru,uk,de,fr --generate-cds-archive --output "$APPDIR/usr/jre"
 "$APPDIR/usr/jre/bin/java" -version 2>&1 | head -1
 

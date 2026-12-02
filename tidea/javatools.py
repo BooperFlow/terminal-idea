@@ -13,14 +13,106 @@ import time
 from .project import CACHE_HOME
 
 HELPER_SRC = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'java', 'IdeaHelper.java')
-HELPER_DIR = os.path.join(CACHE_HOME, 'helper')
+HELPER_DIR = os.path.join(CACHE_HOME, 'helper-r17')
 # Read-only, prebuilt copy shipped inside the AppImage (compiled with --release 17).
 PREBUILT_DIR = os.path.join(os.path.dirname(HELPER_SRC), 'classes')
 SHADOW_DIR = os.path.join(CACHE_HOME, 'shadow')
 
 
+_project_home = None
+
+
+def set_java_home(home):
+    """Select the JDK used for analysis, build and run (the project SDK)."""
+    global _project_home, _javac
+    _project_home = home
+    _javac = None
+
+
+def jdk_info(home):
+    """{'home', 'version', 'major', 'compiler'} for a JDK/JRE directory, or None."""
+    if not home or not os.path.isfile(os.path.join(home, 'bin', 'java')):
+        return None
+    version, mods = '', ''
+    try:
+        with open(os.path.join(home, 'release'), encoding='utf-8', errors='replace') as f:
+            data = f.read()
+        m = re.search(r'^JAVA_VERSION="([^"]+)"', data, re.M)
+        version = m.group(1) if m else ''
+        m = re.search(r'^MODULES="([^"]*)"', data, re.M)
+        mods = m.group(1) if m else ''
+    except OSError:
+        pass
+    if not version:
+        return None
+    parts = version.split('.')
+    try:
+        major = int(parts[1]) if parts[0] == '1' else int(re.match(r'\d+', parts[0]).group())
+    except (ValueError, AttributeError, IndexError):
+        return None
+    compiler = os.path.isfile(os.path.join(home, 'bin', 'javac')) or 'jdk.compiler' in mods.split()
+    return {'home': os.path.realpath(home), 'version': version, 'major': major, 'compiler': compiler}
+
+
+def find_jdks():
+    """All JDKs on this machine (IntelliJ downloads in ~/.jdks, /usr/lib/jvm, SDKMAN, bundled …), newest first."""
+    import glob
+    home = os.path.expanduser('~')
+    cands = [os.environ.get(v) for v in ('TIDEA_JAVA_HOME', 'TIDEA_BUNDLED_JAVA', 'JAVA_HOME')]
+    for pat in ('~/.jdks/*', '/usr/lib/jvm/*', '/usr/java/*', '/opt/java/*', '/opt/jdk*', '/opt/*jdk*',
+                '~/.sdkman/candidates/java/*', '~/.local/share/jdks/*', '/usr/local/lib/jvm/*'):
+        cands += sorted(glob.glob(os.path.expanduser(pat)))
+    j = shutil.which('java')
+    if j:
+        cands.append(os.path.dirname(os.path.dirname(os.path.realpath(j))))
+    seen, out = set(), []
+    for c in cands:
+        info = jdk_info(c) if c else None
+        if info and info['home'] not in seen:
+            seen.add(info['home'])
+            bundled = os.environ.get('TIDEA_BUNDLED_JAVA')
+            info['bundled'] = bool(bundled) and os.path.realpath(bundled) == info['home']
+            info['label'] = info['home'].replace(home, '~', 1) if info['home'].startswith(home) else info['home']
+            out.append(info)
+    out.sort(key=lambda i: (-i['major'], not i['compiler'], i['home']))
+    return out
+
+
+def intellij_project_jdk(root):
+    """(home or None, major language level or None, preview) from .idea/misc.xml + IntelliJ's jdk.table.xml."""
+    import glob
+    import xml.etree.ElementTree as ET
+    try:
+        with open(os.path.join(root, '.idea', 'misc.xml'), encoding='utf-8') as f:
+            misc = f.read()
+    except OSError:
+        return None, None, False
+    m = re.search(r'languageLevel="JDK_(\d+)(_PREVIEW)?"', misc)
+    level = int(m.group(1)) if m else None
+    preview = bool(m and m.group(2))
+    m = re.search(r'project-jdk-name="([^"]+)"', misc)
+    if not m:
+        return None, level, preview
+    name = m.group(1)
+    tables = glob.glob(os.path.expanduser('~/.config/JetBrains/*/options/jdk.table.xml'))
+    for table in sorted(tables, key=os.path.getmtime, reverse=True):
+        try:
+            for jdk in ET.parse(table).getroot().iter('jdk'):
+                n = jdk.find('name')
+                h = jdk.find('homePath')
+                if n is not None and h is not None and n.get('value') == name:
+                    home = h.get('value', '').replace('$USER_HOME$', os.path.expanduser('~'))
+                    if jdk_info(home):
+                        return os.path.realpath(home), level, preview
+        except (ET.ParseError, OSError):
+            continue
+    return None, level, preview
+
+
 def java_home_candidates():
-    """TIDEA_JAVA_HOME (explicit override) > runtime bundled in the AppImage > JAVA_HOME."""
+    """Project SDK > TIDEA_JAVA_HOME > runtime bundled in the AppImage > JAVA_HOME."""
+    if _project_home and os.path.isfile(os.path.join(_project_home, 'bin', 'java')):
+        yield _project_home
     for var in ('TIDEA_JAVA_HOME', 'TIDEA_BUNDLED_JAVA', 'JAVA_HOME'):
         jh = os.environ.get(var)
         if jh and os.path.isfile(os.path.join(jh, 'bin', 'java')):
@@ -94,7 +186,7 @@ def ensure_helper():
         os.makedirs(CACHE_HOME, exist_ok=True)
         tmp = tempfile.mkdtemp(prefix='helper-', dir=CACHE_HOME)
         try:
-            r = subprocess.run(cmd + ['-nowarn', '-d', tmp, HELPER_SRC], capture_output=True, text=True, timeout=180)
+            r = subprocess.run(cmd + ['--release', '17', '-nowarn', '-d', tmp, HELPER_SRC], capture_output=True, text=True, timeout=180)
             if r.returncode != 0:
                 raise RuntimeError('Cannot compile helper: ' + (r.stderr or r.stdout).strip()[:300])
             os.makedirs(HELPER_DIR, exist_ok=True)
@@ -333,7 +425,7 @@ class Analyzer(threading.Thread):
         if not files:
             self.app.post(lambda: self.app.set_diagnostics([], 0))
             return
-        args = ['CHECK', project.compile_classpath(), '', project.config.get('release', '')]
+        args = ['CHECK', project.compile_classpath(), '', project.compile_flags()]
         for f in files:
             if f in texts:
                 sp = shadow_path(f)
@@ -380,7 +472,7 @@ class Builder:
                 try:
                     if self.helper is None:
                         self.helper = self.app.analyzer.helper if self.app.analyzer else Helper()
-                    args = ['BUILD', project.compile_classpath(), out, project.config.get('release', '')]
+                    args = ['BUILD', project.compile_classpath(), out, project.compile_flags()]
                     for f in files:
                         args += [f, '']
                     rows = self.helper.request(*args)
@@ -392,7 +484,7 @@ class Builder:
                     if not cmd:
                         raise RuntimeError('No Java compiler found. Install a JDK: sudo apt install openjdk-21-jdk-headless')
                     cp = project.compile_classpath()
-                    full = cmd + ['-encoding', 'UTF-8', '-g', '-d', out] + (['-cp', cp] if cp else []) + files
+                    full = cmd + ['-encoding', 'UTF-8', '-g', '-d', out] + project.compile_flags().split() + (['-cp', cp] if cp else []) + files
                     r = subprocess.run(full, capture_output=True, text=True, cwd=project.root)
                     diags = parse_javac_output(r.stderr + r.stdout)
                     ok = r.returncode == 0

@@ -89,13 +89,23 @@ def main():
         sys.stdout.write('\x1b[?1002h\x1b[22;0t\x1b]0;Terminal IDEA\x07')
         sys.stdout.flush()
         app = App(scr, path)
+        holder.append(app)
         try:
             app.run()
         finally:
             sys.stdout.write('\x1b[?1002l\x1b[?2004l\x1b[0 q\x1b[23;0t')
             sys.stdout.flush()
 
+    holder = []
     curses.wrapper(run)
+    app = holder[0] if holder else None
+    if app is not None and app.restart:
+        from .updater import appimage_path
+        image = appimage_path()
+        if image:
+            argv = [image] + ([app.project.root] if app.project else [])
+            os.environ['TIDEA_SPAWNED'] = '1'
+            os.execv(image, argv)
     return 0
 
 

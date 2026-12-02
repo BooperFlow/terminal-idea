@@ -17,29 +17,47 @@ tidea src/Main.java           # открыть файл (корень проек
 ## AppImage (отдельное приложение)
 
 ```sh
-packaging/build-appimage.sh        # -> dist/Terminal_IDEA-1.0.0-x86_64.AppImage
+packaging/build-appimage.sh        # -> dist/Terminal_IDEA-x86_64.AppImage
 ```
 Скрипт скачивает (с проверкой SHA-256) портативный Python 3.12 (python-build-standalone),
-JDK Temurin 21 (из него через `jlink` собирается урезанная Java-среда с компилятором,
+JDK Temurin 25 LTS (из него через `jlink` собирается урезанная Java-среда с компилятором,
 JDI и Swing для Karel) и рантайм AppImage. Нужны `curl`, `tar`, `mksquashfs` (пакет squashfs-tools).
 Скачанное кэшируется в `build/downloads`.
 
 Готовый файл не требует ни Python, ни Java на целевой машине (нужен только Linux x86_64 с glibc ≥ 2.17):
 ```sh
-chmod +x Terminal_IDEA-1.0.0-x86_64.AppImage
-./Terminal_IDEA-1.0.0-x86_64.AppImage [проект]   # из терминала
-./Terminal_IDEA-1.0.0-x86_64.AppImage --install  # команда tidea + ярлык в меню приложений
-./Terminal_IDEA-1.0.0-x86_64.AppImage --uninstall
-./Terminal_IDEA-1.0.0-x86_64.AppImage --selftest # проверка Java/компилятора
+chmod +x Terminal_IDEA-x86_64.AppImage
+./Terminal_IDEA-x86_64.AppImage [проект]   # из терминала
+./Terminal_IDEA-x86_64.AppImage --install  # команда tidea + ярлык в меню приложений
+./Terminal_IDEA-x86_64.AppImage --uninstall
+./Terminal_IDEA-x86_64.AppImage --selftest # проверка Java/компилятора
 ```
 При запуске двойным кликом или из меню приложение само открывает окно терминала (берёт `$TERMINAL`,
 GNOME Console/Terminal, Konsole, kitty, Alacritty, foot, xterm…). Встроенную Java можно заменить своей:
 `TIDEA_JAVA_HOME=/usr/lib/jvm/jdk-25 ./Terminal_IDEA-…AppImage`.
 
+### Обновления
+
+Раз в сутки приложение проверяет страницу релизов на GitHub и предлагает обновиться (**Help → Check for Updates**).
+Новый AppImage скачивается рядом с текущим, сверяется с `.sha256` из релиза и заменяет файл; запускается
+после **Restart Now** или при следующем старте. **Help → Updates** переключает режим: спрашивать /
+устанавливать автоматически / не проверять. Последняя версия всегда здесь:
+`https://github.com/BooperFlow/terminal-idea/releases/latest/download/Terminal_IDEA-x86_64.AppImage`
+
+## Java (Project SDK)
+
+Как в IntelliJ, у проекта своя версия Java — **File → Project SDK…** (Ctrl+Alt+S, или клик по «Java NN»
+в строке состояния). Найденные JDK: встроенный в AppImage (25 LTS), `~/.jdks` (скачанные IntelliJ),
+`/usr/lib/jvm`, SDKMAN, `JAVA_HOME`. Если проект создан в IntelliJ, берётся его SDK из `.idea/misc.xml`
+(или JDK, подходящий под language level). Preview-возможности (`--enable-preview`) включены по умолчанию; выключаются там же.
+
+Поддерживаются компактные исходники Java 25 (`void main()` без класса) и `import static`, например
+Karel из курса PROG1: `import static karel.Karel.*;` + папка `src/karel/Karel.java`.
+
 ## Без AppImage
 
 Нужно: Python 3.8+, Java 17+ (JDK). Если в системе только JRE без `javac`, IDE использует
-модуль `jdk.compiler` самой JVM; если нет и его — `sudo apt install openjdk-21-jdk`.
+модуль `jdk.compiler` самой JVM; если нет и его — `sudo apt install openjdk-25-jdk`.
 
 ## Структура проекта
 

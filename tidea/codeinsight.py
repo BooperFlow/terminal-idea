@@ -1,4 +1,5 @@
 """Code insight: type resolution, completion, postfix/live templates, declaration lookup."""
+import os
 import re
 import threading
 import time
@@ -254,6 +255,13 @@ class Intel:
                     ref = self._by_fqcn(imp)
                     if ref:
                         return ref
+        if finfo is not None:
+            for owner_ref, member in self.static_imports(finfo):
+                if member not in (None, name):
+                    continue
+                for m in self.members(owner_ref):
+                    if m.kind == 'class' and m.name == name:
+                        return self.member_type(m)
         pkg = finfo.package if finfo else ''
         lst = self.project_types(name)
         if lst:
@@ -272,6 +280,41 @@ class Intel:
                         if q == cand:
                             return TypeRef(q, proj=(f, t, fi))
         return None
+
+    def by_qualified(self, fq):
+        """Resolve a fully qualified (possibly nested, dotted) class name without simple-name lookup."""
+        if self.app.project:
+            for q, f, t, fi in self.app.project.classes_by_qualified(fq):
+                return TypeRef(q, proj=(f, t, fi))
+        if fq in self.jdk_set:
+            return TypeRef(fq)
+        parts = fq.split('.')
+        for i in range(len(parts) - 1, 0, -1):
+            outer = '.'.join(parts[:i])
+            if outer in self.jdk_set:
+                return TypeRef(outer + '$' + '$'.join(parts[i:]))
+        return None
+
+    def static_imports(self, finfo):
+        """[(owner TypeRef, member name or None for '*')] for `import static` declarations."""
+        res = []
+        for imp, static, _ in finfo.imports:
+            if not static:
+                continue
+            owner, _, member = imp.rpartition('.')
+            ref = self.by_qualified(owner)
+            if ref is not None:
+                ref.static = True
+                res.append((ref, None if member == '*' else member))
+        return res
+
+    def static_imported_members(self, finfo):
+        out = []
+        for ref, member in self.static_imports(finfo):
+            for m in self.members(ref):
+                if (m.static or m.kind == 'class') and (member is None or m.name == member):
+                    out.append(m)
+        return out
 
     def _by_fqcn(self, fq):
         if fq in self.jdk_set or not self.app.project:
@@ -438,7 +481,7 @@ class Intel:
 
     # ---------------- context helpers ----------------
     def file_context(self, buf):
-        info = javaparse.parse_cached(('buf', id(buf)), buf.version, buf.text)
+        info = javaparse.parse_cached(('buf', id(buf)), buf.version, buf.text, class_name(buf.path))
         self._lazy[id(buf)] = (time.time(), info)
         return info
 
@@ -576,6 +619,9 @@ class Intel:
                 for mem in self.members(self._type_ref(cls, finfo)):
                     if mem.kind == 'method' and mem.name == name:
                         return self.member_type(mem), None
+            for mem in self.static_imported_members(finfo):
+                if mem.kind == 'method' and mem.name == name:
+                    return self.member_type(mem), None
             return None, None
         t = self.var_type(name, cleaned, off, finfo, depth)
         if t is not None:
@@ -793,6 +839,18 @@ class Intel:
                     items.append(it)
             for kw in sorted(KEYWORDS):
                 items.append(Item(kw, 'keyword', prio=2))
+            seen_si = set()
+            for m in self.static_imported_members(finfo):
+                key = (m.name, m.params, m.kind)
+                if key in seen_si or m.name in names:
+                    continue
+                seen_si.add(key)
+                if m.kind == 'method':
+                    items.append(Item(m.name, 'method', '(%s)' % m.params, compact_type(m.ret), params=m.count, prio=1))
+                elif m.kind == 'field':
+                    items.append(Item(m.name, 'field', '', compact_type(m.ret), prio=1))
+                else:
+                    items.append(Item(m.name, 'class', '', 'static import', prio=1))
             for name, (desc, body) in LIVE_TEMPLATES.items():
                 it = Item(name, 'template', desc, 'template', prio=2)
                 it.template = body
@@ -881,6 +939,11 @@ class Intel:
             for m in self.members(self._type_ref(cls, finfo)):
                 if m.name == word and m.decl is not None and m.owner_ref and m.owner_ref.proj:
                     return (m.owner_ref.proj[0], m.decl.line, m.decl.col)
+        for m in self.static_imported_members(finfo):
+            if m.name == word and (m.kind == 'method') == after.startswith('('):
+                if m.decl is not None and m.owner_ref and m.owner_ref.proj:
+                    return (m.owner_ref.proj[0], m.decl.line, m.decl.col)
+                return '%s is statically imported from %s (JDK)' % (word, m.owner_ref.name if m.owner_ref else '?')
         ref = self.resolve_class(word, finfo)
         if ref is not None:
             if ref.proj:
@@ -897,6 +960,10 @@ class Intel:
                 if t.outer is None and info.package:
                     res.append(q)
         return res
+
+
+def class_name(path):
+    return re.sub(r'\.java$', '', os.path.basename(path)) if path else 'Main'
 
 
 def class_prio(fq):
