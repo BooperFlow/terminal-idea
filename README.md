@@ -5,16 +5,29 @@ Java IDE для терминала Linux с логикой и раскладко
 quick fixes (Alt+Enter), Generate, рефакторинг Rename, запуск/сборка, консоль с вводом,
 встроенный терминал. Работает поверх `curses` (Python 3, без сторонних библиотек).
 
-## Установка и запуск
+## Установка (Debian / Ubuntu) — рекомендуется
 
 ```sh
-./install.sh            # ссылка ~/.local/bin/tidea + ярлык в меню приложений
-tidea                   # экран приветствия: новый проект / открыть / недавние
+wget https://github.com/BooperFlow/terminal-idea/releases/latest/download/terminal-idea_all.deb
+sudo apt install ./terminal-idea_all.deb
+tidea                       # или «Terminal IDEA» в меню приложений
+```
+
+Пакет весит ~100 КБ: в нём только сама IDE. Всё остальное — системные пакеты, которые обновляет
+`sudo apt upgrade`: `python3` (с curses/ncurses), `openjdk-25-jdk-headless` (компилятор и анализ кода),
+рекомендуемые `openjdk-25-jre` (окна Swing, например Karel), `zenity` (системный выбор папок), `xclip`.
+Пакет подключает APT-репозиторий https://booperflow.github.io/terminal-idea (подписан ключом
+`/usr/share/keyrings/terminal-idea-archive-keyring.gpg`), поэтому новые версии IDE тоже приходят
+через `sudo apt upgrade`. Удаление: `sudo apt remove terminal-idea`.
+
+Запуск:
+```sh
+tidea                         # экран приветствия: новый проект / открыть / недавние
 tidea ~/IdeaProjects/app      # открыть папку как проект
 tidea src/Main.java           # открыть файл (корень проекта найдётся сам)
 ```
 
-## AppImage (отдельное приложение)
+## AppImage (для других дистрибутивов, всё своё внутри)
 
 ```sh
 packaging/build-appimage.sh        # -> dist/Terminal_IDEA-x86_64.AppImage

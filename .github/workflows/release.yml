@@ -1,4 +1,4 @@
-name: Build & release AppImage
+name: Build & release
 
 on:
   push:
@@ -8,32 +8,81 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  appimage:
+  deb:
+    name: Debian package (built and installed on Debian 13)
     runs-on: ubuntu-latest
+    container: debian:trixie
     steps:
+      - name: Install tools
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends git ca-certificates python3 dpkg-dev openjdk-25-jdk-headless tmux locales
+          sed -i 's/# ru_RU.UTF-8/ru_RU.UTF-8/' /etc/locale.gen && locale-gen
       - uses: actions/checkout@v7
-
-      - name: Install build tools
-        run: sudo apt-get update && sudo apt-get install -y squashfs-tools tmux
-
       - name: Static checks
         run: |
           python3 -m compileall -q tidea
-          bash -n packaging/build-appimage.sh
-          sh -n packaging/AppRun
+          bash -n packaging/build-deb.sh packaging/build-apt-repo.sh
+          sh -n packaging/deb/tidea
+      - name: Build .deb
+        run: packaging/build-deb.sh
+      - name: Install the .deb with apt (pulls python3 + JDK from Debian)
+        run: |
+          apt-get install -y ./dist/terminal-idea_*_all.deb
+          dpkg -L terminal-idea | head -30
+          test -f /etc/apt/sources.list.d/terminal-idea.sources
+      - name: Self-test of the installed package
+        run: |
+          tidea --version
+          tidea --selftest
+      - name: Cyrillic project (paths, class names, identifiers, console)
+        env:
+          LANG: ru_RU.UTF-8
+        run: |
+          d="/tmp/Проекты/Тест Кириллица/src"
+          mkdir -p "$d"
+          cat > "$d/Главный.java" <<'JAVA'
+          public class Главный {
+              static int счётчик = 0;
+              public static void main(String[] args) {
+                  счётчик++;
+                  System.out.println("Привет, мир! " + счётчик);
+              }
+          }
+          JAVA
+          tmux -L ci new-session -d -s ide -x 120 -y 32 "tidea '/tmp/Проекты/Тест Кириллица'; echo IDE-EXITED; sleep 60"
+          for i in $(seq 1 30); do sleep 1; tmux -L ci capture-pane -t ide -p | grep -q 'File  Edit' && break; done
+          sleep 3
+          tmux -L ci send-keys -t ide F5
+          for i in $(seq 1 40); do sleep 1; tmux -L ci capture-pane -t ide -p | grep -q 'Привет, мир! 1' && break; done
+          tmux -L ci capture-pane -t ide -p
+          tmux -L ci capture-pane -t ide -p | grep -q 'Привет, мир! 1'
+          tmux -L ci capture-pane -t ide -p | grep -q 'Process finished with exit code 0'
+          tmux -L ci send-keys -t ide C-q
+          sleep 2
+          tmux -L ci capture-pane -t ide -p | grep -q IDE-EXITED
+      - uses: actions/upload-artifact@v7
+        with:
+          name: deb
+          path: dist/*.deb
 
+  appimage:
+    name: AppImage (self-contained, other distributions)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install build tools
+        run: sudo apt-get update && sudo apt-get install -y squashfs-tools tmux
       - name: Cache downloads
         uses: actions/cache@v6
         with:
           path: build/downloads
           key: downloads-${{ hashFiles('packaging/build-appimage.sh') }}
-
       - name: Build AppImage
         run: packaging/build-appimage.sh
-
       - name: Self-test the AppImage
         env:
           APPIMAGE_EXTRACT_AND_RUN: '1'
@@ -41,7 +90,6 @@ jobs:
           f=$(ls dist/*.AppImage)
           "$f" --version
           "$f" --selftest
-
       - name: Interactive smoke test (real curses UI in tmux)
         env:
           APPIMAGE_EXTRACT_AND_RUN: '1'
@@ -68,20 +116,53 @@ jobs:
           tmux -L ci send-keys -t ide C-q
           sleep 2
           tmux -L ci capture-pane -t ide -p | grep -q IDE-EXITED
-          tmux -L ci kill-server || true
-
       - uses: actions/upload-artifact@v7
         with:
-          name: Terminal_IDEA-AppImage
+          name: appimage
           path: dist/*.AppImage
 
-      - name: Publish release
-        if: startsWith(github.ref, 'refs/tags/v')
+  publish:
+    name: GitHub release + APT repository (GitHub Pages)
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [deb, appimage]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.pages.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Import APT signing key
+        env:
+          APT_SIGNING_KEY: ${{ secrets.APT_SIGNING_KEY }}
+        run: |
+          if [ -z "$APT_SIGNING_KEY" ]; then
+            echo "::error::Secret APT_SIGNING_KEY is missing: the APT repository cannot be signed"; exit 1
+          fi
+          echo "$APT_SIGNING_KEY" | gpg --batch --import
+      - name: Build APT repository
+        run: |
+          sudo apt-get install -y apt-utils
+          packaging/build-apt-repo.sh dist site
+      - name: Publish GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          f=$(ls dist/*.AppImage)
-          sha256sum "$f" | sed 's|dist/||' > "$f.sha256"
-          gh release create "${GITHUB_REF_NAME}" "$f" "$f.sha256" \
-            --title "Terminal IDEA ${GITHUB_REF_NAME}" \
-            --notes-file packaging/RELEASE_NOTES.md
+          cd dist
+          cp terminal-idea_*_all.deb terminal-idea_all.deb   # stable name for releases/latest/download/
+          sha256sum Terminal_IDEA-x86_64.AppImage > Terminal_IDEA-x86_64.AppImage.sha256
+          sha256sum terminal-idea_*_all.deb > "$(ls terminal-idea_*_all.deb).sha256"
+          gh release create "${GITHUB_REF_NAME}" *.deb *.deb.sha256 *.AppImage *.AppImage.sha256 \
+            --title "Terminal IDEA ${GITHUB_REF_NAME}" --notes-file ../packaging/RELEASE_NOTES.md
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: site
+      - id: pages
+        uses: actions/deploy-pages@v5

@@ -72,6 +72,8 @@ def find_jdks():
             seen.add(info['home'])
             bundled = os.environ.get('TIDEA_BUNDLED_JAVA')
             info['bundled'] = bool(bundled) and os.path.realpath(bundled) == info['home']
+            # installed by the system package manager (updated with `apt upgrade`)
+            info['system'] = info['home'].startswith(('/usr/lib/jvm/', '/usr/java/', '/usr/local/lib/jvm/'))
             info['label'] = info['home'].replace(home, '~', 1) if info['home'].startswith(home) else info['home']
             out.append(info)
     out.sort(key=lambda i: (-i['major'], not i['compiler'], i['home']))
@@ -311,6 +313,11 @@ def parse_diag_rows(rows, text_of):
             lines = lines_cache[path]
             row = line - 1
             cidx = javac_col_to_index(lines[row], col) if 0 <= row < len(lines) else max(0, col - 1)
+            if 0 <= row < len(lines) and lines[row][cidx:cidx + 1] == '.' and \
+                    (lines[row][cidx + 1:cidx + 2].isalpha() or lines[row][cidx + 1:cidx + 2] in '_$'):
+                m = re.match(r'[\w$]+', lines[row][cidx + 1:])
+                cidx += 1
+                length = len(m.group()) if m else 1
             if 0 <= row < len(lines):
                 length = max(1, min(length, len(lines[row]) - cidx)) if cidx < len(lines[row]) else 1
             sev = 'ERROR' if sev == 'ERROR' else 'WARNING'

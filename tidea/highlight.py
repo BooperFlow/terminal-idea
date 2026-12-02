@@ -11,7 +11,7 @@ NOT_DECL_PREV = frozenset('new return throw else case yield assert'.split())
 NORMAL, COMMENT, DOC, TEXTBLOCK = 0, 1, 2, 3
 
 _NUM = re.compile(r'0[xX][0-9a-fA-F_]+[lL]?|0[bB][01_]+[lL]?|(?:\d[\d_]*\.?[\d_]*|\.\d[\d_]*)(?:[eE][+-]?\d+)?[fFdDlL]?')
-_IDENT = re.compile(r'[A-Za-z_$À-￿][\w$À-￿]*')
+_IDENT = re.compile(r'(?:[^\W\d]|\$)[\w$]*')  # Unicode letters: Cyrillic identifiers
 
 
 def tokenize(line, state):

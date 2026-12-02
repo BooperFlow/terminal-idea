@@ -71,7 +71,18 @@ def main():
     if not sys.stdin.isatty() or not sys.stdout.isatty():
         print('tidea: must be run in an interactive terminal', file=sys.stderr)
         return 2
-    locale.setlocale(locale.LC_ALL, '')
+    try:
+        locale.setlocale(locale.LC_ALL, '')
+    except locale.Error:
+        pass
+    if 'utf' not in (locale.getlocale(locale.LC_CTYPE)[1] or locale.getpreferredencoding(False)).lower().replace('-', ''):
+        for loc in ('C.UTF-8', 'C.utf8', 'en_US.UTF-8', 'ru_RU.UTF-8'):
+            try:
+                locale.setlocale(locale.LC_ALL, loc)
+                os.environ['LC_ALL'] = loc   # child processes (javac, java, shell) also get UTF-8
+                break
+            except locale.Error:
+                continue
     os.environ.setdefault('ESCDELAY', '25')
     from .app import App
 

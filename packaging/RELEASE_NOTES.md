@@ -1,27 +1,29 @@
-Terminal IDEA — IntelliJ-style Java IDE that runs in a terminal (Linux x86_64).
+Terminal IDEA — IntelliJ-style Java IDE that runs in a terminal.
 
-**Download** `Terminal_IDEA-x86_64.AppImage`, then:
+## Debian / Ubuntu (recommended, ~100 KB)
 
 ```sh
-chmod +x Terminal_IDEA-x86_64.AppImage
-./Terminal_IDEA-x86_64.AppImage            # welcome screen
-./Terminal_IDEA-x86_64.AppImage ~/project  # open a project
-./Terminal_IDEA-x86_64.AppImage --install  # `tidea` command + app menu entry
+wget https://github.com/BooperFlow/terminal-idea/releases/latest/download/terminal-idea_all.deb
+sudo apt install ./terminal-idea_all.deb
 ```
 
-Self-contained: bundles Python 3.12 and a Java 25 LTS runtime (Eclipse Temurin, with compiler and Swing for Karel).
-Nothing else is required on the target machine (glibc 2.17+). Double-clicking the file opens it in a terminal window.
+Uses the system `python3` and JDK (`openjdk-25-jdk-headless`) from apt. The package adds a signed APT
+repository, so later versions arrive with `sudo apt upgrade`.
 
-Features: project view, tabs, Darcula highlighting, on-the-fly error analysis, type-aware completion with auto-import,
-live & postfix templates, Alt+Enter quick fixes, Generate, Rename, Reformat, Find in Files / Usages,
-Run with console input and clickable stack traces, built-in terminal, Stanford Karel support.
+## Other distributions: AppImage (self-contained, ~68 MB)
 
-The app checks this page for new releases once a day and offers to update itself
-(Help > Check for Updates; Help > Updates to switch between ask / automatic / off).
+```sh
+chmod +x Terminal_IDEA-x86_64.AppImage && ./Terminal_IDEA-x86_64.AppImage --install
+```
+Bundles Python and Java 25 but prefers a system JDK when one is installed; updates itself from these releases.
+
+### 1.2.0
+- Debian package + APT repository: everything (Python, Java, ncurses) comes from system packages.
+- System JDKs (`/usr/lib/jvm`, installed by apt) are preferred; IntelliJ's `~/.jdks` next; bundled last.
+- Cyrillic: identifiers, packages, class and file names, project paths, console I/O, `LANG=C` terminals,
+  Alt-shortcuts with the Russian keyboard layout.
+- Errors in `obj.method(...)` calls highlight the method name.
 
 ### 1.1.0
-- Java 25 projects: compact source files (`void main()` without a class), `import static` (e.g. `karel.Karel.*` from PROG1).
-- Project SDK selection (File > Project SDK, Ctrl+Alt+S): uses the IntelliJ project SDK / `~/.jdks` automatically; preview features on by default.
-- Self-update from GitHub Releases (Help > Check for Updates).
-- Open Project: pick a folder or file in the system file dialog or the built-in browser.
-- AppImage bundles Java 25 LTS.
+- Java 25 compact source files, `import static` (Karel PROG1), Project SDK selection, preview features on by default.
+- Open Project via the system file dialog or a built-in file browser. Self-update from GitHub Releases.

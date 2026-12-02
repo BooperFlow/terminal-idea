@@ -76,6 +76,13 @@ def _csi_name(body):
     return None
 
 
+# ЙЦУКЕН -> QWERTY by key position, so Alt+F / Alt+Enter-style shortcuts work with the Russian layout.
+_RU = 'йцукенгшщзхъфывапролджэячсмитьбюё'
+_EN = "qwertyuiop[]asdfghjkl;'zxcvbnm,.`"
+RU_TO_QWERTY = dict(zip(_RU, _EN))
+RU_TO_QWERTY.update(zip(_RU.upper(), _EN.upper()))
+
+
 class KeyReader:
     def __init__(self, win):
         self.win = win
@@ -128,6 +135,7 @@ class KeyReader:
                 return _SS3[c]
             return 'M-S-o'
         name = _char_name(nxt)
+        name = RU_TO_QWERTY.get(name, name)
         if len(name) == 1:
             if name.isupper():
                 return 'M-S-' + name.lower()

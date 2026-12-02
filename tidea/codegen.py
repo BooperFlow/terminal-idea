@@ -42,7 +42,7 @@ def lower_camel(name):
 
 
 def suggest_var_name(expr, tref):
-    m = re.search(r'(?:\bget|\bis)?([A-Za-z_$][\w$]*)\s*\([^()]*\)\s*$', expr)
+    m = re.search(r'(?:\bget|\bis)?((?:[^\W\d]|\$)[\w$]*)\s*\([^()]*\)\s*$', expr)
     if tref is not None and tref.name not in PRIMITIVES:
         base = lower_camel(tref.simple)
         if tref.dims:
@@ -54,7 +54,7 @@ def suggest_var_name(expr, tref):
         if expr.rstrip().endswith(')') and re.search(r'\b(get|is)[A-Z]', expr):
             return lower_camel(n)
         return lower_camel(n)
-    m = re.search(r'([A-Za-z_$][\w$]*)\s*$', expr)
+    m = re.search(r'((?:[^\W\d]|\$)[\w$]*)\s*$', expr)
     return lower_camel(m.group(1)) + 'Value' if m else 'value'
 
 
@@ -158,7 +158,7 @@ def optimize_imports(buf):
     r1, r2 = min(rows), max(rows)
     cleaned_lines = finfo.cleaned.split('\n')
     body = '\n'.join(l for i, l in enumerate(cleaned_lines) if not (r1 <= i <= r2) and not l.strip().startswith('package'))
-    used = set(re.findall(r'[A-Za-z_$][\w$]*', body))
+    used = set(re.findall(r'(?:[^\W\d]|\$)[\w$]*', body))
     keep_n, keep_s, seen = [], [], set()
     for imp, static, _ in finfo.imports:
         key = (imp, static)

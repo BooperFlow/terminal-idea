@@ -8,7 +8,7 @@ from . import javaparse
 from .highlight import KEYWORDS, PRIMITIVES
 from .javaparse import split_top, compact
 from .javatools import Helper
-from .util import fuzzy
+from .util import fuzzy, strip_packages
 
 PKG_ORDER = ['java.lang', 'java.util', 'java.io', 'java.nio.file', 'java.time', 'java.util.function',
              'java.util.stream', 'java.math', 'java.util.concurrent', 'java.net', 'java.text', 'java.nio',
@@ -494,7 +494,7 @@ class Intel:
 
     def var_type(self, name, cleaned, off, finfo, depth=0):
         before = cleaned[:off]
-        pat = re.compile(r'([A-Za-z_$][\w$.]*\s*(?:<[^;{}()=]*>)?\s*(?:\[\s*\])*(?:\s*\.\.\.)?)\s+' + re.escape(name) + r'\s*(?=[=;,:)\[])')
+        pat = re.compile(r'((?:[^\W\d]|\$)[\w$.]*\s*(?:<[^;{}()=]*>)?\s*(?:\[\s*\])*(?:\s*\.\.\.)?)\s+' + re.escape(name) + r'(?![\w$])\s*(?=[=;,:)\[])')
         best = None
         for m in pat.finditer(before):
             t = m.group(1).strip()
@@ -742,7 +742,7 @@ class Intel:
         if t is None:
             parts = split_chain(expr)
             # package path like java.util.
-            if all(re.match(r'^[a-z_][\w]*$', p) for p in parts):
+            if all(re.match(r'^[^\W\d][\w]*$', p) and not p[0].isupper() for p in parts):
                 pkg = '.'.join(parts)
                 if pkg in self.packages:
                     self._last_static = True
@@ -804,9 +804,9 @@ class Intel:
             # locals and parameters
             if meth is not None:
                 body = cleaned[meth.open:off]
-                for m in re.finditer(r'([A-Za-z_$][\w$.]*\s*(?:<[^;{}()=]*>)?(?:\s*\[\s*\])*)\s+([a-z_$][\w$]*)\s*(?=[=;,:)])', body):
+                for m in re.finditer(r'((?:[^\W\d]|\$)[\w$.]*\s*(?:<[^;{}()=]*>)?(?:\s*\[\s*\])*)\s+((?:[^\W\d]|\$)[\w$]*)\s*(?=[=;,:)])', body):
                     typ, name = m.group(1).strip(), m.group(2)
-                    if typ.split('<')[0] in KEYWORDS - PRIMITIVES or name in KEYWORDS or name in names:
+                    if typ.split('<')[0] in KEYWORDS - PRIMITIVES or name in KEYWORDS or name in names or name[0].isupper():
                         continue
                     names.add(name)
                     items.append(Item(name, 'var', '', compact_type(typ), prio=0))
@@ -815,8 +815,8 @@ class Intel:
                     if mm and mm.group(2) not in names:
                         names.add(mm.group(2))
                         items.append(Item(mm.group(2), 'param', '', compact_type(mm.group(1)), prio=0))
-                for m in re.finditer(r'\(?\s*([a-z_$][\w$]*)\s*\)?\s*->', body):
-                    if m.group(1) not in names:
+                for m in re.finditer(r'\(?\s*((?:[^\W\d]|\$)[\w$]*)\s*\)?\s*->', body):
+                    if m.group(1) not in names and not m.group(1)[0].isupper():
                         names.add(m.group(1))
                         items.append(Item(m.group(1), 'var', '', 'lambda param', prio=0))
             if cls is not None:
@@ -973,4 +973,4 @@ def class_prio(fq):
 
 def compact_type(t):
     t = compact(t)
-    return re.sub(r'\b(?:[a-z_][\w]*\.)+(?=[A-Z])', '', t)
+    return strip_packages(t)

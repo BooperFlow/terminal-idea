@@ -14,11 +14,11 @@ from .codeinsight import Intel, LIVE_TEMPLATES, POSTFIX, backward_expr, class_na
 from .highlight import tokenize, NORMAL, KEYWORDS
 from .javatools import Analyzer, Builder, RunSession, java_bin, java_version
 from .project import Project, add_recent_project, create_project, is_runnable, recent_projects
-from .util import rel, shorten_home, word_bounds, is_ident_char
+from .util import rel, shorten_home, word_bounds, is_ident_char, strip_packages
 from .widgets import (ListPopup, ListItem, InputDialog, Field, ConfirmDialog, ChecklistPopup, MenuPopup,
                       TextViewer, CompletionPopup, FileBrowser)
 
-IDENT_RE = re.compile(r'^[A-Za-z_$][\w$]*$')
+IDENT_RE = re.compile(r'^(?!\d)[\w$]+$')  # Unicode: Java allows Cyrillic identifiers
 MAX_FILE = 8 * 1024 * 1024
 
 
@@ -70,7 +70,8 @@ class ActionsMixin:
         self.status('Opened project %s' % shorten_home(self.project.root))
 
     def select_jdk(self):
-        """Pick the project SDK: own setting > TIDEA_JAVA_HOME > IntelliJ project SDK > language level > bundled > newest."""
+        """Pick the project SDK. Own setting > TIDEA_JAVA_HOME > system JDK (apt, /usr/lib/jvm) satisfying the
+        project's language level > IntelliJ project SDK > other installed JDKs (~/.jdks, SDKMAN) > bundled."""
         from . import javatools
         p = self.project
         jdks = javatools.find_jdks()
@@ -82,19 +83,23 @@ class ActionsMixin:
             chosen, why = javatools.jdk_info(cfg), 'project setting'
         elif os.environ.get('TIDEA_JAVA_HOME') and javatools.jdk_info(os.environ['TIDEA_JAVA_HOME']):
             chosen, why = javatools.jdk_info(os.environ['TIDEA_JAVA_HOME']), 'TIDEA_JAVA_HOME'
-        elif idea_home:
-            chosen, why = javatools.jdk_info(idea_home), 'IntelliJ project SDK'
-        if chosen is None and level:
-            fit = sorted((j for j in jdks if j['compiler'] and j['major'] >= level), key=lambda j: j['major'])
-            if fit:
-                chosen, why = fit[0], 'language level %d' % level
         if chosen is None:
-            bundled = [j for j in jdks if j.get('bundled') and j['compiler']]
-            usable = [j for j in jdks if j['compiler']]
-            if bundled:
+            idea_info = javatools.jdk_info(idea_home) if idea_home else None
+            need = level or (idea_info['major'] if idea_info else 0)
+            usable = [j for j in jdks if j['compiler'] and j['major'] >= need]
+            system = [j for j in usable if j.get('system')]
+            other = [j for j in usable if not j.get('system') and not j.get('bundled')]
+            bundled = [j for j in usable if j.get('bundled')]
+            # lowest version that satisfies the project; newest when the project states nothing
+            pick = (lambda lst: min(lst, key=lambda j: j['major'])) if need else (lambda lst: lst[0])
+            if system:
+                chosen, why = pick(system), 'system JDK' + (' for Java %d' % need if need else '')
+            elif idea_info and idea_info['compiler']:
+                chosen, why = idea_info, 'IntelliJ project SDK'
+            elif other:
+                chosen, why = pick(other), 'installed JDK'
+            elif bundled:
                 chosen, why = bundled[0], 'bundled'
-            elif usable:
-                chosen, why = usable[0], 'newest installed'
             elif jdks:
                 chosen, why = jdks[0], 'only Java found'
         javatools.set_java_home(chosen['home'] if chosen else None)
@@ -116,13 +121,15 @@ class ActionsMixin:
             tags = []
             if j.get('bundled'):
                 tags.append('bundled')
+            if j.get('system'):
+                tags.append('system')
             if not j['compiler']:
                 tags.append('JRE, no compiler')
             if j['home'] == cur:
                 tags.append('current')
             items.append(ListItem('Java %s' % j['version'], j.get('label', j['home']), ('jdk', j['home']), 'run' if j['home'] == cur else 'java',
                                   right=', '.join(tags)))
-        items.append(ListItem('Automatic', 'IntelliJ project SDK / language level / bundled / newest', ('auto', None), 'action'))
+        items.append(ListItem('Automatic', 'system JDK (apt) for the project\'s Java level, then ~/.jdks, then bundled', ('auto', None), 'action'))
         items.append(ListItem('Preview features: %s' % ('ON' if self.project.preview else 'off'), 'javac/java --enable-preview',
                               ('preview', None), 'action'))
 
@@ -793,8 +800,8 @@ class ActionsMixin:
             body = body.replace('$CLASS$', t.name if t else 'Main').replace('$METHOD$', m.name if m else 'method')
         if '$VAR$' in body or '$ARR$' in body:
             before = '\n'.join(b.lines[max(0, b.row - 40):b.row])
-            vars_ = re.findall(r'\b[\w<>\[\]]+\s+([a-z_]\w*)\s*[=;]', before)
-            arrs = re.findall(r'\b\w+\s*\[\]\s+([a-z_]\w*)', before)
+            vars_ = [v for v in re.findall(r'\b[\w<>\[\]]+\s+((?:[^\W\d]|\$)[\w$]*)\s*[=;]', before) if not v[0].isupper()]
+            arrs = re.findall(r'\b\w+\s*\[\]\s+((?:[^\W\d]|\$)[\w$]*)', before)
             body = body.replace('$VAR$', vars_[-1] if vars_ else 'value').replace('$ARR$', arrs[-1] if arrs else 'array')
         codegen.insert_snippet(b, b.row, start, b.col, body, snapshot=snapshot)
         self.follow_caret = True
@@ -1906,7 +1913,7 @@ class ActionsMixin:
             return
         params = []
         for i, a in enumerate([x.strip() for x in split_args(args)]):
-            simple = re.sub(r'\b(?:[a-z_]\w*\.)+', '', a) or 'Object'
+            simple = strip_packages(a) or 'Object'
             params.append('%s arg%d' % (simple, i))
         static = 'static ' if m is not None and m.static else ''
         text = 'private %svoid %s(%s) {\n}' % (static, name, ', '.join(params))
@@ -1987,7 +1994,7 @@ class ActionsMixin:
             if n in names:
                 n += str(i)
             names.append(n)
-        simple_params = ', '.join('%s %s' % (re.sub(r'\b(?:[a-z_]\w*\.)+', '', p), n) for p, n in zip(ptypes, names))
+        simple_params = ', '.join('%s %s' % (strip_packages(p), n) for p, n in zip(ptypes, names))
         default = {'void': '', 'boolean': 'return false;', 'int': 'return 0;', 'long': 'return 0;', 'double': 'return 0;',
                    'float': 'return 0;', 'char': "return '\\0';", 'short': 'return 0;', 'byte': 'return 0;'}.get(ret, 'return null;')
         body = '\n    ' + default if default else '\n    '
@@ -2275,6 +2282,13 @@ class ActionsMixin:
             return
         ok, why = updater.can_install()
         notes = '\n'.join(l for l in info['notes'].strip().splitlines()[:6] if l.strip())
+        if updater.installed_by_apt():
+            if not manual and info['tag'] == st['skip_version']:
+                return
+            self.popups.append(ConfirmDialog('Update available', 'Terminal IDEA %s is available (you have %s).\n\n%s\n\nIt is installed from the APT repository, so it updates together with the system:\n%s' % (
+                info['tag'], __version__, notes, updater.APT_UPGRADE),
+                [('Run in Terminal', lambda: self.run_in_terminal(updater.APT_UPGRADE)), ('Later', None)]))
+            return
         if not ok:
             self.popups.append(ConfirmDialog('Update available', 'Terminal IDEA %s is available (you have %s).\n%s\n\nAutomatic install is not possible: %s.\n%s' % (
                 info['tag'], __version__, notes, why, info['url']), [('OK', None)]))
@@ -2318,6 +2332,16 @@ class ActionsMixin:
                                                      [('Restart Now', self.restart_app), ('Later', None)]))
             self.post(done)
         threading.Thread(target=work, daemon=True).start()
+
+    def run_in_terminal(self, command):
+        """Open the Terminal tool window and run a command in the user's shell (e.g. sudo apt upgrade)."""
+        from .terminal import TerminalSession
+        self.show_bottom('Terminal', focus=True)
+        if self.terminal is None or not self.terminal.alive:
+            y0, x0, h, w = self.r_bottom
+            self.terminal = TerminalSession(self, self.project.root if self.project else os.path.expanduser('~'))
+            self.terminal.start(max(10, (w or self.W) - 2), max(3, (h or 12) - 1))
+        self.terminal.write(command + '\r')
 
     def restart_app(self):
         if self.project:

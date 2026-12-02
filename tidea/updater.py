@@ -44,6 +44,14 @@ def is_newer(tag, current=__version__):
     return parse_version(tag) > parse_version(current)
 
 
+def installed_by_apt():
+    """True when this copy comes from the terminal-idea Debian package (updates arrive via apt)."""
+    return os.path.realpath(__file__).startswith('/usr/share/terminal-idea/')
+
+
+APT_UPGRADE = 'sudo apt update && sudo apt install --only-upgrade terminal-idea'
+
+
 def appimage_path():
     """Path of the running .AppImage file, or None when running from source."""
     p = os.environ.get('APPIMAGE')
@@ -73,6 +81,8 @@ def fetch_latest(timeout=10):
 
 def can_install():
     """(ok, reason). Updating needs a writable directory next to the running AppImage."""
+    if installed_by_apt():
+        return False, 'installed from the APT repository'
     target = appimage_path()
     if not target:
         return False, 'running from source (update with git pull)'

@@ -1,0 +1,6 @@
+# Terminal IDEA updates: installed by the terminal-idea package, so `sudo apt upgrade` updates the IDE.
+Types: deb
+URIs: https://booperflow.github.io/terminal-idea
+Suites: stable
+Components: main
+Signed-By: /usr/share/keyrings/terminal-idea-archive-keyring.gpg

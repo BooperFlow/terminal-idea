@@ -1,5 +1,6 @@
 """Small shared helpers: display width, fuzzy matching, clipboard, paths."""
 import os
+import re
 import shutil
 import subprocess
 import unicodedata
@@ -53,6 +54,23 @@ def col_from_vcol(line, target):
             return i if target - v < (w + 1) // 2 or w == 1 else i + 1
         v += w
     return len(line)
+
+
+IDENT = r'(?:[^\W\d]|\$)[\w$]*'   # a Java identifier, Unicode-aware (Cyrillic etc.)
+_QUALIFIER = re.compile(r'(?<![\w$.])((?:(?:[^\W\d]|\$)[\w$]*\.)+)(?=[^\W\d]|\$)')
+
+
+def strip_packages(t):
+    """java.util.Map.Entry -> Map.Entry, утилиты.Счётчик -> Счётчик (drops lower-case package segments)."""
+    def repl(m):
+        segs = m.group(1).split('.')[:-1]
+        keep, seen_class = [], False
+        for s in segs:
+            seen_class = seen_class or s[:1].isupper()
+            if seen_class:
+                keep.append(s)
+        return ''.join(s + '.' for s in keep)
+    return _QUALIFIER.sub(repl, t or '')
 
 
 def is_ident_char(c):
