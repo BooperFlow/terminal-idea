@@ -14,10 +14,10 @@ jobs:
   appimage:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install build tools
-        run: sudo apt-get update && sudo apt-get install -y squashfs-tools
+        run: sudo apt-get update && sudo apt-get install -y squashfs-tools tmux
 
       - name: Static checks
         run: |
@@ -26,7 +26,7 @@ jobs:
           sh -n packaging/AppRun
 
       - name: Cache downloads
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: build/downloads
           key: downloads-${{ hashFiles('packaging/build-appimage.sh') }}
@@ -42,7 +42,35 @@ jobs:
           "$f" --version
           "$f" --selftest
 
-      - uses: actions/upload-artifact@v4
+      - name: Interactive smoke test (real curses UI in tmux)
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: '1'
+        run: |
+          f=$(realpath dist/*.AppImage)
+          mkdir -p /tmp/demo/src
+          printf 'public class Main {\n    public static void main(String[] args) {\n        System.out.println("ci-run-ok");\n    }\n}\n' > /tmp/demo/src/Main.java
+          tmux -L ci new-session -d -s ide -x 120 -y 32 "TERM=xterm-256color '$f' /tmp/demo; echo IDE-EXITED; sleep 60"
+          ok=0
+          for i in $(seq 1 30); do
+            sleep 1
+            if tmux -L ci capture-pane -t ide -p | grep -q 'File  Edit'; then ok=1; break; fi
+          done
+          tmux -L ci capture-pane -t ide -p
+          [ "$ok" = 1 ] || { echo "UI did not start"; exit 1; }
+          sleep 3
+          tmux -L ci send-keys -t ide F5
+          for i in $(seq 1 40); do
+            sleep 1
+            if tmux -L ci capture-pane -t ide -p | grep -q 'ci-run-ok'; then echo "RUN OK"; break; fi
+          done
+          tmux -L ci capture-pane -t ide -p
+          tmux -L ci capture-pane -t ide -p | grep -q 'Process finished with exit code 0'
+          tmux -L ci send-keys -t ide C-q
+          sleep 2
+          tmux -L ci capture-pane -t ide -p | grep -q IDE-EXITED
+          tmux -L ci kill-server || true
+
+      - uses: actions/upload-artifact@v7
         with:
           name: Terminal_IDEA-AppImage
           path: dist/*.AppImage
