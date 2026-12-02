@@ -25,5 +25,5 @@ Bundles Python and Java 25 but prefers a system JDK when one is installed; updat
 - Errors in `obj.method(...)` calls highlight the method name.
 
 ### 1.1.0
-- Java 25 compact source files, `import static` (Karel PROG1), Project SDK selection, preview features on by default.
+- Java 25 compact source files, `import static` (e.g. `karel.Karel.*`), Project SDK selection, preview features on by default.
 - Open Project via the system file dialog or a built-in file browser. Self-update from GitHub Releases.

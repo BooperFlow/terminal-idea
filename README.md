@@ -65,7 +65,7 @@ GNOME Console/Terminal, Konsole, kitty, Alacritty, foot, xterm…). Встрое
 (или JDK, подходящий под language level). Preview-возможности (`--enable-preview`) включены по умолчанию; выключаются там же.
 
 Поддерживаются компактные исходники Java 25 (`void main()` без класса) и `import static`, например
-Karel из курса PROG1: `import static karel.Karel.*;` + папка `src/karel/Karel.java`.
+Karel, который подключается как `import static karel.Karel.*;` + папка `src/karel/Karel.java`.
 
 ## Без AppImage
 
