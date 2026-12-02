@@ -3,6 +3,7 @@ import os
 import re
 import shlex
 import shutil
+import subprocess
 import time
 
 import threading
@@ -15,7 +16,7 @@ from .javatools import Analyzer, Builder, RunSession, java_bin, java_version
 from .project import Project, add_recent_project, create_project, is_runnable, recent_projects
 from .util import rel, shorten_home, word_bounds, is_ident_char
 from .widgets import (ListPopup, ListItem, InputDialog, Field, ConfirmDialog, ChecklistPopup, MenuPopup,
-                      TextViewer, CompletionPopup)
+                      TextViewer, CompletionPopup, FileBrowser)
 
 IDENT_RE = re.compile(r'^[A-Za-z_$][\w$]*$')
 MAX_FILE = 8 * 1024 * 1024
@@ -209,15 +210,72 @@ class ActionsMixin:
         if self.buffers:
             self.cur = max(0, min(ws.get('active', 0), len(self.buffers) - 1))
 
+    # ---------------------------------------------------------------- file choosers
+    def gui_picker(self):
+        """Name of an available graphical file dialog tool, or None (e.g. over SSH)."""
+        if not (os.environ.get('DISPLAY') or os.environ.get('WAYLAND_DISPLAY')):
+            return None
+        for tool in ('zenity', 'kdialog', 'yad', 'qarma'):
+            if shutil.which(tool):
+                return tool
+        return None
+
+    def system_pick(self, kind, start, on_pick, title='Open Project'):
+        """Open the desktop's file dialog (kind: 'dir' or 'file') without blocking the IDE."""
+        tool = self.gui_picker()
+        if not tool:
+            self.builtin_browse(start, on_pick, files=(kind == 'file'), title=title)
+            return
+        start = os.path.expanduser(start or '~')
+        while start and not os.path.isdir(start):
+            start = os.path.dirname(start)
+        start = (start or os.path.expanduser('~')).rstrip('/') + '/'
+        if tool == 'kdialog':
+            cmd = ['kdialog', '--title', title]
+            cmd += ['--getexistingdirectory', start] if kind == 'dir' else ['--getopenfilename', start, '*.java|Java files\n*|All files']
+        else:
+            cmd = [tool, '--file-selection', '--title=' + title, '--filename=' + start]
+            cmd += ['--directory'] if kind == 'dir' else ['--file-filter=Java files | *.java', '--file-filter=All files | *']
+        self.status('Choose a %s in the %s dialog…' % ('folder' if kind == 'dir' else 'file', tool))
+
+        def work():
+            try:
+                r = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True)
+            except OSError as e:
+                self.post(lambda e=e: self.status('Cannot start %s: %s' % (tool, e), error=True))
+                return
+            path = r.stdout.strip().split('\n')[0] if r.returncode == 0 else ''
+            if path:
+                self.post(lambda: on_pick(path))
+            else:
+                self.post(lambda: self.status('Selection cancelled'))
+        threading.Thread(target=work, daemon=True).start()
+
+    def builtin_browse(self, start, on_pick, files=True, title='Open Project'):
+        self.popups.append(FileBrowser(title, start, on_pick, files=files))
+
     def open_project_dialog(self):
         start = shorten_home(self.project.root if self.project else os.getcwd()) + '/'
 
         def ok(vals):
             p = os.path.expanduser(vals[0].strip())
-            if not os.path.isdir(p):
-                return 'Directory does not exist'
+            if not os.path.exists(p):
+                return 'No such folder or file'
             self.open_project(p)
-        self.popups.append(InputDialog('Open Project', [Field('Project directory (Tab completes):', start, path=True)], ok,
+
+        def picked(dialog):
+            def cb(path):
+                dialog.done = True
+                self.popups = [p for p in self.popups if p is not dialog]
+                self.open_project(path)
+            return cb
+        buttons = []
+        if self.gui_picker():
+            buttons += [('Folder… Ctrl+O', 'C-o', lambda d: self.system_pick('dir', d.fields[0].value, picked(d))),
+                        ('File… Ctrl+F', 'C-f', lambda d: self.system_pick('file', d.fields[0].value, picked(d), 'Open File'))]
+        buttons.append(('Browse here… Ctrl+B', 'C-b', lambda d: self.builtin_browse(d.fields[0].value, picked(d))))
+        self.popups.append(InputDialog('Open Project', [Field('Folder or .java file (Tab completes):', start, path=True)], ok,
+                                       width=72, buttons=buttons,
                                        hint='Any folder works; sources are taken from src/ (or src/main/java).'))
 
     def new_project_dialog(self):
@@ -240,9 +298,19 @@ class ActionsMixin:
             self.open_project(root)
             if tmpl == 'Karel (Stanford)':
                 self.status('Put karel.jar into %s/lib (and world files into worlds/)' % shorten_home(root))
+        def set_location(dialog):
+            def cb(path):
+                if os.path.isfile(path):
+                    path = os.path.dirname(path)
+                dialog.fields[1].edit.set(shorten_home(path))
+                dialog.focus = 1
+            return cb
+        pick = (lambda d: self.system_pick('dir', d.fields[1].value, set_location(d), 'Project Location')) if self.gui_picker() \
+            else (lambda d: self.builtin_browse(d.fields[1].value, set_location(d), files=False, title='Project Location'))
         self.popups.append(InputDialog('New Project', [
             Field('Name:', 'untitled'), Field('Location (Tab completes):', '~/IdeaProjects', path=True),
-            Field('Template:', choices=['Hello World (Main.java)', 'Karel (Stanford)', 'Empty'])], ok, width=64))
+            Field('Template:', choices=['Hello World (Main.java)', 'Karel (Stanford)', 'Empty'])], ok, width=64,
+            buttons=[('Browse location… Ctrl+O', 'C-o', pick)]))
 
     # ================================================================ buffers
     def _load_buffer(self, path):

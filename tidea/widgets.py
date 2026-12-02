@@ -344,17 +344,24 @@ class Field:
 
 
 class InputDialog(Popup):
-    def __init__(self, title, fields, on_ok, width=60, hint=''):
+    def __init__(self, title, fields, on_ok, width=60, hint='', buttons=None):
         self.title, self.fields, self.on_ok, self.width = title, fields, on_ok, width
         self.focus = 0
         self.error = ''
         self.hint = hint
+        self.buttons = buttons or []   # [(label, key, fn(dialog))]
+        self.btn_pos = []
+        self.rect = (0, 0, 0, 0)
 
     def key(self, app, k):
         f = self.fields[self.focus]
         if k == 'Esc':
             self.done = True
             return True
+        for label, key, fn in self.buttons:
+            if k == key:
+                fn(self)
+                return True
         if k == 'Enter':
             err = self.on_ok([fl.value for fl in self.fields])
             if err:
@@ -405,7 +412,8 @@ class InputDialog(Popup):
 
     def draw(self, app):
         t = app.theme
-        h = 2 + sum(1 + (len(f.choices) if f.choices else 1) for f in self.fields) + 1 + (1 if self.error or self.hint else 0)
+        h = 2 + sum(1 + (len(f.choices) if f.choices else 1) for f in self.fields) + 1 + (1 if self.error or self.hint else 0) + \
+            (2 if self.buttons else 0)
         w = min(app.W - 4, self.width)
         y, x = max(1, (app.H - h) // 3), (app.W - w) // 2
         self.rect = (y, x, h, w)
@@ -428,6 +436,17 @@ class InputDialog(Popup):
                 if focused:
                     cursor = (cy, cx)
                 cy += 1
+        if self.buttons:
+            bx = x + 2
+            self.btn_pos = []
+            for label, key, fn in self.buttons:
+                s = '[ %s ]' % label
+                if bx + swidth(s) > x + w - 2:
+                    break
+                app.put(cy, bx, s, t.attr('white', 'tab_active_bg'))
+                self.btn_pos.append((cy, bx, bx + swidth(s), fn))
+                bx += swidth(s) + 2
+            cy += 2
         if self.error:
             app.put(cy, x + 2, clip(self.error, w - 4), t.attr('red', 'popup_bg'))
         elif self.hint:
@@ -437,8 +456,202 @@ class InputDialog(Popup):
 
     def mouse(self, app, y, x, bstate):
         py, px, h, w = self.rect
+        if bstate & (curses.BUTTON1_PRESSED | curses.BUTTON1_CLICKED):
+            for by, x1, x2, fn in self.btn_pos:
+                if y == by and x1 <= x < x2:
+                    fn(self)
+                    return True
         if not (py <= y < py + h and px <= x < px + w) and bstate & curses.BUTTON1_PRESSED:
             self.done = True
+        return True
+
+
+def project_marker(path):
+    for m, label in (('.idea', 'IntelliJ project'), ('pom.xml', 'Maven project'), ('build.gradle', 'Gradle project'),
+                     ('build.gradle.kts', 'Gradle project'), ('.tidea', 'Terminal IDEA project'), ('src', 'has src/')):
+        if os.path.exists(os.path.join(path, m)):
+            return label
+    return ''
+
+
+class FileBrowser(Popup):
+    """Built-in file browser: pick a folder or a file (works without a graphical session)."""
+
+    def __init__(self, title, start, on_pick, files=True, hint_keys=''):
+        self.title, self.on_pick, self.files = title, on_pick, files
+        start = os.path.expanduser(start or '~')
+        while start and not os.path.isdir(start):
+            start = os.path.dirname(start)
+        self.dir = os.path.realpath(start or os.path.expanduser('~'))
+        self.hidden = False
+        self.filter = LineEdit('')
+        self.sel = 0
+        self.top = 0
+        self.entries = []
+        self.rect = (0, 0, 0, 0)
+        self.list_y = 0
+        self.hint_keys = hint_keys
+        self.load()
+
+    def load(self, keep=None):
+        try:
+            names = os.listdir(self.dir)
+        except OSError:
+            names = []
+        q = self.filter.text.lower()
+        dirs, files = [], []
+        for n in names:
+            if n.startswith('.') and not self.hidden:
+                continue
+            if q and q not in n.lower():
+                continue
+            p = os.path.join(self.dir, n)
+            if os.path.isdir(p):
+                dirs.append((n, p, True))
+            elif self.files:
+                files.append((n, p, False))
+        dirs.sort(key=lambda e: e[0].lower())
+        files.sort(key=lambda e: (not e[0].endswith('.java'), e[0].lower()))
+        self.entries = [('[ Open this folder ]', self.dir, 'here')]
+        if os.path.dirname(self.dir) != self.dir:
+            self.entries.append(('..', os.path.dirname(self.dir), True))
+        self.entries += dirs + files
+        self.sel = 0
+        if keep:
+            for i, e in enumerate(self.entries):
+                if e[1] == keep:
+                    self.sel = i
+        elif q and len(self.entries) > 2:
+            self.sel = 2 if self.entries[1][0] == '..' else 1
+        self.top = 0
+
+    def go(self, path, keep=None):
+        self.dir = os.path.realpath(path)
+        self.filter.set('')
+        self.load(keep)
+
+    def activate(self, e):
+        name, path, kind = e
+        if kind == 'here':
+            self.done = True
+            self.on_pick(self.dir)
+        elif kind is True:
+            self.go(path, keep=self.dir if name == '..' else None)
+        else:
+            self.done = True
+            self.on_pick(path)
+
+    def key(self, app, k):
+        if k == 'Esc':
+            if self.filter.text:
+                self.filter.set('')
+                self.load()
+            else:
+                self.done = True
+            return True
+        n = len(self.entries)
+        page = max(1, self.rect[2] - 6)
+        if k == 'Up':
+            self.sel = max(0, self.sel - 1)
+        elif k == 'Down':
+            self.sel = min(n - 1, self.sel + 1)
+        elif k == 'PgUp':
+            self.sel = max(0, self.sel - page)
+        elif k == 'PgDn':
+            self.sel = min(n - 1, self.sel + page)
+        elif k == 'Home':
+            self.sel = 0
+        elif k == 'End':
+            self.sel = n - 1
+        elif k in ('Enter', 'Right') and n:
+            e = self.entries[self.sel]
+            if k == 'Right' and e[2] is not True:
+                return True
+            self.activate(e)
+        elif k == 'Left' or (k == 'Backspace' and not self.filter.text):
+            if os.path.dirname(self.dir) != self.dir:
+                self.go(os.path.dirname(self.dir), keep=self.dir)
+        elif k == 'C-h':
+            self.hidden = not self.hidden
+            self.load()
+        elif k == '~' and not self.filter.text:
+            self.go(os.path.expanduser('~'))
+        elif k == '/' and not self.filter.text:
+            self.go('/')
+        elif self.filter.key(k):
+            self.load()
+        return True
+
+    def draw(self, app):
+        t = app.theme
+        w = min(app.W - 4, 90)
+        h = min(app.H - 2, 30)
+        y, x = max(1, (app.H - h) // 2), (app.W - w) // 2
+        self.rect = (y, x, h, w)
+        draw_box(app, y, x, h, w, self.title)
+        from .util import shorten_home
+        app.put(y + 1, x + 2, clip(shorten_home(self.dir) + '/', w - 4), t.attr('bright', 'popup_bg', 'b'))
+        app.put(y + 2, x + 2, '⌕ ', t.attr('dim', 'popup_bg'))
+        cursor = None
+        if self.filter.text:
+            cx = self.filter.draw(app, y + 2, x + 4, w - 6, t.attr('bright', 'popup_bg'))
+            cursor = (y + 2, cx)
+        else:
+            app.put(y + 2, x + 4, 'type to filter', t.attr('dim', 'popup_bg', 'i'))
+        app.put(y + 3, x + 1, '─' * (w - 2), t.attr('popup_border', 'popup_bg'))
+        ly = y + 4
+        lh = h - 6
+        self.list_y = ly
+        if self.sel < self.top:
+            self.top = self.sel
+        if self.sel >= self.top + lh:
+            self.top = self.sel - lh + 1
+        for i in range(lh):
+            idx = self.top + i
+            if idx >= len(self.entries):
+                break
+            name, path, kind = self.entries[idx]
+            sel = idx == self.sel
+            bg = 'popup_sel' if sel else 'popup_bg'
+            app.put(ly + i, x + 1, ' ' * (w - 2), t.attr('fg', bg))
+            if kind == 'here':
+                app.put(ly + i, x + 2, name, t.attr('white' if sel else 'green', bg, 'b'))
+                mark = project_marker(path)
+                if mark:
+                    app.put(ly + i, x + 4 + len(name), mark, t.attr('bright' if sel else 'dim', bg))
+                continue
+            if kind is True:
+                icon, col = ('▲', 'dim') if name == '..' else ('■', 'yellow')
+                label = name if name == '..' else name + '/'
+                mark = '' if name == '..' else project_marker(path)
+            else:
+                icon, col = ('C', 'blue') if name.endswith('.java') else ('≡', 'dim')
+                label, mark = name, ''
+            app.put(ly + i, x + 2, icon, t.attr('white' if sel else col, bg, 'b'))
+            app.put(ly + i, x + 4, clip(label, w - 30), t.attr('white' if sel else 'fg', bg))
+            if mark:
+                app.put(ly + i, x + w - 2 - len(mark), mark, t.attr('bright' if sel else 'dim', bg))
+        foot = 'Enter open · ← up · ~ home · Ctrl+H hidden · Esc cancel' + self.hint_keys
+        app.put(y + h - 2, x + 2, clip(foot, w - 4), t.attr('dim', 'popup_bg'))
+        return cursor
+
+    def mouse(self, app, y, x, bstate):
+        py, px, h, w = self.rect
+        if not (py <= y < py + h and px <= x < px + w):
+            if bstate & curses.BUTTON1_PRESSED:
+                self.done = True
+            return True
+        if bstate & getattr(curses, 'BUTTON4_PRESSED', 0):
+            self.sel = max(0, self.sel - 3)
+        elif bstate & getattr(curses, 'BUTTON5_PRESSED', 1 << 21):
+            self.sel = min(len(self.entries) - 1, self.sel + 3)
+        elif bstate & (curses.BUTTON1_PRESSED | curses.BUTTON1_CLICKED | curses.BUTTON1_DOUBLE_CLICKED):
+            idx = self.top + (y - self.list_y)
+            if 0 <= idx < len(self.entries) and y >= self.list_y:
+                if idx == self.sel:
+                    self.activate(self.entries[idx])
+                else:
+                    self.sel = idx
         return True
 
 

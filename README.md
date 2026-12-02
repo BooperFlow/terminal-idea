@@ -59,6 +59,11 @@ Karel из курса PROG1: `import static karel.Karel.*;` + папка `src/ka
 Нужно: Python 3.8+, Java 17+ (JDK). Если в системе только JRE без `javac`, IDE использует
 модуль `jdk.compiler` самой JVM; если нет и его — `sudo apt install openjdk-25-jdk`.
 
+В окне **Open Project** (экран приветствия → Open, или File → Open Project…) путь можно ввести
+(Tab дополняет), выбрать в системном проводнике — **Folder… (Ctrl+O)** / **File… (Ctrl+F)**
+(zenity / kdialog / yad) — или во встроенном браузере файлов **Browse here… (Ctrl+B)**, который работает
+и без графики (например, по SSH).
+
 ## Структура проекта
 
 - исходники: `src/main/java` (Maven/Gradle-раскладка) или `src/`, иначе корень;

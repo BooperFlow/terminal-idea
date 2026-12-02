@@ -18,3 +18,10 @@ Run with console input and clickable stack traces, built-in terminal, Stanford K
 
 The app checks this page for new releases once a day and offers to update itself
 (Help > Check for Updates; Help > Updates to switch between ask / automatic / off).
+
+### 1.1.0
+- Java 25 projects: compact source files (`void main()` without a class), `import static` (e.g. `karel.Karel.*` from PROG1).
+- Project SDK selection (File > Project SDK, Ctrl+Alt+S): uses the IntelliJ project SDK / `~/.jdks` automatically; preview features on by default.
+- Self-update from GitHub Releases (Help > Check for Updates).
+- Open Project: pick a folder or file in the system file dialog or the built-in browser.
+- AppImage bundles Java 25 LTS.
