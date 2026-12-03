@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.8.1
+- **Debian and Ubuntu**: the package brings gcc, g++, gdb, nasm and git, so C, C++ and assembly work right away; `apt upgrade` adds them too.
+- **`tidea --install-languages rust,go,javascript,kotlin`** works on Linux and macOS as well, and reports tools the IDE cannot find.
+- Fixed: TypeScript on Ubuntu 26.04 (its Node.js has no TypeScript support); Kotlin and, after a repeated installation, gcc, gdb and nasm
+  were not found on Windows; installation hints for macOS.
+
 ## 2.8.0
 - **Assembly**: NASM (`.asm`) and GNU as (`.s`, `.S`). Highlighting, errors as you type, completion of instructions and registers, F5 to
   assemble, link and run, line by line debugging with the registers in the Variables list, formatting (Ctrl+Alt+L) and extracting

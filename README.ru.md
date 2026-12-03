@@ -54,6 +54,8 @@ sudo apt install ./terminal-idea_all.deb
 tidea                       # или «Terminal IDEA» в меню приложений
 ```
 
+Java, Python, C, C++ и ассемблер работают сразу. Остальные языки: `tidea --install-languages rust,go,javascript,kotlin`.
+
 Пакет весит ~100 КБ: в нём только сама IDE. Всё остальное — системные пакеты, которые обновляет
 `sudo apt upgrade`: `python3`, `openjdk-25-jdk-headless` (компилятор и анализ кода),
 рекомендуемые `openjdk-25-jre` (окна Swing, например Karel), `zenity` (системный выбор папок), `xclip`.
@@ -191,7 +193,7 @@ pytest, CTest, `cargo test`; результаты — в окне **Tests** (Alt
 * **F5** собирает и запускает программу с меткой `main` или `_start`, вместе с другими файлами папки; `bits 32` — 32-битная.
 * **Shift+F9** — отладка по строкам: в окне **Debug** видны регистры, F2 меняет значение, в выражениях можно писать `rax + 1`.
 * **Ctrl+Alt+L** выравнивает код по столбцам (машинный код не меняется), **Ctrl+Alt+M** выносит выделенные строки в процедуру.
-* Установка: `sudo apt install nasm gcc gdb`, в Windows — галочка в установщике или `tidea --install-languages asm`.
+* Установка: в Debian и Ubuntu всё ставится вместе с IDE, в Windows — галочка в установщике или `tidea --install-languages asm`.
 
 ## Рефакторинги и подсказки
 
