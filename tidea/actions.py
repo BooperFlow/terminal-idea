@@ -224,7 +224,8 @@ class ActionsMixin:
         self.refresh_index(force=True)
         self.analyzer.schedule(0.3)
         if not self.java_version:
-            self.status('Java not found: install a JDK (sudo apt install openjdk-25-jdk) or pick one in File > Project SDK…', error=True)
+            from .languages import INSTALL
+            self.status('Java not found: install a JDK (%s) or pick one in File > Project SDK…' % INSTALL['java'], error=True)
 
     def stop_services(self):
         if self.debug and self.debug.active:
@@ -296,6 +297,8 @@ class ActionsMixin:
     # ---------------------------------------------------------------- file choosers
     def gui_picker(self):
         """Name of an available graphical file dialog tool, or None (e.g. over SSH)."""
+        if os.name == 'nt':
+            return 'windows' if (shutil.which('powershell') or shutil.which('pwsh')) else None
         if not (os.environ.get('DISPLAY') or os.environ.get('WAYLAND_DISPLAY')):
             return None
         for tool in ('zenity', 'kdialog', 'yad', 'qarma'):
@@ -313,6 +316,15 @@ class ActionsMixin:
         while start and not os.path.isdir(start):
             start = os.path.dirname(start)
         start = (start or os.path.expanduser('~')).rstrip('/') + '/'
+        if tool == 'windows':
+            from .osdep import win_pick
+
+            def work_win():
+                path = win_pick(kind, start.rstrip('/\\'), title)
+                self.post(lambda: on_pick(path) if path else self.status('Selection cancelled'))
+            self.status('Choose a %s in the Windows dialog…' % ('folder' if kind == 'dir' else 'file'))
+            threading.Thread(target=work_win, daemon=True).start()
+            return
         if tool == 'kdialog':
             cmd = ['kdialog', '--title', title]
             cmd += ['--getexistingdirectory', start] if kind == 'dir' else ['--getopenfilename', start, '*.java|Java files\n*|All files']
@@ -1986,8 +1998,9 @@ class ActionsMixin:
         return os.path.join(self.project.root, rc['file'])
 
     def c_exe_path(self, rc):
+        from .osdep import EXE
         stem = os.path.splitext(os.path.basename(rc['file']))[0]
-        return os.path.join(self.project.root, 'out', 'build', stem)
+        return os.path.join(self.project.root, 'out', 'build', stem + EXE)
 
     def build_c(self, rc, then=None):
         """Compile a C/C++ program (main file + helper sources from its folder) with debug info."""
@@ -3149,8 +3162,6 @@ class ActionsMixin:
 
     def claude_fullscreen(self, resume=None):
         """Hand the terminal over to the interactive Claude Code UI, then come back."""
-        import curses
-        import sys
         from .claude import find_claude, INSTALL_HINT
         exe = find_claude()
         if not exe:
@@ -3159,10 +3170,7 @@ class ActionsMixin:
         if self.project:
             self.save_all(quiet=True)
         cwd = self.project.root if self.project else os.path.expanduser('~')
-        sys.stdout.write('\x1b[?1002l\x1b[?2004l\x1b[0 q')
-        sys.stdout.flush()
-        curses.def_prog_mode()
-        curses.endwin()
+        self.term.suspend()
         print('\nClaude Code in %s — exit it (Ctrl+D or /exit) to return to Terminal IDEA.\n' % cwd, flush=True)
         env = dict(os.environ)
         env.pop('ANTHROPIC_API_KEY', None)
@@ -3171,9 +3179,7 @@ class ActionsMixin:
         except OSError as e:
             print('Cannot start Claude Code: %s' % e)
         finally:
-            curses.reset_prog_mode()
-            sys.stdout.write('\x1b[?1002h\x1b[?2004h\x1b[6 q')
-            sys.stdout.flush()
+            self.term.resume()
             self.resync_terminal()
             self.check_external_changes()
             if self.project:

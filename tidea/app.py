@@ -1,5 +1,4 @@
 """Main application: event loop, layout, rendering and key dispatch."""
-import curses
 import os
 import queue
 import shutil
@@ -13,7 +12,7 @@ from .actions import ActionsMixin
 from .buffer import Buffer
 from .codeinsight import class_name
 from .javatools import Console
-from .keys import KeyReader
+from . import term as curses   # mouse constants (BUTTON1_PRESSED, …) keep their curses names
 from .project import CACHE_HOME, run_entry
 from .terminal import ansi_hex
 from .screen import Screen
@@ -75,12 +74,11 @@ class FindBar:
 
 class App(ActionsMixin):
     def __init__(self, scr, path=None):
-        self.scr = scr
+        self.term = scr
         self.theme = Theme()
         # curses only reads input; frames are drawn by our own renderer (see screen.py)
         self.screen = Screen(self.theme, sys.stdout.fileno())
-        self.keys = KeyReader(scr)
-        self.H, self.W = scr.getmaxyx()
+        self.H, self.W = scr.size()
         self.project = None
         self.buffers = []
         self.cur = -1
@@ -181,12 +179,6 @@ class App(ActionsMixin):
 
     # ------------------------------------------------------------------ loop
     def run(self):
-        try:
-            self.scr.refresh()      # curses' initial clear happens now, never on top of our frames
-        except curses.error:
-            pass
-        sys.stdout.write('\x1b[6 q\x1b[?2004h')
-        sys.stdout.flush()
         self.check_updates()
         while not self.quit:
             try:
@@ -197,7 +189,7 @@ class App(ActionsMixin):
                     self.draw()
                 busy = (self.analyzer and self.analyzer.running) or self.build_running or (
                     self.intel and not self.intel.loaded)
-                k = self.keys.read(80 if busy or (self.run_session and self.run_session.alive) else 250)
+                k = self.term.read_key(80 if busy or (self.run_session and self.run_session.alive) else 250)
                 if k is None:
                     if busy:
                         self.spinner += 1
@@ -208,7 +200,7 @@ class App(ActionsMixin):
                 # handle the rest of a burst (wheel scrolling, key repeat, paste) before the next frame
                 deadline = time.time() + 0.04
                 while time.time() < deadline and not self.quit:
-                    k = self.keys.read(0)
+                    k = self.term.read_key(0)
                     if k is None:
                         break
                     self.handle_key(k)
@@ -294,7 +286,7 @@ class App(ActionsMixin):
 
     # ------------------------------------------------------------------ drawing
     def draw(self):
-        self.H, self.W = self.scr.getmaxyx()
+        self.H, self.W = self.term.size()
         self.screen.resize(self.H, self.W)
         self.screen.clear()
         self.click = []
@@ -333,11 +325,7 @@ class App(ActionsMixin):
 
     def resync_terminal(self):
         """After a resize or an external full-screen program: let curses clear once, then repaint everything."""
-        try:
-            self.scr.clear()
-            self.scr.refresh()
-        except curses.error:
-            pass
+        self.term.write('\x1b[0m\x1b[2J')
         self.screen.invalidate()
         self.dirty = True
 
@@ -1400,12 +1388,11 @@ class App(ActionsMixin):
     # ------------------------------------------------------------- input
     def handle_key(self, k):
         if k == 'Resize':
-            curses.update_lines_cols()
-            self.H, self.W = self.scr.getmaxyx()
+            self.H, self.W = self.term.size()
             self.resync_terminal()
             return
-        if k == 'Mouse':
-            self.handle_mouse()
+        if isinstance(k, curses.Mouse):
+            self.handle_mouse(k)
             return
         if self.popups:
             top = self.popups[-1]
@@ -1615,23 +1602,12 @@ class App(ActionsMixin):
         return False
 
     # -------------------------------------------------------------- mouse
-    def handle_mouse(self):
-        try:
-            _, x, y, _, bstate = curses.getmouse()
-        except curses.error:
-            return
-        B4 = getattr(curses, 'BUTTON4_PRESSED', 0)
-        B5 = getattr(curses, 'BUTTON5_PRESSED', 0x200000)
+    def handle_mouse(self, ev):
+        x, y, bstate = ev.x, ev.y, ev.bstate
+        B4 = curses.BUTTON4_PRESSED
+        B5 = curses.BUTTON5_PRESSED
         press = bstate & (curses.BUTTON1_PRESSED | curses.BUTTON1_CLICKED)
         dbl = bstate & curses.BUTTON1_DOUBLE_CLICKED
-        if press:
-            now = time.time()
-            lx, ly, lt = self.last_click
-            if (lx, ly) == (x, y) and now - lt < 0.4:
-                dbl = True
-                self.last_click = (x, y, 0.0)
-            else:
-                self.last_click = (x, y, now)
         if self.popups:
             self.popups[-1].mouse(self, y, x, bstate)
             self.popups = [p for p in self.popups if not p.done]

@@ -1,6 +1,6 @@
 """Python debugger backend for Terminal IDEA (runs under the user's python3; stdlib only).
 
-Usage: python3 -u pydebug_helper.py CTRL_IN_FD CTRL_OUT_FD script.py [args...]
+Usage: python3 -u pydebug_helper.py PORT script.py [args...]   (connects to the IDE on 127.0.0.1:PORT)
 Control channel: JSON lines. Requests {"id", "cmd", ...} -> {"id", "rows"|"error"}; events {"event", ...}.
 The program's own stdin/stdout/stderr are untouched (they go to the IDE console).
 """
@@ -217,10 +217,13 @@ class Debugger(bdb.Bdb):
 
 
 def main():
-    cin = os.fdopen(int(sys.argv[1]), 'r', encoding='utf-8')
-    cout = os.fdopen(int(sys.argv[2]), 'w', encoding='utf-8')
-    script = os.path.abspath(sys.argv[3])
-    sys.argv = [script] + sys.argv[4:]
+    import socket
+    sock = socket.create_connection(('127.0.0.1', int(sys.argv[1])), timeout=30)
+    sock.settimeout(None)
+    cin = sock.makefile('r', encoding='utf-8')
+    cout = sock.makefile('w', encoding='utf-8')
+    script = os.path.abspath(sys.argv[2])
+    sys.argv = [script] + sys.argv[3:]
     sys.path[0] = os.path.dirname(script)
     dbg = Debugger(cin, cout)
     dbg.send({'event': 'started'})

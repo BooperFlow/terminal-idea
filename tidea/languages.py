@@ -83,8 +83,14 @@ HELLO = {
     'python': ('main.py', 'def main():\n    print("Hello and welcome!")\n\n    for i in range(1, 6):\n'
                           '        print(f"i = {i}")\n\n\nif __name__ == "__main__":\n    main()\n'),
 }
-INSTALL = {'c': 'sudo apt install gcc gdb', 'cpp': 'sudo apt install g++ gdb', 'python': 'sudo apt install python3',
-           'gdb': 'sudo apt install gdb', 'java': 'sudo apt install openjdk-25-jdk-headless'}
+if os.name == 'nt':
+    INSTALL = {'c': 'winget install BrechtSanders.WinLibs.POSIX.UCRT  (gcc, g++, gdb)',
+               'cpp': 'winget install BrechtSanders.WinLibs.POSIX.UCRT  (gcc, g++, gdb)',
+               'python': 'winget install Python.Python.3.13', 'gdb': 'winget install BrechtSanders.WinLibs.POSIX.UCRT',
+               'java': 'winget install EclipseAdoptium.Temurin.25.JDK'}
+else:
+    INSTALL = {'c': 'sudo apt install gcc gdb', 'cpp': 'sudo apt install g++ gdb', 'python': 'sudo apt install python3',
+               'gdb': 'sudo apt install gdb', 'java': 'sudo apt install openjdk-25-jdk-headless'}
 MAIN_RE = {
     'c': re.compile(r'^\s*(?:int|void)\s+main\s*\(', re.M),
     'cpp': re.compile(r'^\s*(?:int|auto|void)\s+main\s*\(', re.M),
@@ -161,7 +167,14 @@ def set_python(path):
 
 
 def python_exe():
-    return _python_override or shutil.which('python3') or shutil.which('python')
+    if _python_override:
+        return _python_override
+    from .osdep import python_candidates
+    for name in python_candidates():
+        p = shutil.which(name)
+        if p and 'WindowsApps' not in p:          # skip the Microsoft Store stub
+            return p
+    return None
 
 
 def tool_version(cmd):

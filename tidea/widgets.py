@@ -1,5 +1,5 @@
 """Popup widgets: line edit, list popup, input dialog, confirm, checklist, menu, text viewer, completion."""
-import curses
+from . import term as curses   # mouse constants
 import os
 
 from .util import clip, fuzzy, fuzzy_positions, pad, swidth, is_ident_char

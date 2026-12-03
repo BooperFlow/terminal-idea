@@ -1,0 +1,150 @@
+"""Platform differences (Linux/macOS vs Windows): processes, paths, executables, clipboard, file dialogs."""
+import os
+import shutil
+import signal
+import subprocess
+import sys
+
+WINDOWS = os.name == 'nt'
+EXE = '.exe' if WINDOWS else ''
+
+
+def popen_group_kwargs():
+    """Start a child in its own process group so it can be stopped with its children."""
+    if WINDOWS:
+        return {'creationflags': subprocess.CREATE_NEW_PROCESS_GROUP}
+    return {'start_new_session': True}
+
+
+def kill_tree(proc, force=False):
+    if proc is None or proc.poll() is not None:
+        return
+    if WINDOWS:
+        try:
+            subprocess.run(['taskkill', '/T', '/F' if force else '/F', '/PID', str(proc.pid)],
+                           capture_output=True, timeout=10)
+        except (OSError, subprocess.TimeoutExpired):
+            try:
+                proc.kill()
+            except OSError:
+                pass
+        return
+    try:
+        os.killpg(proc.pid, signal.SIGKILL if force else signal.SIGTERM)
+    except OSError:
+        try:
+            proc.kill() if force else proc.terminate()
+        except OSError:
+            pass
+
+
+def config_home():
+    if WINDOWS:
+        return os.path.join(os.environ.get('APPDATA') or os.path.expanduser('~'), 'terminal-idea')
+    return os.path.join(os.environ.get('XDG_CONFIG_HOME', os.path.expanduser('~/.config')), 'terminal-idea')
+
+
+def cache_home():
+    if WINDOWS:
+        return os.path.join(os.environ.get('LOCALAPPDATA') or os.path.expanduser('~'), 'terminal-idea', 'cache')
+    return os.path.join(os.environ.get('XDG_CACHE_HOME', os.path.expanduser('~/.cache')), 'terminal-idea')
+
+
+def bin_path(home, name):
+    """<home>/bin/<name>[.exe]"""
+    return os.path.join(home, 'bin', name + EXE)
+
+
+def jdk_search_globs():
+    if WINDOWS:
+        pf = [os.environ.get(v) for v in ('ProgramFiles', 'ProgramW6432', 'ProgramFiles(x86)') if os.environ.get(v)]
+        globs = []
+        for base in pf:
+            for vendor in ('Java', 'Eclipse Adoptium', 'Microsoft', 'Zulu', 'Amazon Corretto', 'BellSoft', 'OpenJDK',
+                           'Semeru', 'RedHat'):
+                globs.append(os.path.join(base, vendor, '*'))
+        return globs + [os.path.join(os.path.expanduser('~'), '.jdks', '*')]
+    return ['~/.jdks/*', '/usr/lib/jvm/*', '/usr/java/*', '/opt/java/*', '/opt/jdk*', '/opt/*jdk*',
+            '~/.sdkman/candidates/java/*', '~/.local/share/jdks/*', '/usr/local/lib/jvm/*',
+            '/Library/Java/JavaVirtualMachines/*/Contents/Home']
+
+
+def python_candidates():
+    return ('python3', 'python', 'py') if WINDOWS else ('python3', 'python')
+
+
+def shell_command():
+    if WINDOWS:
+        return [shutil.which('pwsh') or shutil.which('powershell') or os.environ.get('COMSPEC', 'cmd.exe'), '-NoLogo'] \
+            if (shutil.which('pwsh') or shutil.which('powershell')) else [os.environ.get('COMSPEC', 'cmd.exe')]
+    shell = os.environ.get('SHELL') or '/bin/bash'
+    return [shell if os.path.exists(shell) else '/bin/sh', '-i']
+
+
+# ------------------------------------------------------------------ clipboard (Windows)
+def win_clipboard_set(text):
+    import ctypes
+    from ctypes import wintypes
+    user32, kernel32 = ctypes.windll.user32, ctypes.windll.kernel32
+    kernel32.GlobalAlloc.restype = wintypes.HGLOBAL
+    kernel32.GlobalLock.restype = ctypes.c_void_p
+    data = (text.replace('\n', '\r\n') + '\0').encode('utf-16-le')
+    if not user32.OpenClipboard(None):
+        return False
+    try:
+        user32.EmptyClipboard()
+        h = kernel32.GlobalAlloc(0x0042, len(data))
+        p = kernel32.GlobalLock(h)
+        ctypes.memmove(p, data, len(data))
+        kernel32.GlobalUnlock(h)
+        user32.SetClipboardData(13, h)          # CF_UNICODETEXT
+        return True
+    finally:
+        user32.CloseClipboard()
+
+
+def win_clipboard_get():
+    import ctypes
+    user32, kernel32 = ctypes.windll.user32, ctypes.windll.kernel32
+    user32.GetClipboardData.restype = ctypes.c_void_p
+    kernel32.GlobalLock.restype = ctypes.c_wchar_p
+    if not user32.OpenClipboard(None):
+        return None
+    try:
+        h = user32.GetClipboardData(13)
+        if not h:
+            return None
+        text = kernel32.GlobalLock(ctypes.c_void_p(h))
+        kernel32.GlobalUnlock(ctypes.c_void_p(h))
+        return (text or '').replace('\r\n', '\n')
+    finally:
+        user32.CloseClipboard()
+
+
+# ------------------------------------------------------------------ file dialogs (Windows)
+def win_pick(kind, start, title):
+    """Native folder/file dialog through PowerShell (WinForms). Returns a path or ''."""
+    ps = shutil.which('powershell') or shutil.which('pwsh')
+    if not ps:
+        return ''
+    start = (start or os.path.expanduser('~')).replace("'", "''")
+    title = title.replace("'", "''")
+    if kind == 'dir':
+        script = ("Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.FolderBrowserDialog; "
+                  "$d.Description = '%s'; $d.SelectedPath = '%s'; $d.ShowNewFolderButton = $true; "
+                  "if ($d.ShowDialog() -eq 'OK') { [Console]::OutputEncoding = [Text.Encoding]::UTF8; $d.SelectedPath }") % (title, start)
+    else:
+        script = ("Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.OpenFileDialog; "
+                  "$d.Title = '%s'; $d.InitialDirectory = '%s'; "
+                  "$d.Filter = 'Source files|*.java;*.c;*.cpp;*.h;*.hpp;*.py|All files|*.*'; "
+                  "if ($d.ShowDialog() -eq 'OK') { [Console]::OutputEncoding = [Text.Encoding]::UTF8; $d.FileName }") % (title, start)
+    try:
+        r = subprocess.run([ps, '-NoProfile', '-STA', '-Command', script], capture_output=True, timeout=600)
+        return r.stdout.decode('utf-8', 'replace').strip()
+    except (OSError, subprocess.TimeoutExpired):
+        return ''
+
+
+def frozen():
+    """Running as a packaged executable (PyInstaller on Windows)."""
+    return bool(getattr(sys, 'frozen', False))

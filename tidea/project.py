@@ -8,8 +8,10 @@ from . import javaparse
 
 SKIP_DIRS = {'.git', '.hg', '.svn', '.idea', '.tidea', 'node_modules', '__pycache__', '.gradle', '.mvn'}
 EXCLUDED = {'out', 'target', 'build'}
-CONFIG_HOME = os.path.join(os.environ.get('XDG_CONFIG_HOME', os.path.expanduser('~/.config')), 'terminal-idea')
-CACHE_HOME = os.path.join(os.environ.get('XDG_CACHE_HOME', os.path.expanduser('~/.cache')), 'terminal-idea')
+from .osdep import config_home, cache_home
+
+CONFIG_HOME = config_home()
+CACHE_HOME = cache_home()
 
 
 def load_json(path, default):

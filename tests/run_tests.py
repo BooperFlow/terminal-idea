@@ -96,7 +96,10 @@ def debug_scenario(label, backend_cls, cmd, cwd, bp_file, bp_line, src_root='', 
         prog.send(stdin)
     app.pump(lambda: s.state == 'terminated', timeout=30)
     out = ''.join(t for line in console.snapshot() for k, t in line if k != 'sys')
-    check('%s: program finishes with its output' % label, s.state == 'terminated' and 'total=14' in out.replace(' ', ''), out[-200:])
+    if os.name == 'nt' and backend_cls is GdbBackend:     # the program has its own console window on Windows
+        check('%s: program finishes' % label, s.state == 'terminated', s.state)
+    else:
+        check('%s: program finishes with its output' % label, s.state == 'terminated' and 'total=14' in out.replace(' ', ''), out[-200:])
     be.close()
 
 
@@ -202,7 +205,7 @@ def main():
         cd = os.path.join(tmp, 'c')
         os.makedirs(cd)
         open(os.path.join(cd, 'app.c'), 'w').write(C)
-        exe = os.path.join(cd, 'app')
+        exe = os.path.join(cd, 'app' + ('.exe' if os.name == 'nt' else ''))
         r = subprocess.run(c_build_command(os.path.join(cd, 'app.c'), 'c', exe, {}), capture_output=True, text=True)
         check('gcc build', r.returncode == 0, r.stderr)
         debug_scenario('c', GdbBackend, [exe], cd, os.path.join(cd, 'app.c'), 16)

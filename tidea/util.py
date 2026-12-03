@@ -174,7 +174,10 @@ class Clipboard:
     def __init__(self):
         self.text = ''
         self.whole_line = False
-        if os.environ.get('WAYLAND_DISPLAY') and shutil.which('wl-copy'):
+        self.windows = os.name == 'nt'
+        if self.windows:
+            self.copy_cmd = self.paste_cmd = None
+        elif os.environ.get('WAYLAND_DISPLAY') and shutil.which('wl-copy'):
             self.copy_cmd, self.paste_cmd = ['wl-copy'], ['wl-paste', '-n']
         elif os.environ.get('DISPLAY') and shutil.which('xclip'):
             self.copy_cmd, self.paste_cmd = ['xclip', '-selection', 'clipboard'], ['xclip', '-selection', 'clipboard', '-o']
@@ -185,6 +188,13 @@ class Clipboard:
 
     def set(self, text, whole_line=False):
         self.text, self.whole_line = text, whole_line
+        if self.windows:
+            try:
+                from .osdep import win_clipboard_set
+                win_clipboard_set(text)
+            except Exception:  # noqa: BLE001
+                pass
+            return
         if self.copy_cmd:
             try:
                 p = subprocess.Popen(self.copy_cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
@@ -195,6 +205,15 @@ class Clipboard:
                 pass
 
     def get(self):
+        if self.windows:
+            try:
+                from .osdep import win_clipboard_get
+                t = win_clipboard_get()
+                if t is not None and t != self.text:
+                    self.text, self.whole_line = t, False
+            except Exception:  # noqa: BLE001
+                pass
+            return self.text, self.whole_line
         if self.paste_cmd:
             try:
                 r = subprocess.run(self.paste_cmd, capture_output=True, timeout=1)

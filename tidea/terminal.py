@@ -1,13 +1,13 @@
 """Embedded terminal tool window: a shell on a pty plus a small VT100 subset emulator."""
 import codecs
-import fcntl
 import os
 import shutil
 import signal
 import struct
 import subprocess
-import termios
 import threading
+
+from .osdep import WINDOWS, shell_command, kill_tree
 
 _ANSI_16 = ['#000000', '#CD3131', '#0DBC79', '#E5E510', '#2472C8', '#BC3FBC', '#11A8CD', '#E5E5E5',
             '#666666', '#F14C4C', '#23D18B', '#F5F543', '#3B8EEA', '#D670D6', '#29B8DB', '#FFFFFF']
@@ -202,23 +202,28 @@ class TermEmu:
 
 
 class TerminalSession:
+    """A shell for the Terminal tool window: pty on Linux/macOS, ConPTY (pywinpty) or pipes on Windows."""
+
     def __init__(self, app, cwd):
         self.app, self.cwd = app, cwd
         self.emu = TermEmu()
         self.lock = threading.Lock()
         self.master = None
         self.proc = None
+        self.winpty = None
+        self.pipe_line = None        # local line editing for the pipe fallback
         self.alive = False
         self.scroll = 0
 
     def start(self, cols, rows):
         self.emu = TermEmu(cols, rows)
+        if WINDOWS:
+            self._start_windows(cols, rows)
+            return
+        import pty  # noqa: F401 - POSIX only
         self.master, slave = os.openpty()
         self._winsize(cols, rows)
-        shell = os.environ.get('SHELL') or '/bin/bash'
-        if not os.path.exists(shell):
-            shell = '/bin/sh'
-        cmd = [shell, '-i']
+        cmd = shell_command()
         if shutil.which('setsid'):
             cmd = ['setsid', '-c'] + cmd
         env = dict(os.environ, TERM='dumb', PAGER='cat', GIT_PAGER='cat', COLUMNS=str(cols), LINES=str(rows),
@@ -229,21 +234,54 @@ class TerminalSession:
         self.alive = True
         threading.Thread(target=self._reader, daemon=True).start()
 
+    def _start_windows(self, cols, rows):
+        env = dict(os.environ, TERMINAL_IDEA='1')
+        try:
+            from winpty import PtyProcess
+            self.winpty = PtyProcess.spawn(subprocess.list2cmdline(shell_command()), cwd=self.cwd,
+                                           dimensions=(rows, cols), env=env)
+            self.alive = True
+            threading.Thread(target=self._reader_winpty, daemon=True).start()
+            return
+        except Exception:  # noqa: BLE001 - pywinpty missing: plain pipes with local line editing
+            self.winpty = None
+        self.proc = subprocess.Popen(shell_command(), cwd=self.cwd, env=env, stdin=subprocess.PIPE,
+                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                     creationflags=subprocess.CREATE_NEW_PROCESS_GROUP)
+        self.pipe_line = ''
+        self.alive = True
+        threading.Thread(target=self._reader_pipe, daemon=True).start()
+
     def _winsize(self, cols, rows):
         try:
+            import fcntl
+            import termios
             fcntl.ioctl(self.master, termios.TIOCSWINSZ, struct.pack('HHHH', rows, cols, 0, 0))
-        except OSError:
+        except (OSError, ImportError):
             pass
 
     def resize(self, cols, rows):
-        if self.master is not None and (cols, rows) != (self.emu.cols, self.emu.rows):
-            self.emu.cols, self.emu.rows = cols, rows
+        if (cols, rows) == (self.emu.cols, self.emu.rows):
+            return
+        self.emu.cols, self.emu.rows = cols, rows
+        if self.winpty is not None:
+            try:
+                self.winpty.setwinsize(rows, cols)
+            except Exception:  # noqa: BLE001
+                pass
+        elif self.master is not None:
             self._winsize(cols, rows)
             if self.proc and self.proc.poll() is None:
                 try:
                     os.killpg(os.getpgid(self.proc.pid), signal.SIGWINCH)
                 except OSError:
                     pass
+
+    def _finish(self):
+        self.alive = False
+        with self.lock:
+            self.emu.feed('\r\n[Process completed — press Enter to restart]\r\n')
+        self.app.wake()
 
     def _reader(self):
         dec = codecs.getincrementaldecoder('utf-8')('replace')
@@ -257,33 +295,99 @@ class TerminalSession:
             with self.lock:
                 self.emu.feed(dec.decode(data))
             self.app.wake()
-        self.alive = False
         try:
             self.proc.wait(timeout=1)
-        except Exception:
+        except Exception:  # noqa: BLE001
             pass
-        with self.lock:
-            self.emu.feed('\r\n[Process completed — press Enter to restart]\r\n')
         try:
             os.close(self.master)
         except OSError:
             pass
         self.master = None
-        self.app.wake()
+        self._finish()
+
+    def _reader_winpty(self):
+        while True:
+            try:
+                text = self.winpty.read(16384)
+            except EOFError:
+                break
+            except Exception:  # noqa: BLE001
+                break
+            if text:
+                with self.lock:
+                    self.emu.feed(text)
+                self.app.wake()
+            elif not self.winpty.isalive():
+                break
+        self.winpty = None
+        self._finish()
+
+    def _reader_pipe(self):
+        dec = codecs.getincrementaldecoder('utf-8')('replace')
+        while True:
+            data = self.proc.stdout.read1(16384) if hasattr(self.proc.stdout, 'read1') else self.proc.stdout.read(1)
+            if not data:
+                break
+            with self.lock:
+                self.emu.feed(dec.decode(data).replace('\n', '\r\n'))
+            self.app.wake()
+        self._finish()
 
     def write(self, s):
+        if self.winpty is not None:
+            try:
+                self.winpty.write(s)
+            except Exception:  # noqa: BLE001
+                pass
+            return
+        if self.pipe_line is not None:
+            self._pipe_input(s)
+            return
         if self.master is not None:
             try:
                 os.write(self.master, s.encode('utf-8'))
             except OSError:
                 pass
 
+    def _pipe_input(self, s):
+        for ch in s:
+            if ch == '\r':
+                line, self.pipe_line = self.pipe_line, ''
+                with self.lock:
+                    self.emu.feed('\r\n')
+                try:
+                    self.proc.stdin.write((line + '\r\n').encode('utf-8'))
+                    self.proc.stdin.flush()
+                except OSError:
+                    pass
+            elif ch == '\x7f':
+                if self.pipe_line:
+                    self.pipe_line = self.pipe_line[:-1]
+                    with self.lock:
+                        self.emu.feed('\b \b')
+            elif ch == '\x03':
+                kill_tree(self.proc)
+            elif ch >= ' ':
+                self.pipe_line += ch
+                with self.lock:
+                    self.emu.feed(ch)
+        self.app.wake()
+
     def close(self):
-        if self.proc and self.proc.poll() is None:
+        if self.winpty is not None:
             try:
-                os.killpg(os.getpgid(self.proc.pid), signal.SIGHUP)
-            except OSError:
+                self.winpty.terminate(force=True)
+            except Exception:  # noqa: BLE001
                 pass
+        elif self.proc and self.proc.poll() is None:
+            if WINDOWS:
+                kill_tree(self.proc, force=True)
+            else:
+                try:
+                    os.killpg(os.getpgid(self.proc.pid), signal.SIGHUP)
+                except OSError:
+                    pass
 
 
 KEYMAP = {

@@ -10,6 +10,7 @@ import tempfile
 import threading
 import time
 
+from .osdep import WINDOWS, bin_path, jdk_search_globs, kill_tree, popen_group_kwargs
 from .project import CACHE_HOME
 
 HELPER_SRC = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'java', 'IdeaHelper.java')
@@ -32,7 +33,7 @@ def set_java_home(home):
 
 def jdk_info(home):
     """{'home', 'version', 'major', 'compiler'} for a JDK/JRE directory, or None."""
-    if not home or not os.path.isfile(os.path.join(home, 'bin', 'java')):
+    if not home or not os.path.isfile(bin_path(home, 'java')):
         return None
     version, mods = '', ''
     try:
@@ -51,7 +52,7 @@ def jdk_info(home):
         major = int(parts[1]) if parts[0] == '1' else int(re.match(r'\d+', parts[0]).group())
     except (ValueError, AttributeError, IndexError):
         return None
-    compiler = os.path.isfile(os.path.join(home, 'bin', 'javac')) or 'jdk.compiler' in mods.split()
+    compiler = os.path.isfile(bin_path(home, 'javac')) or 'jdk.compiler' in mods.split()
     return {'home': os.path.realpath(home), 'version': version, 'major': major, 'compiler': compiler}
 
 
@@ -60,8 +61,7 @@ def find_jdks():
     import glob
     home = os.path.expanduser('~')
     cands = [os.environ.get(v) for v in ('TIDEA_JAVA_HOME', 'TIDEA_BUNDLED_JAVA', 'JAVA_HOME')]
-    for pat in ('~/.jdks/*', '/usr/lib/jvm/*', '/usr/java/*', '/opt/java/*', '/opt/jdk*', '/opt/*jdk*',
-                '~/.sdkman/candidates/java/*', '~/.local/share/jdks/*', '/usr/local/lib/jvm/*'):
+    for pat in jdk_search_globs():
         cands += sorted(glob.glob(os.path.expanduser(pat)))
     j = shutil.which('java')
     if j:
@@ -74,7 +74,8 @@ def find_jdks():
             bundled = os.environ.get('TIDEA_BUNDLED_JAVA')
             info['bundled'] = bool(bundled) and os.path.realpath(bundled) == info['home']
             # installed by the system package manager (updated with `apt upgrade`)
-            info['system'] = info['home'].startswith(('/usr/lib/jvm/', '/usr/java/', '/usr/local/lib/jvm/'))
+            info['system'] = info['home'].startswith(('/usr/lib/jvm/', '/usr/java/', '/usr/local/lib/jvm/')) or (
+                WINDOWS and 'program files' in info['home'].lower())
             info['label'] = info['home'].replace(home, '~', 1) if info['home'].startswith(home) else info['home']
             out.append(info)
     out.sort(key=lambda i: (-i['major'], not i['compiler'], i['home']))
@@ -114,17 +115,17 @@ def intellij_project_jdk(root):
 
 def java_home_candidates():
     """Project SDK > TIDEA_JAVA_HOME > runtime bundled in the AppImage > JAVA_HOME."""
-    if _project_home and os.path.isfile(os.path.join(_project_home, 'bin', 'java')):
+    if _project_home and os.path.isfile(bin_path(_project_home, 'java')):
         yield _project_home
     for var in ('TIDEA_JAVA_HOME', 'TIDEA_BUNDLED_JAVA', 'JAVA_HOME'):
         jh = os.environ.get(var)
-        if jh and os.path.isfile(os.path.join(jh, 'bin', 'java')):
+        if jh and os.path.isfile(bin_path(jh, 'java')):
             yield jh
 
 
 def java_bin():
     for jh in java_home_candidates():
-        return os.path.join(jh, 'bin', 'java')
+        return bin_path(jh, 'java')
     j = shutil.which('java')
     return os.path.realpath(j) if j else None
 
@@ -138,7 +139,7 @@ def javac_cmd():
     if _javac is None:
         jh = next(java_home_candidates(), None)
         if jh:
-            j = os.path.join(jh, 'bin', 'javac') if os.path.isfile(os.path.join(jh, 'bin', 'javac')) else None
+            j = bin_path(jh, 'javac') if os.path.isfile(bin_path(jh, 'javac')) else None
         else:
             j = shutil.which('javac')
         if j:
@@ -236,7 +237,7 @@ class Helper:
         self.proc = subprocess.Popen(
             [jb, '-XX:+UseSerialGC', '-Xss8m', '-Xshare:auto', '-cp', hdir, 'IdeaHelper'],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-            text=True, encoding='utf-8', errors='replace', bufsize=1, start_new_session=True)
+            text=True, encoding='utf-8', errors='replace', bufsize=1, **popen_group_kwargs())
 
     def request(self, *fields):
         line = '\t'.join(_esc(f) for f in fields)
@@ -594,9 +595,9 @@ class RunSession:
         return self.proc is not None and self.exit_code is None
 
     def start(self):
+        extra = {'pass_fds': self.pass_fds} if self.pass_fds else {}
         self.proc = subprocess.Popen(self.cmd, cwd=self.cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                     stderr=subprocess.PIPE, start_new_session=True, env=self.env,
-                                     pass_fds=self.pass_fds)
+                                     stderr=subprocess.PIPE, env=self.env, **popen_group_kwargs(), **extra)
         readers = [threading.Thread(target=self._pump, args=(self.proc.stdout, 'out'), daemon=True),
                    threading.Thread(target=self._pump, args=(self.proc.stderr, 'err'), daemon=True)]
         for t in readers:
@@ -655,16 +656,9 @@ class RunSession:
     def stop(self):
         if not self.alive:
             return
-        try:
-            os.killpg(self.proc.pid, signal.SIGTERM)
-        except OSError:
-            pass
+        kill_tree(self.proc)
 
         def killer(p=self.proc):
             time.sleep(2)
-            if p.poll() is None:
-                try:
-                    os.killpg(p.pid, signal.SIGKILL)
-                except OSError:
-                    pass
+            kill_tree(p, force=True)
         threading.Thread(target=killer, daemon=True).start()

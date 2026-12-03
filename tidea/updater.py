@@ -8,11 +8,31 @@ import hashlib
 import json
 import os
 import re
+import sys
 import time
 import urllib.request
 
 from . import __version__
 from .project import CONFIG_HOME, load_json, save_json
+
+pending_installer = None      # Windows: downloaded setup.exe to run after the IDE exits
+
+
+def run_pending_installer(project_dir=None):
+    """Windows: run the downloaded installer silently once the IDE has exited, then start the new version."""
+    if not pending_installer or not os.path.exists(pending_installer):
+        return False
+    import subprocess
+    import tempfile
+    exe = sys.executable
+    script = os.path.join(tempfile.gettempdir(), 'terminal-idea-update.cmd')
+    with open(script, 'w', encoding='utf-8') as f:
+        f.write('@echo off\r\nchcp 65001 >nul\r\necho Updating Terminal IDEA...\r\ntimeout /t 2 /nobreak >nul\r\n'
+                '"%s" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS\r\nstart "" "%s" %s\r\n' % (
+                    pending_installer, exe, ('"%s"' % project_dir) if project_dir else ''))
+    subprocess.Popen(['cmd', '/c', script], creationflags=subprocess.CREATE_NEW_CONSOLE | subprocess.DETACHED_PROCESS)
+    return True
+
 
 REPO = os.environ.get('TIDEA_UPDATE_REPO', 'BooperFlow/terminal-idea')
 API_LATEST = os.environ.get('TIDEA_UPDATE_API', 'https://api.github.com/repos/%s/releases/latest')
@@ -67,7 +87,10 @@ def fetch_latest(timeout=10):
     with _get(API_LATEST.replace('%s', REPO), timeout) as r:
         data = json.loads(r.read().decode('utf-8'))
     assets = {a['name']: a['browser_download_url'] for a in data.get('assets', [])}
-    image = next((n for n in assets if n.endswith('.AppImage') and 'x86_64' in n), None)
+    if os.name == 'nt':
+        image = next((n for n in assets if n.startswith('TerminalIDEA-Setup') and n.endswith('.exe')), None)
+    else:
+        image = next((n for n in assets if n.endswith('.AppImage') and 'x86_64' in n), None)
     return {
         'tag': data.get('tag_name', ''),
         'name': data.get('name') or data.get('tag_name', ''),
@@ -83,6 +106,8 @@ def can_install():
     """(ok, reason). Updating needs a writable directory next to the running AppImage."""
     if installed_by_apt():
         return False, 'installed from the APT repository'
+    if os.name == 'nt':
+        return (True, '') if getattr(sys, 'frozen', False) else (False, 'running from source (update with git pull)')
     target = appimage_path()
     if not target:
         return False, 'running from source (update with git pull)'
@@ -98,8 +123,15 @@ def download_and_install(info, progress=None, timeout=30):
     if not ok:
         raise RuntimeError(why)
     if not info.get('image') or not info.get('sha256'):
-        raise RuntimeError('the release has no AppImage with a .sha256 checksum')
-    target = os.path.realpath(appimage_path())
+        raise RuntimeError('the release has no installer with a .sha256 checksum')
+    if os.name == 'nt':      # download the installer; it runs after the IDE exits (see run_pending_installer)
+        import tempfile
+        target = os.path.join(tempfile.gettempdir(), 'TerminalIDEA-Setup-x64.exe')
+        if os.path.exists(target):
+            os.remove(target)
+        open(target, 'wb').close()
+    else:
+        target = os.path.realpath(appimage_path())
     with _get(info['sha256'], timeout) as r:
         expected = r.read().decode('utf-8', 'replace').split()[0].lower()
     if not re.fullmatch(r'[0-9a-f]{64}', expected):
@@ -123,6 +155,9 @@ def download_and_install(info, progress=None, timeout=30):
             raise RuntimeError('checksum mismatch — download discarded')
         os.chmod(tmp, 0o755)
         os.replace(tmp, target)
+        global pending_installer
+        if os.name == 'nt':
+            pending_installer = target
     finally:
         if os.path.exists(tmp):
             os.remove(tmp)

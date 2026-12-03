@@ -7,6 +7,7 @@ selection, compiler messages) is attached to every prompt.
 """
 import json
 import os
+from .osdep import kill_tree, popen_group_kwargs
 import re
 import shutil
 import time
@@ -100,10 +101,7 @@ class ClaudeChat:
 
     def stop(self):
         if self.busy:
-            try:
-                os.killpg(self.proc.pid, signal.SIGTERM)
-            except OSError:
-                pass
+            kill_tree(self.proc)
             self.add('info', 'Stopped.')
 
     def send(self, prompt, context, cwd, on_done=None, jdk_home=None):
@@ -134,7 +132,7 @@ class ClaudeChat:
             env['PATH'] = os.path.join(jdk_home, 'bin') + os.pathsep + env.get('PATH', '')
         try:
             self.proc = subprocess.Popen(cmd, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                         stderr=subprocess.PIPE, start_new_session=True, env=env)
+                                         stderr=subprocess.PIPE, env=env, **popen_group_kwargs())
         except OSError as e:
             self.add('error', 'Cannot start Claude Code: %s' % e)
             return

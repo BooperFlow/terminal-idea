@@ -1,5 +1,4 @@
 """Darcula-like color theme mapped onto the terminal's 256-color palette."""
-import curses
 
 DARCULA = {
     'bg': '#2B2B2B', 'fg': '#A9B7C6',
@@ -62,13 +61,11 @@ class Theme:
         self.p = dict(palette or DARCULA)
         ct = os.environ.get('COLORTERM', '').lower()
         term = os.environ.get('TERM', '')
-        try:
-            ncolors = curses.COLORS if curses.has_colors() else 0
-        except curses.error:
-            ncolors = 256
-        if ct in ('truecolor', '24bit') or term.endswith(('-direct', 'kitty')) or os.environ.get('TIDEA_TRUECOLOR') == '1':
+        ncolors = 256 if '256' in term else 8
+        if ct in ('truecolor', '24bit') or term.endswith(('-direct', 'kitty')) or os.environ.get('TIDEA_TRUECOLOR') == '1' \
+                or os.name == 'nt' or os.environ.get('WT_SESSION'):
             self.mode = 'rgb'
-        elif ncolors >= 256 or '256' in term:
+        elif ncolors >= 256 or '256' in term or os.environ.get('VTE_VERSION'):
             self.mode = '256'
         elif ncolors >= 8:
             self.mode = '16'

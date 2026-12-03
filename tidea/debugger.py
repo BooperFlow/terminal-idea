@@ -7,12 +7,12 @@ import re
 import shutil
 import signal
 import subprocess
-import termios
 import threading
 import time
 
 from . import javaparse
 from .javatools import RunSession, java_bin, helper_dir, Console
+from .osdep import WINDOWS, kill_tree, popen_group_kwargs
 
 
 class Var:
@@ -297,7 +297,7 @@ class JavaBackend:
         try:
             hdir = helper_dir()
             self.proc = subprocess.Popen([jb, '-XX:+UseSerialGC', '-cp', hdir, 'IdeaDebugger'], stdin=subprocess.PIPE,
-                                         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True)
+                                         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, **popen_group_kwargs())
         except (OSError, RuntimeError) as e:
             self.session.on_error('cannot start the Java debugger: %s' % e)
             return
@@ -458,23 +458,33 @@ class PythonBackend:
         self.wfile = None
 
     def launch(self, cmd, cwd, console, env, on_exit):
-        # cmd = [python, -u, *opts, script, *args] -> insert the helper with two control pipes
-        r1, w1 = os.pipe()      # IDE -> helper
-        r2, w2 = os.pipe()      # helper -> IDE
+        # cmd = [python, -u, *opts, script, *args] -> run the helper, which connects back over a local socket
+        import socket
+        srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        srv.bind(('127.0.0.1', 0))
+        srv.listen(1)
+        srv.settimeout(30)
+        port = srv.getsockname()[1]
         py, rest = cmd[0], cmd[1:]
         opts = []
         while rest and rest[0].startswith('-'):
             opts.append(rest.pop(0))
-        full = [py] + opts + [self.HELPER, str(r1), str(w2)] + rest
-        self.program = RunSession(self.app, full, cwd, console, on_exit, env=env, pass_fds=(r1, w2))
-        try:
-            self.program.start()
-        finally:
-            os.close(r1)
-            os.close(w2)
-        self.wfile = os.fdopen(w1, 'w', encoding='utf-8')
-        rfile = os.fdopen(r2, 'r', encoding='utf-8')
-        threading.Thread(target=self._read, args=(rfile,), daemon=True).start()
+        full = [py] + opts + [self.HELPER, str(port)] + rest
+        self.program = RunSession(self.app, full, cwd, console, on_exit, env=env)
+        self.program.start()
+
+        def accept():
+            try:
+                conn, _ = srv.accept()
+            except OSError as e:
+                self.session.on_error('the Python debugger did not connect: %s' % e)
+                return
+            finally:
+                srv.close()
+            conn.settimeout(None)
+            self.wfile = conn.makefile('w', encoding='utf-8')
+            self._read(conn.makefile('r', encoding='utf-8'))
+        threading.Thread(target=accept, daemon=True).start()
         return self.program
 
     def _read(self, rfile):
@@ -499,10 +509,13 @@ class PythonBackend:
             q = queue.Queue()
             self.pending[rid] = q
             kw.update(id=rid, cmd=cmd)
+            deadline = time.time() + 10
+            while self.wfile is None and time.time() < deadline:
+                time.sleep(0.02)
             try:
                 self.wfile.write(json.dumps(kw, ensure_ascii=False) + '\n')
                 self.wfile.flush()
-            except (OSError, ValueError):
+            except (OSError, ValueError, AttributeError):
                 raise DebugError('program is not running')
         try:
             m = q.get(timeout=timeout)
@@ -654,6 +667,7 @@ class PtyProgram:
 
     def __init__(self, app, console, on_exit):
         self.app, self.console, self.on_exit = app, console, on_exit
+        import termios
         self.master, slave = os.openpty()
         attrs = termios.tcgetattr(slave)
         attrs[3] &= ~termios.ECHO       # the IDE echoes input itself
@@ -700,12 +714,25 @@ class PtyProgram:
         self.send('\x04')
 
     def stop(self):
-        if self.gdb and self.gdb.poll() is None:
-            try:
-                os.killpg(self.gdb.pid, signal.SIGKILL)
-            except OSError:
-                pass
+        kill_tree(self.gdb, force=True)
         self.finished(137 if self.exit_code is None else self.exit_code)
+
+
+class ConsoleProgram(PtyProgram):
+    """Windows: gdb starts the program in its own console window (there is no pty to attach it to)."""
+
+    def __init__(self, app, console, on_exit):
+        self.app, self.console, self.on_exit = app, console, on_exit
+        self.exit_code = None
+        self.gdb = None
+        self.slave_name = None
+        console.write('(The program runs in its own console window while debugging on Windows.)\n', 'sys')
+
+    def send(self, text):
+        pass
+
+    def close_stdin(self):
+        pass
 
 
 class GdbBackend:
@@ -724,10 +751,10 @@ class GdbBackend:
         gdb = shutil.which('gdb')
         if not gdb:
             raise DebugError('gdb is not installed: sudo apt install gdb')
-        self.program = PtyProgram(self.app, console, on_exit)
+        self.program = ConsoleProgram(self.app, console, on_exit) if WINDOWS else PtyProgram(self.app, console, on_exit)
         self.proc = subprocess.Popen([gdb, '--interpreter=mi3', '-q', '-nx', '--args'] + cmd, cwd=cwd, env=env,
                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                     start_new_session=True)
+                                     **popen_group_kwargs())
         self.program.gdb = self.proc
         threading.Thread(target=self._read, daemon=True).start()
         threading.Thread(target=self._boot, daemon=True).start()
@@ -735,8 +762,9 @@ class GdbBackend:
 
     def _boot(self):
         try:
+            tty = ('-gdb-set new-console on',) if WINDOWS else ('-inferior-tty-set %s' % self.program.slave_name,)
             for c in ('-gdb-set confirm off', '-gdb-set pagination off', '-gdb-set print pretty off',
-                      '-inferior-tty-set %s' % self.program.slave_name, '-enable-pretty-printing'):
+                      '-enable-pretty-printing') + tty:
                 try:
                     self._req(c)
                 except DebugError:
@@ -914,8 +942,4 @@ class GdbBackend:
         return self._varobj_rows(thread, frame, [expr])[0]
 
     def close(self):
-        if self.proc and self.proc.poll() is None:
-            try:
-                os.killpg(self.proc.pid, signal.SIGKILL)
-            except OSError:
-                pass
+        kill_tree(self.proc, force=True)

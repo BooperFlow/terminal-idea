@@ -1,6 +1,5 @@
 """Entry point: python3 -m tidea [project-dir-or-file]"""
 import argparse
-import curses
 import locale
 import os
 import sys
@@ -11,8 +10,7 @@ from . import __version__
 
 def selftest():
     """Non-interactive health check (used by the AppImage build)."""
-    import curses  # noqa: F401 - must be importable
-    from . import javatools
+    from . import javatools, term  # noqa: F401 - must be importable
     ok = True
     print('Terminal IDEA', __version__)
     print('python  ', sys.version.split()[0], sys.executable)
@@ -71,45 +69,35 @@ def main():
     if not sys.stdin.isatty() or not sys.stdout.isatty():
         print('tidea: must be run in an interactive terminal', file=sys.stderr)
         return 2
-    try:
-        locale.setlocale(locale.LC_ALL, '')
-    except locale.Error:
-        pass
-    if 'utf' not in (locale.getlocale(locale.LC_CTYPE)[1] or locale.getpreferredencoding(False)).lower().replace('-', ''):
-        for loc in ('C.UTF-8', 'C.utf8', 'en_US.UTF-8', 'ru_RU.UTF-8'):
-            try:
-                locale.setlocale(locale.LC_ALL, loc)
-                os.environ['LC_ALL'] = loc   # child processes (javac, java, shell) also get UTF-8
-                break
-            except locale.Error:
-                continue
-    os.environ.setdefault('ESCDELAY', '25')
-    from .app import App
-
-    def run(scr):
-        curses.raw()
-        curses.noecho()
-        scr.keypad(True)
+    if os.name != 'nt':
         try:
-            curses.start_color()
-            curses.use_default_colors()
-        except curses.error:
+            locale.setlocale(locale.LC_ALL, '')
+        except locale.Error:
             pass
-        curses.mousemask(curses.ALL_MOUSE_EVENTS | curses.REPORT_MOUSE_POSITION)
-        curses.mouseinterval(0)
-        sys.stdout.write('\x1b[?1002h\x1b[22;0t\x1b]0;Terminal IDEA\x07')
-        sys.stdout.flush()
-        app = App(scr, path)
-        holder.append(app)
-        try:
-            app.run()
-        finally:
-            sys.stdout.write('\x1b[?1002l\x1b[?2004l\x1b[0 q\x1b[23;0t')
-            sys.stdout.flush()
-
+        if 'utf' not in (locale.getlocale(locale.LC_CTYPE)[1] or locale.getpreferredencoding(False)).lower().replace('-', ''):
+            for loc in ('C.UTF-8', 'C.utf8', 'en_US.UTF-8', 'ru_RU.UTF-8'):
+                try:
+                    locale.setlocale(locale.LC_ALL, loc)
+                    os.environ['LC_ALL'] = loc   # child processes (javac, java, shell) also get UTF-8
+                    break
+                except locale.Error:
+                    continue
+    from .app import App
+    from .term import Terminal
+    term = Terminal()
     holder = []
-    curses.wrapper(run)
+    term.start()
+    try:
+        app = App(term, path)
+        holder.append(app)
+        app.run()
+    finally:
+        term.stop()
     app = holder[0] if holder else None
+    if app is not None and app.restart and os.name == 'nt':
+        from .updater import run_pending_installer
+        run_pending_installer(app.project.root if app.project else None)
+        return 0
     if app is not None and app.restart:
         from .updater import appimage_path
         image = appimage_path()
