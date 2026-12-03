@@ -359,7 +359,7 @@ def coverage_tests(tmp):
     else:
         print('  skip  gcc coverage (gcc/gcov not installed)')
     from tidea.languages import rustc, rustc_build_command
-    if rustc() and cov.llvm_tool('llvm-profdata') and cov.llvm_tool('llvm-cov'):
+    if rustc() and cov.llvm_tool('llvm-profdata', rustup_only=True) and cov.llvm_tool('llvm-cov', rustup_only=True):
         rd = os.path.join(tmp, 'rcov')
         os.makedirs(rd)
         rsrc = os.path.join(rd, 'main.rs')

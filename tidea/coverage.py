@@ -129,7 +129,7 @@ def _gcov_text(gcov, gcdas, cwd):
 
 
 # ------------------------------------------------------------------ Rust / LLVM
-def llvm_tool(name):
+def llvm_tool(name, rustup_only=False):
     """llvm-profdata / llvm-cov: rustup's llvm-tools component first (matches rustc), then the system's."""
     from .languages import rustc
     rc = rustc()
@@ -144,6 +144,8 @@ def llvm_tool(name):
                     return exe
         except (OSError, subprocess.TimeoutExpired):
             pass
+    if rustup_only:
+        return None
     p = shutil.which(name)
     if p:
         return p
@@ -187,7 +189,10 @@ def rust_results(profraw_dir, binaries, base):
     try:
         r = subprocess.run([prof, 'merge', '-sparse', '-o', merged] + raws, capture_output=True, timeout=120)
         if r.returncode != 0:
-            return None, r.stderr.decode('utf-8', 'replace').strip()[-300:]
+            err = r.stderr.decode('utf-8', 'replace')
+            if 'version' in err and 'mismatch' in err:
+                return None, 'the system llvm-profdata is older than the LLVM inside rustc: rustup component add llvm-tools'
+            return None, err.strip()[-300:]
         objs = []
         for b in binaries:
             objs += ['-object', b] if objs else [b]
