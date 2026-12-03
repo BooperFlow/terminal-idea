@@ -280,8 +280,9 @@ def lint_rustc_file(path, text, open_texts, config):
             for fn in fns:
                 if not fn.endswith('.rs'):
                     continue
-                src = os.path.realpath(os.path.join(dp, fn))
-                dst = os.path.join(tmp, os.path.relpath(src, folder))
+                src_path = os.path.join(dp, fn)
+                src = os.path.realpath(src_path)
+                dst = os.path.join(tmp, os.path.relpath(src_path, folder))
                 os.makedirs(os.path.dirname(dst), exist_ok=True)
                 try:
                     if src in texts:
@@ -289,7 +290,7 @@ def lint_rustc_file(path, text, open_texts, config):
                             f.write(texts[src])
                     else:
                         import shutil as _sh
-                        _sh.copyfile(src, dst)
+                        _sh.copyfile(src_path, dst)
                 except OSError:
                     continue
         shadow = os.path.join(tmp, os.path.basename(path))
