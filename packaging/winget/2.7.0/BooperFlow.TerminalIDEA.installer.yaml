@@ -1,0 +1,12 @@
+PackageIdentifier: BooperFlow.TerminalIDEA
+PackageVersion: 2.7.0
+InstallerType: inno
+Scope: user
+Commands:
+- tidea
+Installers:
+- Architecture: x64
+  InstallerUrl: https://github.com/BooperFlow/terminal-idea/releases/download/v2.7.0/TerminalIDEA-Setup-x64.exe
+  InstallerSha256: 23129946FE868C5DA441740EF837FDDF4DD18BB42F84FDCE052D5A79FB59B5B7
+ManifestType: installer
+ManifestVersion: 1.6.0
