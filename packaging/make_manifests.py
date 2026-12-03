@@ -59,7 +59,7 @@ end
         'suggest': {'JDK': ['java/temurin-lts-jdk']},
         'checkver': {'github': 'https://github.com/' + REPO},
         'autoupdate': {'url': 'https://github.com/%s/releases/download/v$version/TerminalIDEA-windows-x64.zip' % REPO,
-                       'hash': {'url': '$url.sha256'}},
+                       'hash': {'url': '$baseurl/SHA256SUMS'}},
     }
     os.makedirs(os.path.join(ROOT, 'bucket'), exist_ok=True)
     with open(os.path.join(ROOT, 'bucket', 'terminal-idea.json'), 'w', encoding='utf-8') as f:

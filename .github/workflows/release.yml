@@ -295,16 +295,15 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           cd dist
-          cp terminal-idea_*_all.deb terminal-idea_all.deb   # stable name for releases/latest/download/
-          for f in *.AppImage *.exe *.zip terminal-idea_*_all.deb; do
-            case "$f" in terminal-idea_all.deb) continue ;; esac
-            sha256sum "$f" > "$f.sha256"
-          done
+          mv terminal-idea_*_all.deb terminal-idea_all.deb   # one stable name (releases/latest/download/); the APT repo is built already
+          files="terminal-idea_all.deb $(ls *.AppImage) TerminalIDEA-Setup-x64.exe TerminalIDEA-windows-x64.zip"
+          sha256sum $files > SHA256SUMS
+          # notes: only this version's changes (first section of CHANGELOG.md) + how to install
+          { echo "## What's new"; awk '/^## /{n++} n==1' ../CHANGELOG.md | tail -n +2; echo; cat ../packaging/RELEASE_NOTES.md; } > notes.md
           if gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then   # re-run: just refresh the assets
-            gh release upload "${GITHUB_REF_NAME}" *.deb *.deb.sha256 *.AppImage *.AppImage.sha256 *.exe *.exe.sha256 *.zip *.zip.sha256 --clobber
+            gh release upload "${GITHUB_REF_NAME}" $files SHA256SUMS --clobber
           else
-            gh release create "${GITHUB_REF_NAME}" *.deb *.deb.sha256 *.AppImage *.AppImage.sha256 *.exe *.exe.sha256 *.zip *.zip.sha256 \
-              --title "Terminal IDEA ${GITHUB_REF_NAME}" --notes-file ../packaging/RELEASE_NOTES.md
+            gh release create "${GITHUB_REF_NAME}" $files SHA256SUMS --title "Terminal IDEA ${GITHUB_REF_NAME}" --notes-file notes.md
           fi
       - uses: actions/upload-pages-artifact@v5
         with:
@@ -315,8 +314,8 @@ jobs:
         run: |
           v="${GITHUB_REF_NAME#v}"
           src_sha=$(curl -fsSL "https://github.com/${GITHUB_REPOSITORY}/archive/refs/tags/${GITHUB_REF_NAME}.tar.gz" | sha256sum | cut -d' ' -f1)
-          zip_sha=$(cut -d' ' -f1 dist/TerminalIDEA-windows-x64.zip.sha256)
-          setup_sha=$(cut -d' ' -f1 dist/TerminalIDEA-Setup-x64.exe.sha256)
+          zip_sha=$(grep ' TerminalIDEA-windows-x64.zip$' dist/SHA256SUMS | cut -d' ' -f1)
+          setup_sha=$(grep ' TerminalIDEA-Setup-x64.exe$' dist/SHA256SUMS | cut -d' ' -f1)
           git fetch origin main
           git checkout -B main origin/main
           python3 packaging/make_manifests.py "$v" "$src_sha" "$zip_sha" "$setup_sha"

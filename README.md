@@ -83,7 +83,7 @@ GNOME Console/Terminal, Konsole, kitty, Alacritty, foot, xterm…). Встрое
 ### Обновления
 
 Раз в сутки приложение проверяет страницу релизов на GitHub и предлагает обновиться (**Help → Check for Updates**).
-Новый AppImage скачивается рядом с текущим, сверяется с `.sha256` из релиза и заменяет файл; запускается
+Новый AppImage скачивается рядом с текущим, сверяется с `SHA256SUMS` из релиза и заменяет файл; запускается
 после **Restart Now** или при следующем старте. **Help → Updates** переключает режим: спрашивать /
 устанавливать автоматически / не проверять. Последняя версия всегда здесь:
 `https://github.com/BooperFlow/terminal-idea/releases/latest/download/Terminal_IDEA-x86_64.AppImage`

@@ -28,7 +28,7 @@
     "autoupdate": {
         "url": "https://github.com/BooperFlow/terminal-idea/releases/download/v$version/TerminalIDEA-windows-x64.zip",
         "hash": {
-            "url": "$url.sha256"
+            "url": "$baseurl/SHA256SUMS"
         }
     }
 }

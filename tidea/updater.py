@@ -99,7 +99,8 @@ def fetch_latest(timeout=10):
         'notes': data.get('body') or '',
         'url': data.get('html_url', ''),
         'image': assets.get(image) if image else None,
-        'sha256': assets.get(image + '.sha256') if image else None,
+        'image_name': image,
+        'sha256': (assets.get('SHA256SUMS') or assets.get(image + '.sha256')) if image else None,
         'size': next((a.get('size', 0) for a in data.get('assets', []) if a['name'] == image), 0),
     }
 
@@ -125,7 +126,7 @@ def download_and_install(info, progress=None, timeout=30):
     if not ok:
         raise RuntimeError(why)
     if not info.get('image') or not info.get('sha256'):
-        raise RuntimeError('the release has no installer with a .sha256 checksum')
+        raise RuntimeError('the release has no installer with a checksum')
     if os.name == 'nt':      # download the installer; it runs after the IDE exits (see run_pending_installer)
         import tempfile
         target = os.path.join(tempfile.gettempdir(), 'TerminalIDEA-Setup-x64.exe')
@@ -135,7 +136,13 @@ def download_and_install(info, progress=None, timeout=30):
     else:
         target = os.path.realpath(appimage_path())
     with _get(info['sha256'], timeout) as r:
-        expected = r.read().decode('utf-8', 'replace').split()[0].lower()
+        sums = r.read().decode('utf-8', 'replace')
+    name = info.get('image_name') or ''
+    lines = [l.split() for l in sums.splitlines() if l.strip()]
+    if len(lines) == 1:                       # old style <file>.sha256
+        expected = lines[0][0].lower()
+    else:                                     # SHA256SUMS: "<hash>  <file>" per line
+        expected = next((p[0].lower() for p in lines if len(p) > 1 and p[-1].lstrip('*') == name), '')
     if not re.fullmatch(r'[0-9a-f]{64}', expected):
         raise RuntimeError('invalid checksum file')
     tmp = os.path.join(os.path.dirname(target), '.%s.update' % os.path.basename(target))
