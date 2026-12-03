@@ -655,6 +655,7 @@ def speed_tests():
 
     class Intel:                        # suggestions: every word of the text
         calls, loaded = 0, True
+        warm_up = staticmethod(lambda buf: None)
 
         def complete(self, buf, explicit):
             self.calls += 1
@@ -689,7 +690,90 @@ def speed_tests():
     pump(a, lambda: not a.completion_busy)
     a.completion_tick()
     check('the latest request wins', pump(a, lambda: a.completion) and a.completion.start_col == 9)
+    keys(a, 'Esc', 'End', 'Enter')
+    pump(a, lambda: not a.completion_busy)
+    typed(a, 'be')
+    keys(a, 'Tab')                      # at once: the list is not there yet
+    check('Tab waits for the suggestions', b.lines[b.row] == 'beta', b.lines)
+    typed(a, ' = zz')
+    t = time.time()
+    keys(a, 'Tab')
+    check('Tab does not wait when there are none', time.time() - t < 0.6 and b.lines[b.row].rstrip() == 'beta = zz', b.lines)
     a.intel = None
+    a.buffers, a.cur = [], -1
+    a.cut(), a.copy(), a.paste()
+    check('cut, copy and paste without a file', not a.buffers)
+
+
+# ================================================================ big projects
+def index_tests():
+    import pickle
+    from tidea import indexcache
+    from tidea.project import Project
+    d = Dir()
+    n = 130
+    for i in range(n):
+        d.write('src/p%d/C%d.java' % (i % 7, i), ('package p%d;\npublic class C%d extends C0 {\n  int f%d(int a) { return a; }\n}\n' % (i % 7, i, i)).encode())
+
+    def shape(p):
+        return sorted((name, q, f, t.line, [(m.name, m.params, m.line) for m in t.members], t.extends) for name, q, f, t, info in p.classes())
+    plain = Project(d.root)
+    plain.refresh_index()
+    want = shape(plain)
+    os.remove(indexcache._path(d.root))                 # written by the scan above
+    a = make_app(d.root)
+    a.refresh_index()
+    check('a big project opens before it is read', a.project.big and not a.project.index)
+    pump(a, lambda: a.project.indexed)
+    check('the background index is complete', shape(a.project) == want and len(want) == n, len(shape(a.project)))
+    check('it is kept on disk', os.path.exists(indexcache._path(d.root)))
+    reads = []
+    real = textfile.read
+    textfile.read = lambda p: reads.append(p) or real(p)
+    try:
+        Project(d.root).refresh_index()                  # adds the file that was open in the editor
+        reads.clear()
+        p = Project(d.root)
+        p.refresh_index()
+        check('the next start does not parse again', shape(p) == want and not reads, len(reads))
+        d.write('src/p1/C1.java', b'package p1; class Changed { }')
+        os.remove(d.path('src/p2/C2.java'))
+        p = Project(d.root)
+        p.refresh_index()
+        names = {c[0] for c in p.classes()}
+        check('changed and deleted files are noticed', 'Changed' in names and not names & {'C1', 'C2'} and len(reads) == 1, (len(names), reads))
+        for data in (b'', b'garbage', pickle.dumps({'version': 'other', 'files': {}}), pickle.dumps(os.system), pickle.dumps([1])):
+            with open(indexcache._path(d.root), 'wb') as f:
+                f.write(data)
+            check('a bad cache is ignored (%r)' % data[:12], indexcache.load(d.root) == {})
+    finally:
+        textfile.read = real
+
+    def wait(cond):
+        def step():
+            a.last_index_time = 0
+            a.refresh_index()
+            return cond()
+        return pump(a, step)
+    check('changes on disk arrive in the open IDE', wait(lambda: 'Changed' in a.project.index and 'C2' not in a.project.index))
+    b = a.open_file(d.path('src/p3/C3.java'))
+    b.set_text('package p3; class Unsaved { }')
+    check('unsaved text counts', wait(lambda: 'Unsaved' in a.project.index and 'C3' not in a.project.index))
+    a.close_tab(a.buffers.index(b), force=True)
+    check('a closed file counts as it is on disk', wait(lambda: 'C3' in a.project.index and 'Unsaved' not in a.project.index))
+    a.open_project(d.root)
+    a.refresh_index(force=True)
+    check('an action waits for the first index', a.project.indexed and 'C4' in a.project.index)
+    other = Dir()
+    other.write('src/Only.java', b'class Only { }')
+    a.project.indexed = False
+    a.project._index_stamp.clear()
+    a.last_index_time = 0
+    a.refresh_index()                                   # still reading the first project
+    a.open_project(other.root)
+    pump(a, lambda: False, 0.6)
+    check('a late result does not mix into another project', set(a.project.index) == {'Only'}, list(a.project.index)[:3])
+    a.stop_services()
 
 
 # ================================================================ compilers
@@ -741,7 +825,7 @@ def toolchain_tests():
 def main():
     for title, fn in (('Files on disk', format_tests), ('Changes by other programs', conflict_tests), ('Crash recovery', recovery_tests),
                       ('Project-wide edits', project_edit_tests), ('Git and encodings', git_encoding_tests), ('Undo', undo_tests), ('JSON, YAML, TOML, CSS, HTML', markup_tests), ('Vim mode', vim_tests),
-                      ('Interactive rebase', rebase_tests), ('Speed', speed_tests), ('Compilers', toolchain_tests)):
+                      ('Interactive rebase', rebase_tests), ('Speed', speed_tests), ('Big projects', index_tests), ('Compilers', toolchain_tests)):
         print(title)
         fn()
     shutil.rmtree(HOME, ignore_errors=True)

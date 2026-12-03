@@ -687,7 +687,7 @@ class MoreMixin:
         """{row: ('↑'|'↓', target)} for Java methods that override / are overridden (cached by version)."""
         if not (b.is_java and self.intel and self.project):
             return {}
-        key = (b.version, getattr(self.project, '_index_stamp', None) and len(self.project._index_stamp))
+        key = (b.version, self.project.index_version)
         c = getattr(b, '_ovr', None)
         if c and c[0] == key:
             return c[1]

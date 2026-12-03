@@ -74,6 +74,7 @@ class ActionsMixin(EditingMixin, PanelsMixin, FixesMixin, RunningMixin, VcsMixin
         elif not self.buffers:
             if self.project.config.get('lang', 'java') == 'java':
                 files = self.project.java_files()
+                self.project.wait_index({}, 0.4)
                 mains = [f for f in files if os.path.basename(f) == 'Main.java'] or \
                     [f for _, f, _ in self.project.main_classes()] or files
             else:
@@ -258,7 +259,8 @@ class ActionsMixin(EditingMixin, PanelsMixin, FixesMixin, RunningMixin, VcsMixin
         self.analyzer = Analyzer(self)
         self.analyzer.start()
         self.builder = Builder(self)
-        self.refresh_index(force=True)
+        self.last_index_time = 0
+        self.refresh_index()
         self.analyzer.schedule(0.3)
         if not self.java_version:
             from .languages import INSTALL

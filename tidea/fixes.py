@@ -692,6 +692,8 @@ class FixesMixin:
             else:
                 try:
                     text = textfile.read(f)[0]
+                    if old not in text:
+                        continue
                     new_lines, n = rename_tokens(text.split('\n'), old, new)
                     if n:
                         self.history.record(f, text, 'before rename')

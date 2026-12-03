@@ -820,7 +820,7 @@ class PluginAPI:
 
     def run_in_terminal(self, command):
         self.app.show_bottom('Terminal', focus=True)
-        self.app.post(lambda: self.app.terminal and self.app.terminal.write((command + '\r').encode('utf-8')))
+        self.app.post(lambda: self.app.terminal and self.app.terminal.write(command + '\r'))
 
 
 EXAMPLE_PLUGIN = '''"""Example: word count of the current file, and a tool window with the TODO count."""

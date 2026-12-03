@@ -401,6 +401,8 @@ class EditingMixin:
     # ================================================================ clipboard
     def copy(self):
         b = self.buf
+        if b is None:
+            return
         s = b.sel()
         if s:
             self.clipboard.set(b.get_range(*s))
@@ -410,6 +412,8 @@ class EditingMixin:
 
     def cut(self):
         b = self.buf
+        if b is None:
+            return
         s = b.sel()
         b.snapshot('edit')
         if s:
@@ -428,6 +432,8 @@ class EditingMixin:
 
     def paste(self):
         b = self.buf
+        if b is None:
+            return
         text, whole = self.clipboard.get()
         if not text:
             return

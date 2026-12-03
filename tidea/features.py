@@ -334,7 +334,10 @@ class FeaturesMixin:
                         data = fh.read()
                     if b'\0' in data[:4096]:
                         continue
-                    lines = textfile.parse(data)[0].split('\n')
+                    text = textfile.parse(data)[0]
+                    if opt != 'regular expression' and not rx.search(text):
+                        continue
+                    lines = text.split('\n')
                 except OSError:
                     continue
             for i, line in enumerate(lines):
@@ -669,7 +672,7 @@ class FeaturesMixin:
                         else:
                             counts[key2] = names
             return {k: v for k, v in counts.items() if v}
-        return self.overlay(b, 'params', id(index), java, {})
+        return self.overlay(b, 'params', self.project.index_version, java, {}, slow=len(index) > 300)
 
     def builtin_param_hints(self, b, li):
         line = b.lines[li]
@@ -1395,7 +1398,7 @@ class FeaturesMixin:
         def go():
             if self.terminal and self.terminal.alive:
                 q = '"%s"' % d if os.name == 'nt' else "'" + d.replace("'", "'\\''") + "'"
-                self.terminal.write(('cd %s\r' % q).encode('utf-8'))
+                self.terminal.write('cd %s\r' % q)
         self.post(go)
 
     # ================================================================ hover documentation
