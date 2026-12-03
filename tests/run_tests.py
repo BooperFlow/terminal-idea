@@ -823,6 +823,10 @@ def asm_tests(tmp):
     src2, none, out = build('undefined', {'m.s': '.global main\nmain:\n  call nothing_here\n  ret\n'})
     check('assembly: undefined name', none is None and (linux is False or [x[1] for x in asm.parse_output(out, '')] == [2]), out)
     check('assembly: errors while typing', [(x[1], x[3]) for x in asm.check(src, 'main:\n  movv $1, %eax\n')] == [(1, 'ERROR')] and not asm.check(src, GAS))
+    inc = os.path.join(os.path.dirname(src), 'part.inc')
+    with open(inc, 'w') as f:
+        f.write('    nop\n')
+    check('assembly: included files while typing', not asm.check(src, '.include "part.inc"\n'), asm.check(src, '.include "part.inc"\n'))
     if linux:
         run('several files', {'m.s': '.global main\nmain: sub $8, %rsp\n call other\n add $8, %rsp\n ret\n', 'o.s': '.global other\nother: mov $5, %eax\n ret\n',
                               'unrelated.s': '.global main\nmain: ret\n'}, '', 5)
@@ -856,6 +860,9 @@ def asm_tests(tmp):
             s, e, out = build('debug', {fn: text})
             programs.append(('NASM', s, e, 'inc ebx'))
         for label, src, exe, at in programs:
+            if not exe:
+                check('%s: builds for debugging' % label, False, (src, out))
+                continue
             with open(src, encoding='utf-8') as f:
                 row = next(i for i, line in enumerate(f) if at in line)
             app = FakeApp([((src, row), '')])

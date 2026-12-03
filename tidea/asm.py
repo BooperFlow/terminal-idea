@@ -240,16 +240,21 @@ def build_steps(src, exe):
     files = sources_for(src)
     text = '\n'.join(_read(f) for f in files)
     bits32, start = bool(_BITS32.search(text)), bool(_START.search(_read(src)))
-    steps, objects = [], files
+    folder = os.path.dirname(src)
+
+    def short(path):
+        """Relative to the working directory: on Windows nasm and as cannot open paths in other alphabets."""
+        return os.path.relpath(path, folder) if WINDOWS else path
+    steps, objects = [], [short(f) for f in files]
     if not gas:
         objects = []
         for i, f in enumerate(files):
             obj = os.path.join(os.path.dirname(exe), '%s-%d.o' % (os.path.splitext(os.path.basename(exe))[0], i))
             steps.append([nasm, '-f', _format(bits32), '-g'] + ([] if WINDOWS or MAC else ['-F', 'dwarf']) +
-                         ['-I', os.path.dirname(f) + os.sep, '-o', obj, f])
-            objects.append(obj)
+                         (['-I', folder + os.sep] if not WINDOWS else []) + ['-o', short(obj), short(f)])
+            objects.append(short(obj))
             if WINDOWS and not bits32:
-                steps[-1][1:1] = ['-l', obj[:-2] + '.lst']
+                steps[-1][1:1] = ['-l', short(obj[:-2] + '.lst')]
 
                 def lines(f=f, stem=obj[:-2]):
                     with open(stem + '.lst', encoding='utf-8', errors='replace') as fh:
@@ -257,7 +262,7 @@ def build_steps(src, exe):
                     with open(stem + '-lines.s', 'w', encoding='utf-8') as fh:
                         fh.write(table)
                 steps.append(lines)
-                objects.append(obj[:-2] + '-lines.s')
+                objects.append(short(obj[:-2] + '-lines.s'))
         if MAC:
             cc = [cc, '-arch', 'x86_64']
     link = (cc if isinstance(cc, list) else [cc]) + ['-g'] + (['-m32'] if bits32 else [])
@@ -266,7 +271,7 @@ def build_steps(src, exe):
     if start:
         link += ['-nostartfiles'] if gas or _EXTERN.search(text) else ['-nostdlib'] + ([] if WINDOWS or MAC else ['-static'])
         link += ['-Wl,-e,_start']
-    return steps + [link + ['-o', exe] + objects]
+    return steps + [link + ['-o', short(exe)] + objects]
 
 
 def check(path, text):
@@ -278,17 +283,17 @@ def check(path, text):
         return []
     folder = os.path.dirname(path)
     with tempfile.TemporaryDirectory(prefix='tidea-asm-') as tmp:     # a failing assembler deletes its output file
-        f, obj = os.path.join(tmp, os.path.basename(path)), os.path.join(tmp, 'check.o')
-        with open(f, 'w', encoding='utf-8') as fh:
+        name = os.path.basename(path)
+        with open(os.path.join(tmp, name), 'w', encoding='utf-8') as fh:
             fh.write(text + ('' if text.endswith('\n') else '\n'))
-        cmd = [cc, '-c', '-I', folder, '-o', obj, f] if gas else \
-            [nasm, '-f', _format(bool(_BITS32.search(text))), '-I', folder + os.sep, '-o', obj, f]
+        cmd = [cc, '-c', '-I', folder] + (['-Wa,-I,' + folder] if ',' not in folder else []) + ['-o', 'check.o', name] if gas else \
+            [nasm, '-f', _format(bool(_BITS32.search(text))), '-I', folder + os.sep, '-o', 'check.o', name]
         try:
-            r = subprocess.run(cmd, capture_output=True, cwd=folder, timeout=20)
+            r = subprocess.run(cmd, capture_output=True, cwd=tmp, timeout=20)
         except (OSError, subprocess.TimeoutExpired):
             return []
-        found = parse_output(r.stderr.decode('utf-8', 'replace'), folder)
-        return [(path, row, col, sev, msg) for p, row, col, sev, msg in found if os.path.basename(p) == os.path.basename(f)]
+        found = parse_output(r.stderr.decode('utf-8', 'replace'), tmp)
+        return [(path, row, col, sev, msg) for p, row, col, sev, msg in found if os.path.basename(p) == name]
 
 
 _DIAG = re.compile(r'^(?:\S*ld(?:\.\w+)?(?:\.exe)?: )?((?:[A-Za-z]:)?[^:]+):(\d+):(?:(\d+):)?(?:\(\.\w+\+\w+\):)?\s*'
