@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.3.1
 - When git does not know your name and e-mail, the commit dialog opens **Git identity** (also Git > Name and E-mail
   for Commits…) and suggests your private GitHub no-reply address.
 
