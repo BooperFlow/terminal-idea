@@ -4,6 +4,7 @@ Run: python3 tests/run_tests.py   (C/C++ debugger tests are skipped when gcc/gdb
 import os
 import queue
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -520,6 +521,44 @@ def new_language_debug_tests(tmp):
         print('  skip  kotlin debugger (kotlinc not installed)')
 
 
+def tools_tests(tmp):
+    from tidea import tools, extras
+    reqs = tools.parse_http_file(['### get', 'GET https://example.com/api?x=1', 'Accept: application/json', '',
+                                  '###', 'POST {{host}}/items', 'Content-Type: application/json', '', '{"a": 1}', ''])
+    check('http file parsing', [(r[1], r[2]) for r in reqs] == [('GET', 'https://example.com/api?x=1'), ('POST', '{{host}}/items')]
+          and reqs[1][4] == '{"a": 1}' and reqs[0][3] == [('Accept', 'application/json')], reqs)
+    check('http variables', tools.substitute('{{host}}/x', {'host': 'http://h'}) == 'http://h/x')
+    import http.server
+    import threading as _th
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            body = self.rfile.read(int(self.headers.get('Content-Length', 0)))
+            self.send_response(201)
+            self.send_header('Content-Type', 'application/json')
+            self.end_headers()
+            self.wfile.write(b'{"got": ' + body + b'}')
+
+        def log_message(self, *a):
+            pass
+    srv = http.server.HTTPServer(('127.0.0.1', 0), H)
+    _th.Thread(target=srv.serve_forever, daemon=True).start()
+    st, reason, hdrs, text, ms = tools.do_request('POST', 'http://127.0.0.1:%d/x' % srv.server_address[1], [], '{"a": 1}')
+    srv.shutdown()
+    check('http request', st == 201 and '"got"' in text and '"a": 1' in text, (st, text))
+    db = os.path.join(tmp, 't.db')
+    tools.sqlite_query(db, 'CREATE TABLE people (name TEXT, age INT)')
+    tools.sqlite_query(db, "INSERT INTO people VALUES ('Аня', 30), ('Bob', NULL)")
+    cols, rows, _ = tools.sqlite_query(db, 'SELECT * FROM people ORDER BY name')
+    check('sqlite query', cols == ['name', 'age'] and rows == [['Bob', 'NULL'], ['Аня', '30']], (cols, rows))
+    tl = tools.table_lines(cols, rows)
+    check('result table', len(tl) == 4 and '│' in tl[0], tl)
+    check('sql statement at caret', tools.sql_statement_at(['SELECT 1;', 'SELECT *', 'FROM t', 'WHERE x = 1;', 'SELECT 3;'], 2) == 'SELECT *\nFROM t\nWHERE x = 1;')
+    png = os.path.join(tmp, 'i.png')
+    open(png, 'wb').write(b'\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR' + struct.pack('>II', 640, 480) + b'\x08\x02\x00\x00\x00')
+    check('image size', extras.image_size(png) == (640, 480), extras.image_size(png))
+
+
 def main():
     tmp = tempfile.mkdtemp(prefix='tidea-tests-')
     print('Languages')
@@ -603,6 +642,9 @@ def main():
     print('Go, JavaScript, TypeScript, Kotlin')
     new_language_tests(tmp)
     new_language_debug_tests(tmp)
+
+    print('HTTP client, database, images')
+    tools_tests(tmp)
 
     print('Refactorings, coverage, merge')
     refactor_tests()
