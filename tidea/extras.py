@@ -689,6 +689,8 @@ class ExtrasMixin:
 
         def work():
             try:
+                if os.path.isdir(os.path.join(repo, '.git')) and run(['remote', 'get-url', 'origin']).stdout.strip() != url:
+                    shutil.rmtree(repo, ignore_errors=True)       # the repository URL was changed: start over
                 if not os.path.isdir(os.path.join(repo, '.git')):
                     r = run(['clone', url, repo], cwd=CONFIG_HOME)
                     if r.returncode != 0:
