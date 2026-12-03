@@ -69,8 +69,8 @@ end
     os.makedirs(d, exist_ok=True)
     pid = 'BooperFlow.TerminalIDEA'
     url = 'https://github.com/' + REPO
-    head = '# yaml-language-server: $schema=https://aka.ms/winget-manifest.%s.1.10.0.schema.json\n\nPackageIdentifier: ' + pid + '\nPackageVersion: ' + version + '\n'
-    tail = 'ManifestType: %s\nManifestVersion: 1.10.0\n'
+    head = '# yaml-language-server: $schema=https://aka.ms/winget-manifest.%s.1.28.0.schema.json\n\nPackageIdentifier: ' + pid + '\nPackageVersion: ' + version + '\n'
+    tail = 'ManifestType: %s\nManifestVersion: 1.28.0\n'
     files = {
         pid + '.yaml': head % 'version' + 'DefaultLocale: en-US\n' + tail % 'version',
         pid + '.installer.yaml': head % 'installer' + (
