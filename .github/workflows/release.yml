@@ -173,6 +173,7 @@ jobs:
           dist/tidea/tidea.exe --version
           dist/tidea/tidea.exe --selftest
       - name: Interactive smoke test in a real Windows console (ConPTY)
+        timeout-minutes: 5
         run: python tests/windows_conpty_smoke.py dist/tidea/tidea.exe
       - name: Installer and portable zip
         shell: pwsh

@@ -2,7 +2,9 @@
 import os
 import re
 import sys
+import queue
 import tempfile
+import threading
 import time
 
 from winpty import PtyProcess
@@ -14,7 +16,27 @@ with open(os.path.join(proj, 'src', 'Main.java'), 'w', encoding='utf-8') as f:
     f.write('public class Main {\n    public static void main(String[] args) {\n'
             '        System.out.println("win-run-ok " + (6 * 7) + " Привет");\n    }\n}\n')
 p = PtyProcess.spawn([exe, os.path.join(proj, 'src', 'Main.java')], dimensions=(32, 120))
+chunks = queue.Queue()
+
+
+def reader():
+    # pywinpty's read() blocks while there is no output: keep it off the main thread
+    while True:
+        try:
+            data = p.read(65536)
+        except Exception:
+            chunks.put(None)
+            return
+        if data:
+            chunks.put(data)
+
+
+threading.Thread(target=reader, daemon=True).start()
 screen = ''
+
+
+def plain_text():
+    return re.sub(r'\x1b\[[0-9;?<>:]*[A-Za-z~]|\x1b\][^\x07]*\x07', '', screen)
 
 
 def pump(seconds, until=None):
@@ -22,16 +44,14 @@ def pump(seconds, until=None):
     end = time.time() + seconds
     while time.time() < end:
         try:
-            chunk = p.read(65536)
-        except EOFError:
+            chunk = chunks.get(timeout=0.2)
+        except queue.Empty:
+            continue
+        if chunk is None:
             break
-        if chunk:
-            screen += chunk
-            plain = re.sub(r'\x1b\[[0-9;?<>:]*[A-Za-z~]|\x1b\][^\x07]*\x07', '', screen)
-            if until and until in plain:
-                return True
-        else:
-            time.sleep(0.05)
+        screen += chunk
+        if until and until in plain_text():
+            return True
     return False
 
 
@@ -41,8 +61,11 @@ time.sleep(4)
 p.write('\x1b[15~')                       # F5 = run
 ok_run = pump(90, 'win-run-ok 42')
 print('Program ran:', ok_run)
-p.write('\x11')                           # Ctrl+Q
-pump(5)
-plain = re.sub(r'\x1b\[[0-9;?<>:]*[A-Za-z~]|\x1b\][^\x07]*\x07', '', screen)
-print(plain[-2000:])
-sys.exit(0 if ok_ui and ok_run else 1)
+pump(2)
+print(plain_text()[-2000:])
+sys.stdout.flush()
+try:
+    p.terminate(force=True)
+except Exception:
+    pass
+os._exit(0 if ok_ui and ok_run else 1)
