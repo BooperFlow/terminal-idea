@@ -3287,7 +3287,7 @@ class ActionsMixin:
     def view_breakpoints(self):
         items = []
         root = self.project.root if self.project else ''
-        for (path, row), cond in self.all_breakpoints(('java', 'c', 'cpp', 'python', 'rust', 'go')):
+        for (path, row), cond in self.all_breakpoints(('java', 'c', 'cpp', 'python', 'rust', 'go', 'javascript', 'typescript', 'kotlin')):
             try:
                 with open(path, encoding='utf-8', errors='replace') as f:
                     text = f.read().split('\n')[row].strip()
@@ -3308,7 +3308,7 @@ class ActionsMixin:
                 self.open_file(path, row, 0)
             elif kind == 'clear':
                 if self.debug and self.debug.active:
-                    for (p, r), _ in self.all_breakpoints(('java', 'c', 'cpp', 'python', 'rust', 'go')):
+                    for (p, r), _ in self.all_breakpoints(('java', 'c', 'cpp', 'python', 'rust', 'go', 'javascript', 'typescript', 'kotlin')):
                         self.debug.remove_breakpoint(p, r)
                 self.breakpoints.clear()
             else:

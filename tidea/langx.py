@@ -174,10 +174,6 @@ class LangMixin:
     def run_config_now(self, rc, debug=False):
         lang = rc.get('lang', 'java')
         if lang in NEW_LANGS and not getattr(self, '_coverage_run', False):
-            if debug and lang != 'go':
-                self.status('Debugging %s is not supported yet — use Run (Shift+F10); Go debugs with gdb' %
-                            {'javascript': 'JavaScript', 'typescript': 'TypeScript', 'kotlin': 'Kotlin'}[lang], error=True)
-                return
             if self.run_session and self.run_session.alive:
                 self.run_session.stop()
             if getattr(self, 'debug', None) and self.debug.active:
@@ -230,8 +226,3 @@ class LangMixin:
             self.post(lambda: project is self.project and self.c_build_done(ok, shown, ms, cmd, then, diags=diags))
         threading.Thread(target=work, daemon=True).start()
 
-    def start_debug(self, rc):
-        if rc.get('lang') in ('javascript', 'typescript', 'kotlin'):
-            self.status('Debugging this language is not supported yet', error=True)
-            return
-        return super().start_debug(rc)

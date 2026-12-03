@@ -171,6 +171,7 @@ jobs:
         run: |
           sudo apt-get update && sudo apt-get install -y gdb tmux
           rustup component add llvm-tools-preview || true
+          go install github.com/go-delve/delve/cmd/dlv@latest && echo "$HOME/go/bin" >> "$GITHUB_PATH"
           which kotlinc || echo "kotlinc not on this runner"
           go version; node --version; javac -version
       - name: Tests (all languages)

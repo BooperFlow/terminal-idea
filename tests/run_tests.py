@@ -433,6 +433,93 @@ def new_language_tests(tmp):
         check('javascript syntax error', any(sev == 'ERROR' for _, _, _, sev, _ in diags), diags)
 
 
+JS_PROG = """function square(n) {
+    const r = n * n;
+    return r;
+}
+
+function main() {
+    const data = { name: "Аня", nums: [3, 1, 2] };
+    let total = 0;
+    for (const x of data.nums) {
+        total += square(x);
+    }
+    console.log("total=" + total);
+}
+
+main();
+"""
+GO_PROG = """package main
+
+import "fmt"
+
+func square(n int) int {
+	r := n * n
+	return r
+}
+
+func main() {
+	nums := []int{3, 1, 2}
+	total := 0
+	for _, x := range nums {
+		total += square(x)
+	}
+	fmt.Println("total=" + fmt.Sprint(total))
+}
+"""
+KT_PROG = """fun square(n: Int): Int {
+    val r = n * n
+    return r
+}
+
+fun main() {
+    val nums = intArrayOf(3, 1, 2)
+    var total = 0
+    for (x in nums) {
+        total += square(x)
+    }
+    println("total=" + total)
+}
+"""
+
+
+def new_language_debug_tests(tmp):
+    from tidea import langx, languages as L, debugx
+    d = os.path.join(tmp, 'dbg-new')
+    os.makedirs(d)
+    if L.node_exe():
+        js = os.path.join(d, 'app.js')
+        open(js, 'w', encoding='utf-8').write(JS_PROG)
+        debug_scenario('javascript', debugx.NodeBackend, [L.node_exe(), js], d, js, 10)
+    else:
+        print('  skip  javascript debugger (node not installed)')
+    if L.go_exe() and debugx.delve():
+        gd = os.path.join(d, 'go')
+        os.makedirs(gd)
+        src = os.path.join(gd, 'main.go')
+        open(src, 'w', encoding='utf-8').write(GO_PROG)
+        bcmd, bcwd, exe = langx.build_command('go', src, gd)
+        os.makedirs(os.path.dirname(exe), exist_ok=True)
+        r = subprocess.run(bcmd, capture_output=True, text=True, cwd=bcwd)
+        check('go debug build', r.returncode == 0, r.stderr)
+        debug_scenario('go (delve)', lambda app, rc: debugx.DapBackend(app, rc, 'dlv', debugx.delve(), ('go',)), [exe], gd, src, 13)
+    else:
+        print('  skip  go debugger (go or dlv not installed)')
+    if L.kotlinc_exe() and java_bin():
+        kd = os.path.join(d, 'kt')
+        os.makedirs(kd)
+        src = os.path.join(kd, 'Main.kt')
+        open(src, 'w', encoding='utf-8').write(KT_PROG)
+        bcmd, bcwd, jar = langx.build_command('kotlin', src, kd)
+        os.makedirs(os.path.dirname(jar), exist_ok=True)
+        r = subprocess.run(bcmd, capture_output=True, text=True, cwd=bcwd, timeout=600)
+        check('kotlin debug build', r.returncode == 0, r.stderr[-400:])
+        debug_scenario('kotlin', debugx.KotlinBackend, [java_bin(), '-agentlib:jdwp=transport=dt_socket,server=y,suspend=y,address=127.0.0.1:0',
+                                                         '-cp', jar, 'MainKt'], kd, src, 10, src_root=kd)
+    else:
+        print('  skip  kotlin debugger (kotlinc not installed)')
+
+
 def main():
     tmp = tempfile.mkdtemp(prefix='tidea-tests-')
     print('Languages')
@@ -515,6 +602,7 @@ def main():
 
     print('Go, JavaScript, TypeScript, Kotlin')
     new_language_tests(tmp)
+    new_language_debug_tests(tmp)
 
     print('Refactorings, coverage, merge')
     refactor_tests()

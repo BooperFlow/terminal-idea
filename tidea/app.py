@@ -13,6 +13,7 @@ from .features import FeaturesMixin
 from .gitx import GitMixin
 from .runx import RunMixin
 from .langx import LangMixin
+from .debugx import DebugMixin
 from .buffer import Buffer
 from .codeinsight import class_name
 from .javatools import Console
@@ -79,7 +80,7 @@ class FindBar:
         return self.matches
 
 
-class App(FeaturesMixin, LangMixin, RunMixin, GitMixin, ActionsMixin):
+class App(FeaturesMixin, DebugMixin, LangMixin, RunMixin, GitMixin, ActionsMixin):
     def __init__(self, scr, path=None):
         self.term = scr
         from .updater import settings as _settings
