@@ -152,8 +152,10 @@ class ActionsMixin:
                   Field('Updates:', choices=['ask before installing', 'install automatically', 'do not check']),
                   Field('Theme:', choices=list(THEMES)),
                   Field('Interface language:', choices=['auto (system)', 'English', 'Русский']),
-                  Field('Claude completions while typing (gray text, Tab accepts; uses your Claude plan):', choices=['off', 'on'])]
+                  Field('Claude completions while typing (gray text, Tab accepts; uses your Claude plan):', choices=['off', 'on']),
+                  Field('Editor tab limit (older unmodified tabs close):', choices=['20', '10', '30', 'unlimited'])]
         fields[9].choice = 1 if st.get('claude_completions') else 0
+        fields[10].choice = {20: 0, 10: 1, 30: 2, 0: 3}.get(st.get('tab_limit', 20), 0)
         fields[8].choice = {'en': 1, 'ru': 2}.get(st.get('ui_lang', 'auto'), 0)
         fields[7].choice = list(THEMES).index(st.get('theme', 'Darcula')) if st.get('theme', 'Darcula') in THEMES else 0
         fields[0].choice = langs.index(cur_lang)
@@ -163,7 +165,7 @@ class ActionsMixin:
         fields[6].choice = modes.index(st['update_mode'])
 
         def ok(vals):
-            lang, cstd, cxxstd, py, cflags, preview, upd, theme, ui, ghost = vals
+            lang, cstd, cxxstd, py, cflags, preview, upd, theme, ui, ghost, tabs = vals
             if py.strip() and not os.path.isfile(os.path.expanduser(py.strip())):
                 return 'Python interpreter not found: %s' % py
             old = (cfg.get('lang'), cfg.get('preview', True))
@@ -178,6 +180,7 @@ class ActionsMixin:
             s2['update_mode'] = modes[['ask before installing', 'install automatically', 'do not check'].index(upd)]
             s2['theme'] = theme
             s2['claude_completions'] = ghost == 'on'
+            s2['tab_limit'] = 0 if tabs == 'unlimited' else int(tabs)
             updater.save_settings(s2)
             from .i18n import set_lang
             set_lang({'English': 'en', 'Русский': 'ru'}.get(ui, 'auto'))
@@ -1912,6 +1915,7 @@ class ActionsMixin:
             starter = {'.py': '', '.c': '#include <stdio.h>\n\n', '.cpp': '#include <iostream>\n\n',
                        '.h': '#ifndef %s_H\n#define %s_H\n\n\n\n#endif\n' % (stem.upper(), stem.upper())}.get(
                 os.path.splitext(path)[1], '')
+            starter = self.file_template(path) or starter if hasattr(self, 'file_template') else starter
             with open(path, 'w', encoding='utf-8') as f:
                 f.write(starter)
             self.project.invalidate_tree()
@@ -2028,6 +2032,8 @@ class ActionsMixin:
         if tab == 'Coverage' and hasattr(self, 'coverage_key') and self.coverage_key(k):
             return
         if tab == 'Database' and self.database_key(k):
+            return
+        if tab == 'Problems' and self.problems_key(k):
             return
         if tab == 'HTTP':
             if k in ('Enter', 'F5') and getattr(self, 'http_last', None):

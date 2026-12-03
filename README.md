@@ -235,6 +235,17 @@ JavaScript и TypeScript (инспектор Node.js).
 
 ## Инструменты
 
+* **Ctrl+K** — окно коммита: файлы с флажками, изменения выбранного файла, сообщение; Alt+P — коммит и push,
+  Ctrl+G — сообщение от Claude, Alt+R — Claude проверяет изменения перед коммитом.
+* **Run → Input/Output Tests** (Ctrl+Alt+F10) — проверка программы на примерах: вход `NN.in`, ожидаемый ответ `NN.out`,
+  ✓/✗ и сравнение вывода.
+* **Run → Profile** — профилировщик (Python, Java, C/C++/Rust через perf). **Run → Exception Breakpoints / Field Watchpoints**,
+  F2 в окне Debug меняет значение переменной.
+* Иерархии: **Ctrl+H** (или Alt+Shift+T) — классы, **Ctrl+Alt+H** (или Alt+Shift+C) — кто вызывает; **Ctrl+Alt+B** — реализации,
+  **Ctrl+U** — метод родителя; ↑/↓ у переопределённых методов.
+* **Edit → Compare with File / Clipboard**, **Edit → Macros** (Alt+Shift+O запись, Alt+Shift+I воспроизведение),
+  **File → Live Templates** (свои шаблоны), **File → Import Theme** (IntelliJ .icls, VS Code .json), **File → Recent Changes**.
+
 * **HTTP-клиент**: файлы `.http` — `GET https://…`, заголовки, тело; ▶ у строки запроса или F5, ответ в окне HTTP,
   переменные `{{host}}` из `http-client.env.json`.
 * **Базы данных**: SQLite и PostgreSQL (через `psql`), окно Database со списком таблиц; в `.sql` F5 выполняет запрос под курсором.

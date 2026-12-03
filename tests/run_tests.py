@@ -590,6 +590,24 @@ def terminal_emulator_tests():
           key_to_bytes(('Paste', 'x'), e) == '\x1b[200~x\x1b[201~')
 
 
+def more_tests(tmp):
+    from tidea.more import convert_theme
+    th = os.path.join(tmp, 'mytheme.json')
+    open(th, 'w', encoding='utf-8').write('{"name": "My Dark", "colors": {"editor.background": "#101820", "editor.foreground": "#E0E0E0"},\n'
+                                          ' // comment\n "tokenColors": [{"scope": ["keyword"], "settings": {"foreground": "#FF8800"}},]}')
+    name, pal = convert_theme(th)
+    check('import VS Code theme', name == 'My Dark' and pal['bg'] == '#101820' and pal['keyword'] == '#FF8800', (name, pal.get('bg')))
+    icls = os.path.join(tmp, 't.icls')
+    open(icls, 'w', encoding='utf-8').write('<scheme name="Mine"><attributes><option name="TEXT"><value><option name="FOREGROUND" value="a9b7c6"/>'
+                                            '<option name="BACKGROUND" value="2b2b2b"/></value></option><option name="DEFAULT_KEYWORD"><value>'
+                                            '<option name="FOREGROUND" value="cc7832"/></value></option></attributes></scheme>')
+    name, pal = convert_theme(icls)
+    check('import IntelliJ theme', name == 'Mine' and pal['bg'] == '#2b2b2b' and pal['keyword'] == '#cc7832', pal.get('keyword'))
+    from tidea.util import edit_line
+    check('line editing with a caret', edit_line('Bob', 0, 'X') == ('XBob', 1) and edit_line('XBob', 4, 'Left') == ('XBob', 3)
+          and edit_line('a b', 3, 'C-w') == ('a ', 2))
+
+
 def main():
     tmp = tempfile.mkdtemp(prefix='tidea-tests-')
     print('Languages')
@@ -676,6 +694,9 @@ def main():
 
     print('Built-in terminal (xterm emulation)')
     terminal_emulator_tests()
+
+    print('Themes, line editing')
+    more_tests(tmp)
 
     print('HTTP client, database, images')
     tools_tests(tmp)

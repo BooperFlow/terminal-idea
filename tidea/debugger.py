@@ -148,6 +148,15 @@ class DebugSession:
         except DebugError as e:
             return Var('', expr, '', str(e), False, error=True)
 
+    def set_value(self, name, expr):
+        if not self.suspended:
+            raise DebugError('the program is running')
+        fn = getattr(self.backend, 'set_value', None)
+        if fn is None:
+            raise DebugError('this debugger cannot change values')
+        fn(self.thread, self.frame_idx, name, expr)
+        self.load_frame()
+
     def toggle(self, var):
         if not var.has_children or not self.suspended:
             return
@@ -352,6 +361,12 @@ class JavaBackend:
                         pass
                 try:
                     self._req('EXCBP', '1' if self.app.break_on_exceptions else '0')
+                    for name in getattr(self.app, 'exception_classes', []):
+                        self._req('EXCCLASS', name)
+                    for spec in getattr(self.app, 'field_watches', []):
+                        if '.' in spec:
+                            cls, field = spec.rsplit('.', 1)
+                            self._req('FIELDWATCH', cls, field)
                     if getattr(self.app, 'karel_trace', False):
                         self._req('KARELTRACE', '1')
                     self._req('RESUME')
@@ -441,6 +456,9 @@ class JavaBackend:
 
     def evaluate(self, thread, frame, expr):
         return self._vars(self._req('EVAL', thread, str(frame), expr))[0]
+
+    def set_value(self, thread, frame, name, expr):
+        self._req('SETVAR', thread, str(frame), name, expr)
 
     def close(self):
         if self.proc and self.proc.poll() is None:
@@ -539,7 +557,7 @@ class PythonBackend:
                 try:
                     for (path, row), cond in self.app.all_breakpoints('python'):
                         self._req('bp', path=path, line=row + 1, cond=cond or '')
-                    self._req('excbp', on=self.app.break_on_exceptions)
+                    self._req('excbp', on=self.app.break_on_exceptions, names=list(getattr(self.app, 'exception_classes', [])))
                     self._req('run')
                 except DebugError as ex:
                     s.on_error(str(ex))
@@ -587,6 +605,9 @@ class PythonBackend:
 
     def evaluate(self, thread, frame, expr):
         return tuple(self._req('eval', frame=frame, expr=expr)[0])
+
+    def set_value(self, thread, frame, name, expr):
+        self._req('set', frame=frame, name=name, expr=expr)
 
     def close(self):
         pass
@@ -956,6 +977,10 @@ class GdbBackend:
 
     def evaluate(self, thread, frame, expr):
         return self._varobj_rows(thread, frame, [expr])[0]
+
+    def set_value(self, thread, frame, name, expr):
+        self._req('-stack-select-frame %d' % frame)
+        self._req('-data-evaluate-expression %s' % self._q('%s = %s' % (name, expr)))
 
     def close(self):
         kill_tree(self.proc, force=True)

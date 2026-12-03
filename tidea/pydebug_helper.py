@@ -31,6 +31,7 @@ class Debugger(bdb.Bdb):
         self.stack = []
         self.started = threading.Event()
         self.stop_on_uncaught = True
+        self.exc_names = set()
         self.first = True
         threading.Thread(target=self._reader, daemon=True).start()
 
@@ -73,6 +74,7 @@ class Debugger(bdb.Bdb):
         cmd = req['cmd']
         if cmd == 'excbp':
             self.stop_on_uncaught = bool(req.get('on'))
+            self.exc_names = set(req.get('names') or [])
             return []
         path, line = self.canonic(req['path']), int(req['line'])
         if cmd == 'bpdel':
@@ -105,6 +107,30 @@ class Debugger(bdb.Bdb):
 
     def user_exception(self, frame, exc_info):
         pass
+
+    def set_continue(self):
+        if self.exc_names:          # keep tracing so raised exceptions of the chosen classes stop the program
+            self._set_stopinfo(self.botframe, None, -1)
+        else:
+            super().set_continue()
+
+    def dispatch_exception(self, frame, arg):
+        if self.exc_names and not self._is_internal(frame):
+            et, ev, tb = arg
+            names = set()
+            for c in getattr(et, '__mro__', ()):
+                names.add(c.__name__)
+                names.add('%s.%s' % (c.__module__, c.__name__))
+            if names & self.exc_names and not getattr(ev, '_tidea_seen', False):
+                try:
+                    ev._tidea_seen = True
+                except Exception:  # noqa: BLE001
+                    pass
+                self.interaction(frame, None, 'exception', '%s: %s' % (et.__name__, ev))
+                if self.quitting:
+                    raise bdb.BdbQuit
+                return self.trace_dispatch
+        return super().dispatch_exception(frame, arg)
 
     def _is_internal(self, frame):
         fn = frame.f_code.co_filename
@@ -178,6 +204,18 @@ class Debugger(bdb.Bdb):
             f = self.stack[int(req['frame'])]
             value = eval(req['expr'], f.f_globals, f.f_locals)
             return [self.var(req['expr'], value)]
+        if cmd == 'set':
+            f = self.stack[int(req['frame'])]
+            value = eval(req['expr'], f.f_globals, f.f_locals)
+            name = req['name']
+            if name in f.f_code.co_varnames or name in f.f_locals:
+                f.f_locals[name] = value
+                if sys.version_info < (3, 13):          # older Pythons: copy the dict back into the fast locals
+                    import ctypes
+                    ctypes.pythonapi.PyFrame_LocalsToFast(ctypes.py_object(f), ctypes.c_int(0))
+            else:
+                f.f_globals[name] = value
+            return [self.var(name, value)]
         raise ValueError('unknown command %s' % cmd)
 
     def var(self, name, v):

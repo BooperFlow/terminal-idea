@@ -1,5 +1,20 @@
 # Changelog
 
+## 2.4.0
+- **Commit window** like IntelliJ: files with checkboxes, the diff of the selected file, the message, commit / commit and push /
+  amend, ✦ Claude message and ✦ Claude review before committing, hunks and rollback (Ctrl+K).
+- **Input/output tests** for contest-style programs (Run > Input/Output Tests, Ctrl+Alt+F10): ✓/✗ per test, expected vs actual diff.
+- **Hierarchies**: types (Ctrl+H / Alt+Shift+T), callers (Ctrl+Alt+H / Alt+Shift+C); Java: go to implementation (Ctrl+Alt+B),
+  super method (Ctrl+U), ↑/↓ marks next to overriding and overridden methods.
+- **Scrollbar map**: git changes, search hits, bookmarks, problems; click to jump.
+- **Debugger**: exception breakpoints by class (Java, Python), field watchpoints (Java), Set Value (F2; Java, Python, gdb).
+- **Profiler** (Run > Profile): Python (cProfile), Java (Flight Recorder), native code (perf).
+- **Compound run configurations**, several programs running at once with tabs in the Run window.
+- **Compare** with another file or the clipboard; **macros** (Alt+Shift+O record, Alt+Shift+I play); **user live templates**
+  and file templates; **Problems** filters (errors, warnings, TODO) with Alt+Enter and ✦ Claude from the list.
+- **Claude**: attach the selection or `@file` to a chat message; "✦ Why?" in problem tooltips.
+- **Pinned tabs** and a tab limit; **themes** imported from IntelliJ (.icls) or VS Code (.json); **Recent Changes**;
+  tips in the status bar, an interactive tour and a terminal check (Help).
 ## 2.3.1
 - When git does not know your name and e-mail, the commit dialog opens **Git identity** (also Git > Name and E-mail
   for Commits…) and suggests your private GitHub no-reply address.

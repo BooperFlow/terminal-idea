@@ -16,6 +16,7 @@ from .langx import LangMixin
 from .debugx import DebugMixin
 from .tools import ToolsMixin
 from .extras import ExtrasMixin, WiringMixin
+from .more import MoreMixin, MoreWiringMixin, load_user_themes
 from .buffer import Buffer
 from .codeinsight import class_name
 from .javatools import Console
@@ -37,10 +38,11 @@ TOKSTYLE = {
     'punct': ('keyword', ''), 'call': ('fg', ''), 'ident': ('fg', ''), 'op': ('fg', ''),
     'self': ('constant', ''), 'builtin': ('builtin', ''),
 }
-BOTTOM_TABS = ['Run', 'Debug', 'Karel', 'Build', 'Tests', 'Coverage', 'Problems', 'Find', 'TODO', 'Git', 'HTTP', 'Database', 'Terminal', 'Claude']
-OPTIONAL_TABS = ('Karel', 'Coverage', 'HTTP', 'Database')
+BOTTOM_TABS = ['Run', 'Debug', 'Karel', 'Build', 'Tests', 'Coverage', 'Profiler', 'Problems', 'Find', 'TODO', 'Git', 'HTTP', 'Database',
+               'Terminal', 'Claude']
+OPTIONAL_TABS = ('Karel', 'Coverage', 'Profiler', 'HTTP', 'Database')
 BOTTOM_ICONS = {'Run': '▶', 'Build': '⚙', 'Problems': '●', 'Find': '⌕', 'TODO': '☑', 'Terminal': '$', 'Claude': '✦', 'Debug': '✱',
-                'Git': '⎇', 'Karel': '◆', 'Tests': '✓', 'Coverage': '◔', 'HTTP': '⇄', 'Database': '◇'}
+                'Git': '⎇', 'Karel': '◆', 'Tests': '✓', 'Coverage': '◔', 'HTTP': '⇄', 'Database': '◇', 'Profiler': '⏱'}
 LINK_RE = re.compile(r'\(([\w$]+\.java):(\d+)\)|^([^\s:]+\.java):(\d+)')
 
 
@@ -83,12 +85,16 @@ class FindBar:
         return self.matches
 
 
-class App(WiringMixin, ExtrasMixin, ToolsMixin, FeaturesMixin, DebugMixin, LangMixin, RunMixin, GitMixin, ActionsMixin):
+class App(MoreWiringMixin, MoreMixin, WiringMixin, ExtrasMixin, ToolsMixin, FeaturesMixin, DebugMixin, LangMixin, RunMixin, GitMixin, ActionsMixin):
     def __init__(self, scr, path=None):
         self.term = scr
         from .updater import settings as _settings
         from .theme import THEMES
-        self.theme = Theme(THEMES.get(_settings().get('theme', 'Darcula')))
+        try:
+            load_user_themes()
+        except Exception:  # noqa: BLE001
+            pass
+        self.theme = Theme(THEMES.get(_settings().get('theme', 'Darcula'), THEMES['Darcula']))
         # curses only reads input; frames are drawn by our own renderer (see screen.py)
         self.screen = Screen(self.theme, sys.stdout.fileno())
         self.H, self.W = scr.size()
@@ -118,7 +124,7 @@ class App(WiringMixin, ExtrasMixin, ToolsMixin, FeaturesMixin, DebugMixin, LangM
         self.run_scroll = 0
         self.run_input = ''
         self.run_history = []
-        self.lists = {'Build': [], 'Problems': [], 'Find': [], 'TODO': [], 'Git': [], 'Tests': [], 'Coverage': [], 'Database': []}
+        self.lists = {'Build': [], 'Problems': [], 'Find': [], 'TODO': [], 'Git': [], 'Tests': [], 'Coverage': [], 'Database': [], 'Profiler': []}
         self.list_sel = {k: 0 for k in self.lists}
         self.list_top = {k: 0 for k in self.lists}
         self.find_title = ''
@@ -158,6 +164,7 @@ class App(WiringMixin, ExtrasMixin, ToolsMixin, FeaturesMixin, DebugMixin, LangM
         self.http_console = None
         try:
             self.load_plugins()
+            self.load_user_templates()
         except Exception:  # noqa: BLE001
             self.log_error()
         if path:
@@ -203,6 +210,8 @@ class App(WiringMixin, ExtrasMixin, ToolsMixin, FeaturesMixin, DebugMixin, LangM
         self.check_updates()
         try:
             self.sync_settings(quiet=True)
+            if self.project:
+                self.tip_of_the_day()
         except Exception:  # noqa: BLE001
             self.log_error()
         while not self.quit:
@@ -760,6 +769,7 @@ class App(WiringMixin, ExtrasMixin, ToolsMixin, FeaturesMixin, DebugMixin, LangM
         unit = self.indent_unit(b) if guides else 4
         depths = self.bracket_depths(b) if self.view_opt('rainbow') and b.lang and n < 20000 else None
         bms = self._bm().get(b.path, {}) if b.path else {}
+        ovr = self.override_marks(b)
         for r in range(th):
             y = ty + r
             self.put(y, x0, ' ' * gw, gbg)
@@ -796,6 +806,10 @@ class App(WiringMixin, ExtrasMixin, ToolsMixin, FeaturesMixin, DebugMixin, LangM
                                        self.run_test_at(self.buf, tp[1]) if isinstance(tp, tuple) else self.run_type_from_gutter(tp)))
                 elif li in bms:
                     self.put(y, x0 + 1, bms[li] or '⚑', t.attr('bookmark', 'gutter_bg', 'b'))
+                elif li in ovr:
+                    self.put(y, x0 + 1, ovr[li], t.attr('accent', 'gutter_bg', 'b'))
+                    self.click.append((y, x0 + 1, x0 + 2, lambda li=li, m=ovr[li]: (b.move_to(li, len(b.lines[li]) - len(b.lines[li].lstrip())),
+                                                                                    self.goto_super() if m == '↑' else self.goto_implementation())))
                 elif ds:
                     err = any(d.is_error for d in ds)
                     self.put(y, x0 + 1, '●' if err else '▲', t.attr('red' if err else 'warning', 'gutter_bg'))
@@ -1281,23 +1295,49 @@ class App(WiringMixin, ExtrasMixin, ToolsMixin, FeaturesMixin, DebugMixin, LangM
         n = len(b.lines)
         for r in range(h):
             self.put(y + r, x, ' ', t.attr('dim', 'bg'))
+            self.click.append((y + r, x, x + 1, lambda r=r: self._scrollbar_jump(b, r, h)))
         if n > h:
             th = max(1, h * h // n)
             top = (h - th) * b.top // max(1, n - h)
             for r in range(th):
                 self.put(y + top + r, x, '▐', t.attr('border', 'bg'))
-        n_lines = max(len(b.lines), 1)
+        n_lines = max(n, 1)
+
+        def row_of(r):
+            return r * h // n_lines if n_lines > h else r
+        vcs, vcs_del = self.vcs_marks(b) if getattr(self, 'git', None) else ({}, set())
+        for r, kind in vcs.items():
+            yy = row_of(r)
+            if 0 <= yy < h:
+                self.put(y + yy, x, '▕', t.attr('vcs_add' if kind == 'add' else 'vcs_mod', 'bg'))
+        if self.findbar:
+            for r, c1, c2 in self.findbar.compute(b)[:5000]:
+                yy = row_of(r)
+                if 0 <= yy < h:
+                    self.put(y + yy, x, '▬', t.attr('search_bg', 'bg'))
+        for r in self._bm().get(b.path, {}) if b.path else ():
+            yy = row_of(r)
+            if 0 <= yy < h:
+                self.put(y + yy, x, '◆', t.attr('bookmark', 'bg'))
         for r, _, _ in occ or ():
-            yy = r * h // n_lines if n_lines > h else r
+            yy = row_of(r)
             if 0 <= yy < h:
                 self.put(y + yy, x, '▬', t.attr('usage_mark', 'bg'))
         marks = {}
         for d in b.diags:
-            yy = d.row * h // max(n, 1) if n > h else d.row
+            yy = row_of(d.row)
             if 0 <= yy < h:
                 marks[yy] = marks.get(yy) or d.is_error
         for yy, err in marks.items():
-            self.put(y + yy, x, '▬' if True else '-', t.attr('red' if err else 'warning', 'bg'))
+            self.put(y + yy, x, '▬', t.attr('red' if err else 'warning', 'bg'))
+
+    def _scrollbar_jump(self, b, r, h):
+        n = len(b.lines)
+        row = min(n - 1, r * n // max(1, h)) if n > h else min(n - 1, r)
+        self.nav_push()
+        b.move_to(row, 0)
+        b.top = max(0, row - h // 2)
+        self.follow_caret = True
 
     # ---------------------------------------------------------- bottom panel
     def draw_bottom(self):
@@ -1326,7 +1366,14 @@ class App(WiringMixin, ExtrasMixin, ToolsMixin, FeaturesMixin, DebugMixin, LangM
             x += swidth(label + cnt) + 1
         btns = []
         if self.bottom_tab == 'Run':
-            btns = [(' ⟳ Rerun ', self.action_rerun), (' ■ Stop ', self.action_stop), (' ⌫ Clear ', self.run_console.clear)]
+            btns = []
+            tabs = getattr(self, 'run_tabs', [])
+            if len(tabs) > 1:
+                for i, (nm, sess, con) in enumerate(tabs):
+                    mark = '●' if sess.alive else '○'
+                    cur = '▸' if sess is self.run_session else ' '
+                    btns.append(('%s%s %s ' % (cur, mark, clip(nm, 14)), lambda i=i: self.switch_run_tab(i)))
+            btns += [(' ⟳ Rerun ', self.action_rerun), (' ■ Stop ', self.action_stop), (' ⌫ Clear ', self.run_console.clear)]
         elif self.bottom_tab == 'Debug':
             s = self.debug
             if s and s.active:
@@ -1828,6 +1875,8 @@ class App(WiringMixin, ExtrasMixin, ToolsMixin, FeaturesMixin, DebugMixin, LangM
 
     # ------------------------------------------------------------- input
     def handle_key(self, k):
+        self.macro_record_key(k)
+        self.tour_key(k)
         if k == 'Resize':
             self.H, self.W = self.term.size()
             self.resync_terminal()
@@ -1909,7 +1958,10 @@ class App(WiringMixin, ExtrasMixin, ToolsMixin, FeaturesMixin, DebugMixin, LangM
         for key, idx in self.MENU_KEYS.items():
             km[key] = (lambda i=idx: self.open_menu(i))
         km.update(self.extra_keys())
-        km.update({'M-7': self.toggle_structure, 'M-S-z': self.toggle_zen, 'M-S-p': lambda: self.toggle_zen(True)})
+        km.update({'M-7': self.toggle_structure, 'M-S-z': self.toggle_zen, 'M-S-p': lambda: self.toggle_zen(True),
+                   'M-S-o': self.macro_toggle, 'M-S-i': self.macro_play, 'C-h': self.type_hierarchy, 'M-S-t': self.type_hierarchy,
+                   'C-M-h': self.call_hierarchy, 'M-S-c': self.call_hierarchy, 'C-M-b': self.goto_implementation,
+                   'C-u': self.goto_super, 'C-M-F10': self.io_tests})
         km.update(getattr(self, 'plugin_keys', {}))
         for key, fn in self.custom_key_actions().items():
             km[key] = fn
@@ -1924,6 +1976,8 @@ class App(WiringMixin, ExtrasMixin, ToolsMixin, FeaturesMixin, DebugMixin, LangM
                 if name == 'Karel' and not getattr(self, 'karel_frames', None):
                     continue
                 if name == 'Coverage' and not getattr(self, 'coverage', None):
+                    continue
+                if name == 'Profiler' and not self.lists.get('Profiler'):
                     continue
                 if name == 'HTTP' and self.http_console is None:
                     continue

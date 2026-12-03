@@ -169,6 +169,9 @@ public class IdeaDebugger {
             }
             case "KARELTRACE" -> karelTrace(p[2].equals("1"));
             case "COVER" -> cover(p[2]);
+            case "EXCCLASS" -> exceptionClass(p[2]);
+            case "FIELDWATCH" -> fieldWatch(p[2], p[3]);
+            case "SETVAR" -> setVariable(thread(p[2]), Integer.parseInt(p[3]), p[4], p[5]);
             case "STOP" -> { try { vm.exit(1); } catch (Exception e) { /* already gone */ } }
             case "QUIT" -> { try { vm.dispose(); } catch (Exception e) { /* ignore */ } }
             default -> rows.add(new String[]{"X", "unknown command " + cmd});
@@ -223,6 +226,81 @@ public class IdeaDebugger {
             exceptionRequest.setSuspendPolicy(EventRequest.SUSPEND_ALL);
             exceptionRequest.enable();
         }
+    }
+
+    // ------------------------------------------------------------------ exception classes, field watches, set value
+    static final Set<String> excClasses = ConcurrentHashMap.newKeySet();
+    static final Map<String, String> fieldWatches = new ConcurrentHashMap<>();     // class -> field
+
+    static void exceptionClass(String name) {
+        excClasses.add(name);
+        for (ReferenceType t : vm.classesByName(name)) addExceptionRequest(t);
+        ClassPrepareRequest r = vm.eventRequestManager().createClassPrepareRequest();
+        r.addClassFilter(name);
+        r.setSuspendPolicy(EventRequest.SUSPEND_EVENT_THREAD);
+        r.enable();
+    }
+
+    static void addExceptionRequest(ReferenceType t) {
+        ExceptionRequest r = vm.eventRequestManager().createExceptionRequest(t, true, true);
+        r.setSuspendPolicy(EventRequest.SUSPEND_ALL);
+        r.putProperty("class", t.name());
+        r.enable();
+    }
+
+    static void fieldWatch(String cls, String field) {
+        fieldWatches.put(cls, field);
+        for (ReferenceType t : vm.classesByName(cls)) addFieldWatch(t, field);
+        ClassPrepareRequest r = vm.eventRequestManager().createClassPrepareRequest();
+        r.addClassFilter(cls);
+        r.setSuspendPolicy(EventRequest.SUSPEND_EVENT_THREAD);
+        r.enable();
+    }
+
+    static void addFieldWatch(ReferenceType t, String field) {
+        Field f = t.fieldByName(field);
+        if (f == null) { event("ERR", "No field " + field + " in " + t.name()); return; }
+        if (!vm.canWatchFieldModification()) { event("ERR", "This JVM cannot watch fields"); return; }
+        ModificationWatchpointRequest r = vm.eventRequestManager().createModificationWatchpointRequest(f);
+        r.setSuspendPolicy(EventRequest.SUSPEND_ALL);
+        r.enable();
+    }
+
+    static Value convert(Value v, Type target) {
+        if (!(v instanceof PrimitiveValue pv) || target == null) return v;
+        String n = target.name();
+        switch (n) {
+            case "int": return vm.mirrorOf(pv.intValue());
+            case "long": return vm.mirrorOf(pv.longValue());
+            case "double": return vm.mirrorOf(pv.doubleValue());
+            case "float": return vm.mirrorOf(pv.floatValue());
+            case "short": return vm.mirrorOf(pv.shortValue());
+            case "byte": return vm.mirrorOf(pv.byteValue());
+            case "char": return vm.mirrorOf(pv.charValue());
+            case "boolean": return vm.mirrorOf(pv.booleanValue());
+            default: return v;
+        }
+    }
+
+    static void setVariable(ThreadReference t, int frameIdx, String name, String expr) throws Exception {
+        Value v = new Eval(t, frameIdx, expr).evaluate();
+        StackFrame f = t.frame(frameIdx);
+        LocalVariable lv = null;
+        try { lv = f.visibleVariableByName(name); } catch (AbsentInformationException e) { /* no locals info */ }
+        if (lv != null) {
+            Type tp = null;
+            try { tp = lv.type(); } catch (ClassNotLoadedException e) { /* keep v */ }
+            f.setValue(lv, convert(v, tp));
+            return;
+        }
+        ObjectReference self = f.thisObject();
+        ReferenceType rt = self != null ? self.referenceType() : f.location().declaringType();
+        Field fd = rt.fieldByName(name);
+        if (fd == null) throw new IllegalArgumentException("no variable or field " + name);
+        Type tp = null;
+        try { tp = fd.type(); } catch (ClassNotLoadedException e) { /* keep v */ }
+        if (fd.isStatic()) ((ClassType) rt).setValue(fd, convert(v, tp));
+        else self.setValue(fd, convert(v, tp));
     }
 
     static void cover(String classes) {
@@ -418,6 +496,8 @@ public class IdeaDebugger {
                     } else if (e instanceof ClassPrepareEvent cpe) {
                         ReferenceType t = cpe.referenceType();
                         if (coverage && covered(t.name())) instrument(t);
+                        if (excClasses.contains(t.name())) addExceptionRequest(t);
+                        if (fieldWatches.containsKey(t.name())) addFieldWatch(t, fieldWatches.get(t.name()));
                         for (Bp bp : breakpoints.values()) {
                             if (matches(t, bp.file, bp.pkg) && bp.requests.stream().noneMatch(r -> r.location().declaringType().equals(t))) {
                                 boolean before = bp.verified;
@@ -462,6 +542,12 @@ public class IdeaDebugger {
                             if (m instanceof StringReference s) msg += ": " + s.value();
                         } catch (Exception ex) { /* ignore */ }
                         suspended(ee.thread(), "exception", ee.location(), msg);
+                    } else if (e instanceof ModificationWatchpointEvent mw) {
+                        resume = false;
+                        currentThread = mw.thread();
+                        Value old = mw.valueCurrent(), nv = mw.valueToBe();
+                        suspended(mw.thread(), "breakpoint", mw.location(), mw.field().name() + " changes: " +
+                                (old == null ? "null" : old.toString()) + " → " + (nv == null ? "null" : nv.toString()));
                     } else if (e instanceof MethodExitEvent me) {
                         karelEvent(me);
                     } else if (e instanceof VMDeathEvent || e instanceof VMDisconnectEvent) {
