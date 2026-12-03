@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.4.1
 - **Settings** and other tall dialogs scroll when they do not fit in the terminal (mouse wheel, PgUp/PgDn, Tab).
 
 ## 2.4.0
