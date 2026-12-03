@@ -64,6 +64,7 @@ tidea src/Main.java    # open a file
 
 Compilers and runtimes (a JDK, gcc, Python, Node.js, Go, Rust…) are the ones installed on your computer.
 Every feature is described in the [full guide (in Russian)](README.ru.md); what changed is in the [changelog](CHANGELOG.md).
+to install other languages, type tidea --install-languages rust,go,javascript,kotlin in your terminal.
 
 ## Development
 
