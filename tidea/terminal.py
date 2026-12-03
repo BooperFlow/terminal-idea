@@ -238,7 +238,7 @@ class TerminalSession:
         env = dict(os.environ, TERMINAL_IDEA='1')
         try:
             from winpty import PtyProcess
-            self.winpty = PtyProcess.spawn(subprocess.list2cmdline(shell_command()), cwd=self.cwd,
+            self.winpty = PtyProcess.spawn(list(shell_command()), cwd=self.cwd,
                                            dimensions=(rows, cols), env=env)
             self.alive = True
             threading.Thread(target=self._reader_winpty, daemon=True).start()

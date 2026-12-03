@@ -13,7 +13,7 @@ os.makedirs(os.path.join(proj, 'src'))
 with open(os.path.join(proj, 'src', 'Main.java'), 'w', encoding='utf-8') as f:
     f.write('public class Main {\n    public static void main(String[] args) {\n'
             '        System.out.println("win-run-ok " + (6 * 7) + " Привет");\n    }\n}\n')
-p = PtyProcess.spawn(subprocess_cmd := '"%s" "%s"' % (exe, os.path.join(proj, 'src', 'Main.java')), dimensions=(32, 120))
+p = PtyProcess.spawn([exe, os.path.join(proj, 'src', 'Main.java')], dimensions=(32, 120))
 screen = ''
 
 
