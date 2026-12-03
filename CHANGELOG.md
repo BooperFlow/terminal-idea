@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+- **Built-in terminal is now xterm-compatible** (`TERM=xterm-256color`, truecolor): Starship and other prompts,
+  vim, less, htop and mc work — alternate screen, scroll regions, background colors, line drawing, wide characters.
+  Esc and function keys go to full-screen programs; the mouse wheel scrolls inside them.
+- Settings sync: changing the repository URL re-clones it.
+
 ## 2.2.0
 - **Debugging** JavaScript and TypeScript (Node.js inspector), Kotlin (JDI), Go with Delve, and C/C++/Rust through
   lldb-dap where gdb is missing (macOS) — via a Debug Adapter Protocol client.

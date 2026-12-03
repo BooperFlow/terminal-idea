@@ -1,4 +1,4 @@
-"""Embedded terminal tool window: a shell on a pty plus a small VT100 subset emulator."""
+"""Embedded terminal tool window: a shell on a pty plus an xterm-compatible emulator (TERM=xterm-256color)."""
 import codecs
 import os
 import shlex
@@ -27,38 +27,152 @@ def ansi_hex(idx):
     return '#%02X%02X%02X' % (v, v, v)
 
 
-class TermEmu:
-    def __init__(self, cols=80, rows=24, scrollback=3000):
-        self.cols, self.rows, self.scrollback = cols, rows, scrollback
-        self.lines = [[]]
-        self.cy = self.cx = 0
-        self.color = None
-        self.bold = False
-        self.pending = ''
-        self.saved = (0, 0)
-        self.version = 0
+# DEC special graphics (ESC ( 0): box drawing used by mc, htop, dialog …
+_DEC_GRAPHICS = dict(zip('`afgjklmnopqrstuvwxyz{|}~',
+                         '◆▒°±┘┐┌└┼⎺⎻─⎼⎽├┤┴┬│≤≥π≠£·'))
 
-    def _line(self):
-        while self.cy >= len(self.lines):
-            self.lines.append([])
-        return self.lines[self.cy]
+
+def _cell_width(ch):
+    from .util import cw
+    return cw(ch)
+
+
+class TermEmu:
+    """xterm-compatible screen: main buffer with scrollback, alternate screen, scroll regions, colors.
+
+    Cells are (char, style); style is None or (fg, bg, flags) with '#RRGGBB' colors and flags from 'bdiur'.
+    A wide character is followed by a ('', style) placeholder cell.
+    """
+
+    def __init__(self, cols=80, rows=24, scrollback=5000):
+        self.cols, self.rows, self.scrollback = max(2, cols), max(2, rows), scrollback
+        self.main = [[] for _ in range(self.rows)]
+        self.alt = None
+        self.row = self.col = 0
+        self.wrap_pending = False
+        self.top, self.bot = 0, self.rows - 1
+        self.fg = self.bg = None
+        self.flags = ''
+        self.saved = (0, 0, None, None, '')
+        self.app_cursor = False
+        self.bracketed_paste = False
+        self.autowrap = True
+        self.cursor_visible = True
+        self.graphics = False
+        self.last_char = ' '
+        self.pending = ''
+        self.version = 0
+        self.respond = None          # callback(text): answers to terminal queries (cursor position, attributes)
+
+    # ------------------------------------------------------------ geometry
+    @property
+    def lines(self):
+        return self.alt if self.alt is not None else self.main
+
+    @property
+    def base(self):
+        return 0 if self.alt is not None else len(self.main) - self.rows
+
+    @property
+    def cy(self):
+        return self.base + self.row
+
+    @property
+    def cx(self):
+        return self.col
+
+    def _line(self, r=None):
+        return self.lines[self.base + (self.row if r is None else r)]
+
+    def resize(self, cols, rows):
+        cols, rows = max(2, cols), max(2, rows)
+        if (cols, rows) == (self.cols, self.rows):
+            return
+        if self.alt is not None:
+            self.alt = (self.alt + [[] for _ in range(rows)])[:rows]
+        absrow = len(self.main) - self.rows + self.row if self.alt is None else None
+        # main buffer: keep the text, drop blank lines below the cursor first when the screen gets shorter
+        while len(self.main) < rows:
+            self.main.append([])
+        if absrow is not None:
+            while len(self.main) - rows > absrow and len(self.main) > rows and not any(c[0].strip() for c in self.main[-1]):
+                self.main.pop()
+            self.row = max(0, min(rows - 1, absrow - (len(self.main) - rows)))
+        else:
+            self.row = min(self.row, rows - 1)
+        self.cols, self.rows = cols, rows
+        self.col = min(self.col, cols - 1)
+        self.top, self.bot = 0, rows - 1
+        self.wrap_pending = False
+        self.version += 1
+
+    # ------------------------------------------------------------ output
+    def _style(self):
+        if self.fg is None and self.bg is None and not self.flags:
+            return None
+        return (self.fg, self.bg, self.flags)
+
+    def _blank(self):
+        st = (None, self.bg, '') if self.bg else None
+        return (' ', st)
 
     def _put(self, ch):
-        if self.cx >= self.cols:
-            self.cx = 0
-            self.cy += 1
+        if self.graphics:
+            ch = _DEC_GRAPHICS.get(ch, ch)
+        w = _cell_width(ch)
+        if w == 0:                                   # combining mark: attach to the previous cell
+            line = self._line()
+            x = min(self.col - (0 if self.wrap_pending else 1), len(line) - 1)
+            if 0 <= x < len(line):
+                line[x] = (line[x][0] + ch, line[x][1])
+            return
+        if self.wrap_pending and self.autowrap:
+            self.col = 0
+            self._linefeed()
+        self.wrap_pending = False
+        if w == 2 and self.col == self.cols - 1 and self.autowrap:
+            self.col = 0
+            self._linefeed()
         line = self._line()
-        while len(line) < self.cx:
+        while len(line) < self.col + w:
             line.append((' ', None))
-        cell = (ch, (self.color, self.bold) if (self.color is not None or self.bold) else None)
-        if self.cx < len(line):
-            line[self.cx] = cell
-        else:
-            line.append(cell)
-        self.cx += 1
+        st = self._style()
+        if self.col > 0 and line[self.col][0] == '' and line[self.col - 1][0]:
+            line[self.col - 1] = (' ', line[self.col - 1][1])     # overwriting half of a wide char
+        line[self.col] = (ch, st)
+        if w == 2:
+            line[self.col + 1] = ('', st)
+        self.last_char = ch
+        self.col += w
+        if self.col >= self.cols:
+            self.col = self.cols - 1
+            self.wrap_pending = True
 
-    def _screen_top(self):
-        return max(0, len(self.lines) - self.rows)
+    def _scroll_up(self, n=1):
+        top, bot = self.top, self.bot
+        n = max(1, min(n, bot - top + 1))
+        if self.alt is None and top == 0 and bot == self.rows - 1:
+            for _ in range(n):
+                self.main.append([])
+            if len(self.main) > self.scrollback + self.rows:
+                del self.main[:len(self.main) - self.scrollback - self.rows]
+            return
+        buf, b = self.lines, self.base
+        del buf[b + top:b + top + n]
+        buf[b + bot - n + 1:b + bot - n + 1] = [[] for _ in range(n)]
+
+    def _scroll_down(self, n=1):
+        top, bot = self.top, self.bot
+        n = max(1, min(n, bot - top + 1))
+        buf, b = self.lines, self.base
+        del buf[b + bot - n + 1:b + bot + 1]
+        buf[b + top:b + top] = [[] for _ in range(n)]
+
+    def _linefeed(self):
+        if self.row == self.bot:
+            self._scroll_up(1)
+        elif self.row < self.rows - 1:
+            self.row += 1
 
     def feed(self, text):
         data = self.pending + text
@@ -73,26 +187,25 @@ class TermEmu:
                     break
                 i = j
                 continue
-            if c == '\n':
-                self.cy += 1
-                self._line()
+            if c in '\n\x0b\x0c':
+                self.wrap_pending = False
+                self._linefeed()
             elif c == '\r':
-                self.cx = 0
+                self.col = 0
+                self.wrap_pending = False
             elif c == '\b':
-                self.cx = max(0, self.cx - 1)
+                self.col = max(0, self.col - 1)
+                self.wrap_pending = False
             elif c == '\t':
-                self.cx = min(self.cols - 1, (self.cx // 8 + 1) * 8)
-            elif c in '\x07\x00\x0e\x0f':
+                self.col = min(self.cols - 1, (self.col // 8 + 1) * 8)
+            elif c == '\x0e' or c == '\x0f':
                 pass
-            elif ord(c) >= 32:
+            elif c >= ' ' and c != '\x7f':
                 self._put(c)
             i += 1
-        if len(self.lines) > self.scrollback:
-            cut = len(self.lines) - self.scrollback
-            del self.lines[:cut]
-            self.cy = max(0, self.cy - cut)
         self.version += 1
 
+    # ------------------------------------------------------------ escape sequences
     def _escape(self, d, i):
         if i + 1 >= len(d):
             return None
@@ -102,104 +215,258 @@ class TermEmu:
             while j < len(d) and not ('\x40' <= d[j] <= '\x7e'):
                 j += 1
             if j >= len(d):
-                return None if j - i < 64 else j
+                return None if j - i < 128 else j
             self._csi(d[i + 2:j], d[j])
             return j + 1
-        if k == ']':
+        if k in ']P_^X':                 # OSC, DCS, APC, PM, SOS: skip to BEL / ST
             j = i + 2
             while j < len(d):
-                if d[j] == '\x07':
+                if d[j] == '\x07' and k == ']':
                     return j + 1
                 if d[j] == '\x1b' and j + 1 < len(d) and d[j + 1] == '\\':
                     return j + 2
                 j += 1
-            return None if j - i < 512 else j
+            return None if j - i < 4096 else j
         if k in '()*+':
+            if i + 2 >= len(d):
+                return None
+            if k == '(':
+                self.graphics = d[i + 2] == '0'
+            return i + 3
+        if k == '#' or k == '%' or k == ' ':
             return i + 3 if i + 2 < len(d) else None
         if k == '7':
-            self.saved = (self.cy, self.cx)
+            self.saved = (self.row, self.col, self.fg, self.bg, self.flags)
         elif k == '8':
-            self.cy, self.cx = self.saved
+            self.row, self.col, self.fg, self.bg, self.flags = self.saved
+            self.row, self.col = min(self.row, self.rows - 1), min(self.col, self.cols - 1)
+        elif k == 'D':
+            self._linefeed()
+        elif k == 'E':
+            self.col = 0
+            self._linefeed()
+        elif k == 'M':
+            if self.row == self.top:
+                self._scroll_down(1)
+            elif self.row > 0:
+                self.row -= 1
+        elif k == 'c':
+            self.__init__(self.cols, self.rows, self.scrollback)
         return i + 2
 
     def _csi(self, params, final):
-        private = params.startswith(('?', '>', '='))
+        private = params[:1] if params[:1] in '?>=<' else ''
+        if private:
+            params = params[1:]
+        params = ''.join(ch for ch in params if ch.isdigit() or ch in ';:')
+        nums = []
+        for p in params.replace(':', ';').split(';') if params else []:
+            nums.append(int(p) if p.isdigit() else None)
+        n1 = nums[0] if nums and nums[0] else 1
+        if private == '?':
+            if final in 'hl':
+                for v in nums:
+                    self._mode(v, final == 'h')
+            return
+        if private == '>':
+            if final == 'c' and self.respond:
+                self.respond('\x1b[>1;10;0c')
+            return
         if private:
             return
-        nums = [int(p) if p.isdigit() else None for p in params.split(';')] if params else []
-        n1 = nums[0] if nums and nums[0] else 1
+        self.wrap_pending = False if final not in 'm' else self.wrap_pending
         if final == 'm':
             self._sgr(nums or [0])
+        elif final in 'Hf':
+            self.row = max(0, min(self.rows - 1, (nums[0] if nums and nums[0] else 1) - 1))
+            self.col = max(0, min(self.cols - 1, (nums[1] if len(nums) > 1 and nums[1] else 1) - 1))
+        elif final == 'A':
+            self.row = max(self.top if self.row >= self.top else 0, self.row - n1)
+        elif final in 'Be':
+            self.row = min(self.bot if self.row <= self.bot else self.rows - 1, self.row + n1)
+        elif final in 'Ca':
+            self.col = min(self.cols - 1, self.col + n1)
+        elif final == 'D':
+            self.col = max(0, self.col - n1)
+        elif final == 'E':
+            self.row, self.col = min(self.rows - 1, self.row + n1), 0
+        elif final == 'F':
+            self.row, self.col = max(0, self.row - n1), 0
+        elif final in 'G`':
+            self.col = max(0, min(self.cols - 1, n1 - 1))
+        elif final == 'd':
+            self.row = max(0, min(self.rows - 1, n1 - 1))
+        elif final == 'J':
+            mode = nums[0] if nums and nums[0] is not None else 0
+            if mode == 0:
+                del self._line()[self.col:]
+                for r in range(self.row + 1, self.rows):
+                    self.lines[self.base + r] = []
+            elif mode == 1:
+                for r in range(0, self.row):
+                    self.lines[self.base + r] = []
+                line = self._line()
+                for x in range(min(self.col + 1, len(line))):
+                    line[x] = self._blank()
+            elif mode == 2:
+                for r in range(self.rows):
+                    self.lines[self.base + r] = []
+            elif mode == 3 and self.alt is None:
+                del self.main[:self.base]
         elif final == 'K':
             line = self._line()
             mode = nums[0] if nums and nums[0] is not None else 0
             if mode == 0:
-                del line[self.cx:]
+                del line[self.col:]
+                if self.bg:
+                    line.extend([self._blank()] * (self.cols - len(line)))
             elif mode == 1:
-                for x in range(min(self.cx + 1, len(line))):
-                    line[x] = (' ', None)
+                for x in range(min(self.col + 1, len(line))):
+                    line[x] = self._blank()
             else:
-                line.clear()
-        elif final == 'J':
-            mode = nums[0] if nums and nums[0] is not None else 0
-            if mode in (2, 3):
-                self.lines = [[]]
-                self.cy = self.cx = 0
-            elif mode == 0:
-                del self.lines[self.cy + 1:]
-                del self._line()[self.cx:]
-        elif final in 'Hf':
-            r = (nums[0] if nums and nums[0] else 1) - 1
-            c = (nums[1] if len(nums) > 1 and nums[1] else 1) - 1
-            self.cy = self._screen_top() + r
-            self.cx = c
-            self._line()
-        elif final == 'A':
-            self.cy = max(self._screen_top(), self.cy - n1)
-        elif final == 'B':
-            self.cy += n1
-            self._line()
-        elif final == 'C':
-            self.cx = min(self.cols - 1, self.cx + n1)
-        elif final == 'D':
-            self.cx = max(0, self.cx - n1)
-        elif final == 'G':
-            self.cx = n1 - 1
-        elif final == 'd':
-            self.cy = self._screen_top() + n1 - 1
-            self._line()
+                line[:] = [self._blank()] * self.cols if self.bg else []
+        elif final == 'L':
+            if self.top <= self.row <= self.bot:
+                buf, b = self.lines, self.base
+                n = min(n1, self.bot - self.row + 1)
+                del buf[b + self.bot - n + 1:b + self.bot + 1]
+                buf[b + self.row:b + self.row] = [[] for _ in range(n)]
+                self.col = 0
+        elif final == 'M':
+            if self.top <= self.row <= self.bot:
+                buf, b = self.lines, self.base
+                n = min(n1, self.bot - self.row + 1)
+                del buf[b + self.row:b + self.row + n]
+                buf[b + self.bot - n + 1:b + self.bot - n + 1] = [[] for _ in range(n)]
+                self.col = 0
         elif final == 'P':
-            del self._line()[self.cx:self.cx + n1]
+            del self._line()[self.col:self.col + n1]
         elif final == '@':
             line = self._line()
-            line[self.cx:self.cx] = [(' ', None)] * n1
+            while len(line) < self.col:
+                line.append((' ', None))
+            line[self.col:self.col] = [(' ', None)] * n1
+            del line[self.cols:]
         elif final == 'X':
             line = self._line()
-            for x in range(self.cx, min(len(line), self.cx + n1)):
-                line[x] = (' ', None)
+            while len(line) < min(self.cols, self.col + n1):
+                line.append((' ', None))
+            for x in range(self.col, min(len(line), self.col + n1)):
+                line[x] = self._blank()
+        elif final == 'S':
+            self._scroll_up(n1)
+        elif final == 'T':
+            self._scroll_down(n1)
+        elif final == 'r':
+            top = (nums[0] if nums and nums[0] else 1) - 1
+            bot = (nums[1] if len(nums) > 1 and nums[1] else self.rows) - 1
+            if 0 <= top < bot < self.rows:
+                self.top, self.bot = top, bot
+                self.row, self.col = 0, 0
+        elif final == 's':
+            self.saved = (self.row, self.col, self.fg, self.bg, self.flags)
+        elif final == 'u':
+            self.row, self.col, self.fg, self.bg, self.flags = self.saved
+        elif final == 'b':
+            for _ in range(min(n1, 1000)):
+                self._put(self.last_char)
+        elif final == 'n' and self.respond:
+            if nums and nums[0] == 6:
+                self.respond('\x1b[%d;%dR' % (self.row + 1, self.col + 1))
+            elif nums and nums[0] == 5:
+                self.respond('\x1b[0n')
+        elif final == 'c' and self.respond:
+            self.respond('\x1b[?62;22c')
+
+    def _mode(self, v, on):
+        if v == 1:
+            self.app_cursor = on
+        elif v == 7:
+            self.autowrap = on
+        elif v == 25:
+            self.cursor_visible = on
+        elif v == 2004:
+            self.bracketed_paste = on
+        elif v in (47, 1047, 1049):
+            if on and self.alt is None:
+                if v == 1049:
+                    self.saved = (self.row, self.col, self.fg, self.bg, self.flags)
+                self.main_state = (self.row, self.col, self.top, self.bot)
+                self.alt = [[] for _ in range(self.rows)]
+                self.top, self.bot = 0, self.rows - 1
+            elif not on and self.alt is not None:
+                self.alt = None
+                self.row, self.col, self.top, self.bot = getattr(self, 'main_state', (0, 0, 0, self.rows - 1))
+                self.row, self.top, self.bot = min(self.row, self.rows - 1), 0, self.rows - 1
+                if v == 1049:
+                    self.row, self.col, self.fg, self.bg, self.flags = self.saved
+                    self.row, self.col = min(self.row, self.rows - 1), min(self.col, self.cols - 1)
+        elif v == 1048:
+            if on:
+                self.saved = (self.row, self.col, self.fg, self.bg, self.flags)
+            else:
+                self.row, self.col, self.fg, self.bg, self.flags = self.saved
 
     def _sgr(self, nums):
         i = 0
+        flags = set(self.flags)
         while i < len(nums):
             v = nums[i] or 0
             if v == 0:
-                self.color, self.bold = None, False
+                self.fg = self.bg = None
+                flags = set()
             elif v == 1:
-                self.bold = True
+                flags.add('b')
+            elif v == 2:
+                flags.add('d')
+            elif v == 3:
+                flags.add('i')
+            elif v in (4, 21):
+                flags.add('u')
+            elif v == 7:
+                flags.add('r')
             elif v == 22:
-                self.bold = False
+                flags -= {'b', 'd'}
+            elif v == 23:
+                flags.discard('i')
+            elif v == 24:
+                flags.discard('u')
+            elif v == 27:
+                flags.discard('r')
             elif 30 <= v <= 37:
-                self.color = v - 30
+                self.fg = ansi_hex(v - 30)
             elif 90 <= v <= 97:
-                self.color = v - 90 + 8
+                self.fg = ansi_hex(v - 90 + 8)
             elif v == 39:
-                self.color = None
-            elif v == 38 and i + 2 < len(nums) and nums[i + 1] == 5:
-                self.color = nums[i + 2]
-                i += 2
-            elif v == 38 and i + 4 < len(nums) and nums[i + 1] == 2:
-                i += 4
+                self.fg = None
+            elif 40 <= v <= 47:
+                self.bg = ansi_hex(v - 40)
+            elif 100 <= v <= 107:
+                self.bg = ansi_hex(v - 100 + 8)
+            elif v == 49:
+                self.bg = None
+            elif v in (38, 48, 58) and i + 1 < len(nums):
+                kind = nums[i + 1]
+                color, used = None, 1
+                if kind == 5 and i + 2 < len(nums):
+                    color, used = ansi_hex(nums[i + 2] or 0), 2
+                elif kind == 2:
+                    rest = [x for x in nums[i + 2:i + 6] if x is not None]
+                    if len(nums) > i + 5 and nums[i + 2] is None:      # 38:2::r:g:b
+                        rest = [x or 0 for x in nums[i + 3:i + 6]]
+                        used = 5
+                    else:
+                        rest = [x or 0 for x in nums[i + 2:i + 5]]
+                        used = 4
+                    if len(rest) == 3:
+                        color = '#%02X%02X%02X' % tuple(max(0, min(255, x)) for x in rest)
+                if v == 38:
+                    self.fg = color
+                elif v == 48:
+                    self.bg = color
+                i += used
             i += 1
+        self.flags = ''.join(sorted(flags))
 
 
 class TerminalSession:
@@ -218,6 +485,7 @@ class TerminalSession:
 
     def start(self, cols, rows):
         self.emu = TermEmu(cols, rows)
+        self.emu.respond = self.write
         if WINDOWS:
             self._start_windows(cols, rows)
             return
@@ -230,8 +498,9 @@ class TerminalSession:
             cmd = ['ssh', '-t', rem['host'], 'cd %s && exec "${SHELL:-/bin/sh}" -l' % shlex.quote(rem['path'])]
         if shutil.which('setsid'):
             cmd = ['setsid', '-c'] + cmd
-        env = dict(os.environ, TERM='dumb', PAGER='cat', GIT_PAGER='cat', COLUMNS=str(cols), LINES=str(rows),
-                   TERMINAL_IDEA='1')
+        env = dict(os.environ, TERM='xterm-256color', COLORTERM='truecolor', TERMINAL_IDEA='1', TERM_PROGRAM='TerminalIDEA')
+        for k in ('COLUMNS', 'LINES', 'PAGER', 'GIT_PAGER'):
+            env.pop(k, None)
         self.proc = subprocess.Popen(cmd, stdin=slave, stdout=slave, stderr=slave, cwd=self.cwd, env=env,
                                      close_fds=True)
         os.close(slave)
@@ -267,7 +536,8 @@ class TerminalSession:
     def resize(self, cols, rows):
         if (cols, rows) == (self.emu.cols, self.emu.rows):
             return
-        self.emu.cols, self.emu.rows = cols, rows
+        with self.lock:
+            self.emu.resize(cols, rows)
         if self.winpty is not None:
             try:
                 self.winpty.setwinsize(rows, cols)
@@ -397,20 +667,34 @@ class TerminalSession:
 KEYMAP = {
     'Enter': '\r', 'Backspace': '\x7f', 'Tab': '\t', 'Up': '\x1b[A', 'Down': '\x1b[B', 'Right': '\x1b[C',
     'Left': '\x1b[D', 'Home': '\x1b[H', 'End': '\x1b[F', 'Del': '\x1b[3~', 'PgUp': '\x1b[5~', 'PgDn': '\x1b[6~',
-    'C-Space': '\x00', 'C-Backspace': '\x17', 'C-/': '\x1f', 'S-Tab': '\x1b[Z', 'C-Left': '\x1bb',
-    'C-Right': '\x1bf', 'Insert': '\x1b[2~',
+    'C-Space': '\x00', 'C-Backspace': '\x17', 'C-/': '\x1f', 'S-Tab': '\x1b[Z', 'Insert': '\x1b[2~', 'Esc': '\x1b',
+    'C-Left': '\x1b[1;5D', 'C-Right': '\x1b[1;5C', 'C-Up': '\x1b[1;5A', 'C-Down': '\x1b[1;5B',
+    'S-Left': '\x1b[1;2D', 'S-Right': '\x1b[1;2C', 'S-Up': '\x1b[1;2A', 'S-Down': '\x1b[1;2B',
+    'C-Del': '\x1b[3;5~', 'C-Home': '\x1b[1;5H', 'C-End': '\x1b[1;5F',
+    'F1': '\x1bOP', 'F2': '\x1bOQ', 'F3': '\x1bOR', 'F4': '\x1bOS', 'F5': '\x1b[15~', 'F6': '\x1b[17~', 'F7': '\x1b[18~',
+    'F8': '\x1b[19~', 'F9': '\x1b[20~', 'F10': '\x1b[21~', 'F11': '\x1b[23~', 'F12': '\x1b[24~',
 }
+APP_CURSOR = {'Up': '\x1bOA', 'Down': '\x1bOB', 'Right': '\x1bOC', 'Left': '\x1bOD', 'Home': '\x1bOH', 'End': '\x1bOF'}
 
 
-def key_to_bytes(key):
+def key_to_bytes(key, emu=None):
+    """Key name -> bytes for the shell (application cursor keys and bracketed paste follow the emulator's modes)."""
     if isinstance(key, tuple) and key[0] == 'Paste':
+        if emu is not None and emu.bracketed_paste:
+            return '\x1b[200~' + key[1] + '\x1b[201~'
         return key[1]
+    if emu is not None and emu.app_cursor and key in APP_CURSOR:
+        return APP_CURSOR[key]
     if key in KEYMAP:
         return KEYMAP[key]
     if len(key) == 1:
         return key
     if key.startswith('C-') and len(key) == 3 and key[2].isalpha():
         return chr(ord(key[2]) - 96)
+    if key.startswith('C-M-') and len(key) == 5 and key[4].isalpha():
+        return '\x1b' + chr(ord(key[4]) - 96)
     if key.startswith('M-') and len(key) == 3:
         return '\x1b' + key[2]
+    if key.startswith('M-S-') and len(key) == 5:
+        return '\x1b' + key[4].upper()
     return None

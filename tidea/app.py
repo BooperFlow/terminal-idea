@@ -1681,9 +1681,14 @@ class App(WiringMixin, ExtrasMixin, ToolsMixin, FeaturesMixin, DebugMixin, LangM
         term = self.terminal
         term.resize(max(10, w - 2), max(3, h))
         with term.lock:
-            lines = [list(l) for l in term.emu.lines]
-            cy, cx = term.emu.cy, term.emu.cx
+            emu = term.emu
+            lines = [list(l) for l in emu.lines]
+            cy, cx = emu.cy, emu.cx
+            alt = emu.alt is not None
+            show_cursor = emu.cursor_visible
         total = len(lines)
+        if alt:
+            term.scroll = 0
         term.scroll = max(0, min(term.scroll, max(0, total - h)))
         start = max(0, total - h - term.scroll)
         cursor = None
@@ -1695,24 +1700,25 @@ class App(WiringMixin, ExtrasMixin, ToolsMixin, FeaturesMixin, DebugMixin, LangM
             line = lines[idx]
             j = 0
             while j < len(line) and x < x0 + w - 1:
-                ch, style = line[j]
+                style = line[j][1]
                 k = j
                 text = []
                 while k < len(line) and line[k][1] == style:
                     text.append(line[k][0])
                     k += 1
-                s = ''.join(text)
+                s_ = ''.join(text)
                 if style:
-                    color, bold = style
-                    fgc = ansi_hex(color) if color is not None else 'fg'
-                    a = t.attr(fgc, 'panel_bg', 'b' if bold else '')
+                    fgc, bgc, fl = style
+                    a = t.attr(fgc or 'fg', bgc or 'panel_bg', fl)
                 else:
                     a = t.attr('fg', 'panel_bg')
-                self.put(y0 + i, x, s, a, w=x0 + w - 1 - x)
-                x += swidth(s)
+                self.put(y0 + i, x, s_, a, w=x0 + w - 1 - x)
+                x += swidth(s_)
                 j = k
-            if idx == cy and self.focus == 'bottom' and term.scroll == 0:
+            if idx == cy and self.focus == 'bottom' and term.scroll == 0 and show_cursor:
                 cursor = (y0 + i, min(x0 + 1 + cx, x0 + w - 1))
+        if term.scroll:
+            self.put(y0, x0 + w - 18, ' ↑ %d lines up ' % term.scroll, t.attr('yellow', 'panel_bg'))
         return cursor
 
     def draw_list(self, tab, rect):
@@ -2051,24 +2057,25 @@ class App(WiringMixin, ExtrasMixin, ToolsMixin, FeaturesMixin, DebugMixin, LangM
 
     def terminal_key(self, k):
         from .terminal import key_to_bytes
-        if k == 'Esc':
+        term = self.terminal
+        if k == 'Esc' and term.emu.alt is None:     # full-screen programs (vim, less, htop) get Esc themselves
             self.focus = 'editor'
             return True
-        term = self.terminal
         if k in ('S-PgUp', 'S-Up'):
             term.scroll += 5 if k == 'S-PgUp' else 1
             return True
         if k in ('S-PgDn', 'S-Down'):
             term.scroll = max(0, term.scroll - (5 if k == 'S-PgDn' else 1))
             return True
-        if isinstance(k, str) and k in self.global_keymap():
-            return False
+        full_screen = term.emu.alt is not None
+        if isinstance(k, str) and k in self.global_keymap() and not (full_screen and re.match(r'^(?:[SCM]-)*F\d+$', k)):
+            return False      # IDE shortcuts win, except function keys inside full-screen programs (mc, htop)
         if not term.alive:
             if k == 'Enter':
                 y0, x0, h, w = self.r_bottom
                 term.start(max(10, w - 2), max(3, h - 1))
             return True
-        data = key_to_bytes(k)
+        data = key_to_bytes(k, term.emu)
         if data is not None:
             term.scroll = 0
             term.write(data)
@@ -2210,7 +2217,12 @@ class App(WiringMixin, ExtrasMixin, ToolsMixin, FeaturesMixin, DebugMixin, LangM
             if self.bottom_tab == 'Run':
                 self.run_scroll = max(0, self.run_scroll - d)
             elif self.bottom_tab == 'Terminal' and self.terminal:
-                self.terminal.scroll = max(0, self.terminal.scroll - d)
+                emu = self.terminal.emu
+                if emu.alt is not None:          # full-screen program: the wheel scrolls inside it (arrow keys)
+                    key = ('\x1bO' if emu.app_cursor else '\x1b[') + ('A' if d < 0 else 'B')
+                    self.terminal.write(key * min(abs(d), 3))
+                else:
+                    self.terminal.scroll = max(0, self.terminal.scroll - d)
             elif self.bottom_tab == 'Claude':
                 ch = self.claude_chat()
                 ch.scroll = max(0, ch.scroll - d)     # clamped to the history length when drawn

@@ -559,6 +559,37 @@ def tools_tests(tmp):
     check('image size', extras.image_size(png) == (640, 480), extras.image_size(png))
 
 
+def terminal_emulator_tests():
+    from tidea.terminal import TermEmu, key_to_bytes
+
+    def text(e):
+        return [''.join(c[0] for c in l).rstrip() for l in e.lines]
+    answers = []
+    e = TermEmu(20, 5)
+    e.respond = answers.append
+    e.feed('hello\r\nworld\r\n')
+    e.feed('\x1b[?1049h\x1b[H\x1b[2Jfull screen\x1b[5;1H~ last')
+    check('terminal: alternate screen', e.alt is not None and text(e) == ['full screen', '', '', '', '~ last'], text(e))
+    e.feed('\x1b[?1049l')
+    check('terminal: main screen restored', text(e)[:2] == ['hello', 'world'] and (e.row, e.col) == (2, 0), (text(e), e.row, e.col))
+    e.feed('\x1b[6n')
+    check('terminal: answers cursor position', answers == ['\x1b[3;1R'], answers)
+    e.feed('\x1b[38;2;255;0;0;48;5;21mX\x1b[0m')
+    check('terminal: truecolor and 256 colors', e.lines[e.cy][e.cx - 1] == ('X', ('#FF0000', '#0000FF', '')), e.lines[e.cy][:3])
+    r = TermEmu(10, 4)
+    r.feed('1\r\n2\r\n3\r\n4\x1b[2;3r\x1b[2;1H\x1b[L')
+    check('terminal: scroll region and insert line', text(r) == ['1', '', '2', '4'], text(r))
+    w = TermEmu(10, 3)
+    w.feed('漢字a')
+    check('terminal: wide characters', w.col == 5 and w.lines[0][1][0] == '', w.lines[0][:5])
+    g = TermEmu(10, 3)
+    g.feed('\x1b(0lqqk\x1b(B')
+    check('terminal: line drawing characters', text(g)[0] == '┌──┐', text(g))
+    e.feed('\x1b[?1h\x1b[?2004h')
+    check('terminal: application cursor keys and bracketed paste', key_to_bytes('Up', e) == '\x1bOA' and
+          key_to_bytes(('Paste', 'x'), e) == '\x1b[200~x\x1b[201~')
+
+
 def main():
     tmp = tempfile.mkdtemp(prefix='tidea-tests-')
     print('Languages')
@@ -642,6 +673,9 @@ def main():
     print('Go, JavaScript, TypeScript, Kotlin')
     new_language_tests(tmp)
     new_language_debug_tests(tmp)
+
+    print('Built-in terminal (xterm emulation)')
+    terminal_emulator_tests()
 
     print('HTTP client, database, images')
     tools_tests(tmp)
