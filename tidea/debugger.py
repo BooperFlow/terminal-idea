@@ -792,6 +792,7 @@ class GdbBackend:
         self.lock = threading.Lock()
         self.bp_numbers = {}
         self.varobjs = []
+        self.register_names = None
         self.program = None
 
     def launch(self, cmd, cwd, console, env, on_exit):
@@ -818,7 +819,7 @@ class GdbBackend:
                     self._req(c)
                 except DebugError:
                     pass
-            for (path, row), cond in self.app.all_breakpoints(('c', 'cpp', 'rust', 'go')):
+            for (path, row), cond in self.app.all_breakpoints(('c', 'cpp', 'rust', 'go', 'asm')):
                 try:
                     self.set_breakpoint(path, row, cond)
                 except DebugError:
@@ -970,7 +971,36 @@ class GdbBackend:
             rows.append((r.get('name') if numchild else '', name, r.get('type', ''), r.get('value', ''), numchild > 0))
         return rows
 
+    def registers(self, thread, frame):
+        """The general registers, for assembly: [('', name, '', value, False)]."""
+        if self.register_names is None:
+            names = self._req('-data-list-register-names').get('register-names', [])
+            self.register_names = {n: i for i, n in enumerate(names) if re.fullmatch(
+                r'r(?:[abcd]x|[sd]i|[bs]p|ip|\d+)|e(?:[abcd]x|[sd]i|[bs]p|ip|flags)|x\d+|sp|pc|cpsr', n or '')}
+        numbers = ' '.join(str(i) for i in self.register_names.values())
+        at = '--thread %s --frame %s' % (thread, frame)
+        values = {}
+        for fmt in 'xN':                        # hexadecimal, and the way gdb shows them (decimal, flags)
+            for r in self._req('-data-list-register-values %s --skip-unavailable %s %s' % (at, fmt, numbers)).get('register-values', []):
+                values.setdefault(r.get('number'), []).append(r.get('value', ''))
+        rows = []
+        for name, i in self.register_names.items():
+            v = values.get(str(i))
+            if v:
+                shown = v[-1] if name in ('eflags', 'cpsr') else '%s  %s' % (v[0], v[-1]) if v[0] != v[-1] else v[0]
+                rows.append(('', name, '', shown, False))
+        return rows
+
+    def _expr(self, text):
+        """In assembly a register may be written without the $ of gdb."""
+        if self.rc.get('lang') != 'asm':
+            return text
+        names = self.register_names or {}
+        return re.sub(r'(?<![\w$%])%?([a-z]\w*)', lambda m: '$' + m.group(1) if m.group(1) in names else m.group(), text)
+
     def variables(self, thread, frame):
+        if self.rc.get('lang') == 'asm':
+            return self.registers(thread, frame)
         res = self._req('-stack-list-variables --thread %s --frame %s --no-values' % (thread, frame))
         names = [v.get('name') for v in res.get('variables', []) if v.get('name')]
         return self._varobj_rows(thread, frame, names)
@@ -988,11 +1018,12 @@ class GdbBackend:
         return rows
 
     def evaluate(self, thread, frame, expr):
-        return self._varobj_rows(thread, frame, [expr])[0]
+        row = self._varobj_rows(thread, frame, [self._expr(expr)])[0]
+        return row[:1] + (expr,) + row[2:]
 
     def set_value(self, thread, frame, name, expr):
         self._req('-stack-select-frame %d' % frame)
-        self._req('-data-evaluate-expression %s' % self._q('%s = %s' % (name, expr)))
+        self._req('-data-evaluate-expression %s' % self._q('%s = %s' % (self._expr(name), self._expr(expr))))
 
     def close(self):
         kill_tree(self.proc, force=True)

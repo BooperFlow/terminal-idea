@@ -9,7 +9,7 @@ from .languages import lang_of, EXTS
 
 IDENT_KINDS = ('ident', 'call', 'method_decl', 'constant', 'field', 'self')
 # never "unused": entry points, framework callbacks, overrides of common library methods
-ENTRY_POINTS = {'main', 'run', '__init__', 'toString', 'equals', 'hashCode', 'compareTo', 'compare', 'actionPerformed',
+ENTRY_POINTS = {'main', '_start', '_main', 'WinMain', 'run', '__init__', 'toString', 'equals', 'hashCode', 'compareTo', 'compare', 'actionPerformed',
                 'paint', 'paintComponent', 'init', 'start', 'stop', 'close', 'setUp', 'tearDown', 'call', 'get', 'accept',
                 'apply', 'test', 'iterator', 'clone', 'finalize', 'readObject', 'writeObject'}
 _NAME = re.compile(r'(?<![\w$.])(?:[^\W\d]|\$)[\w$]*')
@@ -33,7 +33,7 @@ def count_tokens(text, lang, counter, lexer=tokenize):
 def project_counts(project, open_texts, limit=1500):
     """name -> number of occurrences as an identifier in the project's sources."""
     counter = Counter()
-    exts = EXTS['java'] + EXTS['c'] + EXTS['cpp'] + EXTS['python'] + EXTS['rust']
+    exts = EXTS['java'] + EXTS['c'] + EXTS['cpp'] + EXTS['python'] + EXTS['rust'] + EXTS['asm']
     seen = set()
     for path, text in open_texts.items():
         lang = lang_of(path, project.config.get('lang'))

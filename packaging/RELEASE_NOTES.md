@@ -1,4 +1,4 @@
-Terminal IDEA — IntelliJ-style IDE for Java, Kotlin, C, C++, Python, Rust, Go, JavaScript and TypeScript that runs in a terminal
+Terminal IDEA — IntelliJ-style IDE for Java, Kotlin, C, C++, Python, Rust, Go, JavaScript, TypeScript and assembly that runs in a terminal
 (Linux, macOS and Windows).
 
 ## Install

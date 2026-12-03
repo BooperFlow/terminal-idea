@@ -7,6 +7,7 @@ import subprocess
 from . import codegen, javaparse, textfile
 from .codeinsight import backward_expr, class_name
 from .highlight import KEYWORDS, NORMAL, tokenize
+from .languages import OTHER_LANGS
 from .util import rel, strip_packages, word_bounds
 from .widgets import ChecklistPopup, Field, InputDialog, ListItem, ListPopup, TextViewer
 from .actutil import IDENT_RE, read_lines
@@ -17,7 +18,7 @@ class FixesMixin:
     def open_source_texts(self):
         """Current text of every open C/C++/Python buffer (for on-the-fly checks)."""
         return {b.path: '\n'.join(list(b.lines)) for b in list(self.buffers)
-                if b.path and b.lang in ('c', 'cpp', 'python', 'go', 'javascript', 'typescript')}
+                if b.path and b.lang in ('c', 'cpp', 'python', 'go', 'javascript', 'typescript', 'asm')}
 
     def unsaved_java_texts(self):
         return {b.path: '\n'.join(list(b.lines)) for b in list(self.buffers) if b.is_java and b.modified and b.path}
@@ -245,7 +246,7 @@ class FixesMixin:
     # ================================================================ code actions
     def quick_fix(self):
         b = self.buf
-        if b and b.lang in ('c', 'cpp', 'python', 'rust', 'go', 'javascript', 'typescript', 'kotlin'):
+        if b and b.lang in OTHER_LANGS:
             acts = []
             here = sorted([d for d in b.diags if d.row == b.row], key=lambda d: (not d.is_error, abs(d.col - b.col)))
             if here:
@@ -549,7 +550,7 @@ class FixesMixin:
 
     def surround_with(self):
         b = self.buf
-        if not b:
+        if not b or b.lang == 'asm':
             return
         items = [ListItem(label, '', (h, f), 'template') for label, h, f in codegen.SURROUND]
         self.popups.append(ListPopup('Surround With', items, lambda it: codegen.surround(b, *it.value),
@@ -557,6 +558,9 @@ class FixesMixin:
 
     def reformat_code(self):
         b = self.buf
+        if b and b.lang == 'asm':
+            self.status('Reformat is not available for assembly')
+            return
         if b and b.lang == 'rust':
             from .languages import rust_edition
             fmt = shutil.which('rustfmt') or (os.path.expanduser('~/.cargo/bin/rustfmt') if os.path.exists(os.path.expanduser('~/.cargo/bin/rustfmt')) else None)

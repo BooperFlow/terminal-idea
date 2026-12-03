@@ -107,17 +107,18 @@ class PanelsMixin:
                  ListItem('Header File', '.h', 'h', 'file'), ListItem('Rust File', '.rs', 'rs', 'file'),
                  ListItem('Go File', '.go', 'go', 'file'), ListItem('JavaScript File', '.js', 'js', 'file'),
                  ListItem('TypeScript File', '.ts', 'ts', 'file'), ListItem('Kotlin File', '.kt', 'kt', 'file'),
+                 ListItem('Assembly File', '.asm', 'asm', 'file'),
                  ListItem('File', '', 'file', 'file'),
                  ListItem('Package / Directory', '', 'dir', 'dir')]
         first = {'java': 'class', 'python': 'py', 'c': 'c', 'cpp': 'cpp', 'rust': 'rs', 'go': 'go', 'javascript': 'js',
-                 'typescript': 'ts', 'kotlin': 'kt'}.get(lang, 'class')
+                 'typescript': 'ts', 'kotlin': 'kt', 'asm': 'asm'}.get(lang, 'class')
         items.sort(key=lambda it: it.value != first)
         acts = {'class': self.new_class_dialog, 'file': self.new_file_dialog, 'dir': self.new_dir_dialog,
                 'py': lambda: self.new_file_dialog('.py'), 'c': lambda: self.new_file_dialog('.c'),
                 'cpp': lambda: self.new_file_dialog('.cpp'), 'h': lambda: self.new_file_dialog('.h'),
                 'rs': lambda: self.new_file_dialog('.rs'), 'go': lambda: self.new_file_dialog('.go'),
                 'js': lambda: self.new_file_dialog('.js'), 'ts': lambda: self.new_file_dialog('.ts'),
-                'kt': lambda: self.new_file_dialog('.kt')}
+                'kt': lambda: self.new_file_dialog('.kt'), 'asm': lambda: self.new_file_dialog('.asm')}
         self.popups.append(ListPopup('New', items, lambda it: acts[it.value](), filterable=False, width=36))
 
     def new_class_dialog(self):

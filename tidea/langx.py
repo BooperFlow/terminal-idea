@@ -4,10 +4,11 @@ import shlex
 import subprocess
 import threading
 
+from . import asm
 from .languages import (INSTALL, go_exe, go_module_root, kotlin_main_class, kotlinc_exe, node_exe, node_version,
                         parse_tool_output, tsc_exe, SOURCE_EXTS, has_main)
 
-NEW_LANGS = ('go', 'javascript', 'typescript', 'kotlin')
+NEW_LANGS = ('go', 'javascript', 'typescript', 'kotlin', 'asm')
 
 
 def ts_runner(node):
@@ -35,10 +36,14 @@ def out_paths(root, lang, src):
 
 
 def build_command(lang, src, root):
-    """(argv, cwd, artifact) to compile a Go / Kotlin / TypeScript program, or (None, None, None) if no build is needed.
+    """(argv, cwd, artifact) to compile a Go / Kotlin / TypeScript / assembly program (for assembly a list of commands),
+    or (None, None, None) if no build is needed.
     Raises RuntimeError when the toolchain is missing."""
     from .osdep import EXE
     d, stem = out_paths(root, lang, src)
+    if lang == 'asm':
+        exe = os.path.join(d, stem + EXE)
+        return asm.build_steps(src, exe), os.path.dirname(src), exe
     if lang == 'go':
         go = go_exe()
         if not go:
@@ -79,6 +84,8 @@ def run_command(lang, src, root, args, vm):
     cwd = os.path.dirname(src)
     if lang == 'go':
         return [os.path.join(d, stem + EXE)] + args, go_module_root(src, root) or cwd
+    if lang == 'asm':
+        return [os.path.join(d, stem + EXE)] + args, cwd
     if lang == 'javascript':
         node = node_exe()
         if not node:
@@ -112,6 +119,8 @@ def check_files(lang, texts, root):
     """Quick on-the-fly diagnostics without a language server: [(path, row, col, severity, message)]."""
     import tempfile
     res = []
+    if lang == 'asm':
+        return [d for path, text in texts.items() for d in asm.check(path, text)]
     if lang == 'go':
         import shutil
         gofmt = shutil.which('gofmt') or (os.path.join(os.path.dirname(go_exe()), 'gofmt') if go_exe() else None)
@@ -215,9 +224,13 @@ class LangMixin:
             from .javatools import Diagnostic
             t0 = _t.time()
             try:
-                r = subprocess.run(cmd, capture_output=True, cwd=cwd, timeout=900)
-                out = (r.stderr + r.stdout).decode('utf-8', 'replace')
-                ok = r.returncode == 0
+                out, ok = '', True
+                for step in cmd if isinstance(cmd[0], list) else [cmd]:
+                    r = subprocess.run(step, capture_output=True, cwd=cwd, timeout=900)
+                    out += (r.stderr + r.stdout).decode('utf-8', 'replace')
+                    ok = r.returncode == 0
+                    if not ok:
+                        break
             except (OSError, subprocess.TimeoutExpired) as e:
                 out, ok = str(e), False
             diags = [Diagnostic(sev, p, row, col, 1, msg) for p, row, col, sev, msg in parse_tool_output(lang, out, cwd)]

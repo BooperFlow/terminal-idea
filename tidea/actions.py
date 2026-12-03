@@ -143,7 +143,7 @@ class ActionsMixin(EditingMixin, PanelsMixin, FixesMixin, RunningMixin, VcsMixin
         if not p:
             return
         cfg = p.config
-        langs = ['Java', 'C', 'C++', 'Python', 'Rust', 'Go', 'JavaScript', 'TypeScript', 'Kotlin']
+        langs = ['Java', 'C', 'C++', 'Python', 'Rust', 'Go', 'JavaScript', 'TypeScript', 'Kotlin', 'Assembly']
         cur_lang = LANG_NAMES.get(cfg.get('lang', 'java'), 'Java')
         cstds, cxxstds = ['c17', 'c11', 'c99', 'c23', 'gnu17'], ['c++20', 'c++17', 'c++23', 'c++14', 'gnu++20']
         modes = ['ask', 'auto', 'off']
@@ -395,9 +395,9 @@ class ActionsMixin(EditingMixin, PanelsMixin, FixesMixin, RunningMixin, VcsMixin
     def builtin_browse(self, start, on_pick, files=True, title='Open Project'):
         self.popups.append(FileBrowser(title, start, on_pick, files=files))
 
-    LANG_CHOICES = ['Auto-detect', 'Java', 'C', 'C++', 'Python', 'Rust', 'Go', 'JavaScript', 'TypeScript', 'Kotlin']
+    LANG_CHOICES = ['Auto-detect', 'Java', 'C', 'C++', 'Python', 'Rust', 'Go', 'JavaScript', 'TypeScript', 'Kotlin', 'Assembly']
     LANG_KEYS = {'Java': 'java', 'C': 'c', 'C++': 'cpp', 'Python': 'python', 'Rust': 'rust', 'Go': 'go', 'JavaScript': 'javascript',
-                 'TypeScript': 'typescript', 'Kotlin': 'kotlin'}
+                 'TypeScript': 'typescript', 'Kotlin': 'kotlin', 'Assembly': 'asm'}
 
     def open_with_language(self, path, choice='Auto-detect'):
         """Open a folder/file; detect the language (or use the chosen one) and ask when it is ambiguous."""
@@ -460,7 +460,7 @@ class ActionsMixin(EditingMixin, PanelsMixin, FixesMixin, RunningMixin, VcsMixin
                 return 'Directory %s already exists and is not empty' % shorten_home(root)
             from .languages import HELLO
             lang = {'C': 'c', 'C++': 'cpp', 'Python': 'python', 'Rust': 'rust', 'Go': 'go', 'JavaScript': 'javascript',
-                    'TypeScript': 'typescript', 'Kotlin': 'kotlin'}.get(tmpl.split(':')[0], 'java')
+                    'TypeScript': 'typescript', 'Kotlin': 'kotlin', 'Assembly': 'asm'}.get(tmpl.split(':')[0], 'java')
             root = create_project(loc, name, sample=(lang == 'java' and tmpl != 'Empty'))
             if lang != 'java':
                 fn, text = HELLO[lang]
@@ -516,7 +516,7 @@ class ActionsMixin(EditingMixin, PanelsMixin, FixesMixin, RunningMixin, VcsMixin
         self.popups.append(InputDialog('New Project', [
             Field('Name:', 'untitled'), Field('Location (Tab completes):', '~/IdeaProjects', path=True),
             Field('Template:', choices=['Java: Hello World', 'Java: Karel (Stanford)', 'C: Hello World', 'C++: Hello World',
-                                        'Python: Hello World', 'Rust: Cargo project', 'Rust: single file (rustc)', 'Go: module', 'JavaScript: Node.js', 'TypeScript: Node.js', 'Kotlin: Hello World', 'Empty'])], ok, width=64,
+                                        'Python: Hello World', 'Rust: Cargo project', 'Rust: single file (rustc)', 'Go: module', 'JavaScript: Node.js', 'TypeScript: Node.js', 'Kotlin: Hello World', 'Assembly: Hello World', 'Empty'])], ok, width=64,
             buttons=[('Browse location… Ctrl+O', 'C-o', pick)]))
 
     # ================================================================ buffers

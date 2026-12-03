@@ -745,6 +745,126 @@ def lombok_tests(tmp):
         intel.close()
 
 
+GAS = '''.intel_syntax noprefix
+.global main
+.data
+fmt: .asciz "total=%d\\n"
+.text
+main:
+    push rbx
+    sub rsp, 32
+    mov ebx, 4
+    call triple
+    mov esi, ebx
+    mov edx, ebx
+    lea rdi, fmt[rip]
+    lea rcx, fmt[rip]
+    xor eax, eax
+    call printf
+    xor eax, eax
+    add rsp, 32
+    pop rbx
+    ret
+triple:
+    add ebx, ebx
+    add ebx, 2
+    ret
+'''
+NASM_START = '''global _start
+section .data
+msg: db "old style", 10
+len: equ $ - msg
+section .text
+_start:
+    mov eax, 4
+    mov ebx, 1
+    mov ecx, msg
+    mov edx, len
+    int 0x80
+    mov eax, 1
+    mov ebx, 3
+    int 0x80
+'''
+
+
+def asm_tests(tmp):
+    from tidea import asm, langx, languages as L
+    if sys.platform == 'darwin' or not L.compiler('c'):
+        print('  skip  assembly (no gcc)')
+        return
+
+    def build(name, files):
+        d = os.path.join(tmp, 'asm', name)
+        os.makedirs(d)
+        for fn, text in files.items():
+            with open(os.path.join(d, fn), 'w', encoding='utf-8') as f:
+                f.write(text)
+        src = os.path.join(d, next(iter(files)))
+        steps, cwd, exe = langx.build_command('asm', src, d)
+        os.makedirs(os.path.dirname(exe), exist_ok=True)
+        out = ''
+        for step in steps:
+            r = subprocess.run(step, capture_output=True, text=True, cwd=cwd)
+            out += r.stderr + r.stdout
+            if r.returncode:
+                return src, None, out
+        return src, exe, out
+
+    def run(name, files, want, code=0):
+        src, exe, out = build(name, files)
+        r = subprocess.run([exe], capture_output=True, text=True, timeout=20) if exe else None
+        check('assembly: %s' % name, r is not None and want in r.stdout and r.returncode == code, (out, r and (r.returncode, r.stdout)))
+        check('assembly: %s has no build warnings' % name, not out.strip(), out)
+        return src, exe
+    nasm, linux = asm.nasm_exe(), sys.platform.startswith('linux')
+    if not nasm:
+        print('  skip  NASM (not installed)')
+    if nasm or asm.ARM:
+        fn, text = asm.hello()
+        run('hello', {fn: text}, 'i = 5')
+    if asm.ARM:
+        return
+    src, exe = run('gnu', {'m.s': GAS}, 'total=10')
+    src2, none, out = build('undefined', {'m.s': '.global main\nmain:\n  call nothing_here\n  ret\n'})
+    check('assembly: undefined name', none is None and (linux is False or [x[1] for x in asm.parse_output(out, '')] == [2]), out)
+    check('assembly: errors while typing', [(x[1], x[3]) for x in asm.check(src, 'main:\n  movv $1, %eax\n')] == [(1, 'ERROR')] and not asm.check(src, GAS))
+    if linux:
+        run('several files', {'m.s': '.global main\nmain: sub $8, %rsp\n call other\n add $8, %rsp\n ret\n', 'o.s': '.global other\nother: mov $5, %eax\n ret\n',
+                              'unrelated.s': '.global main\nmain: ret\n'}, '', 5)
+    if nasm:
+        bad = asm.check(os.path.join(tmp, 'x.asm'), 'section .text\nmain:\n    movv eax, 1\n    ret\n')
+        check('assembly: NASM errors while typing', [(x[1], x[3]) for x in bad] == [(2, 'ERROR')], bad)
+    if nasm and linux:
+        run('start', {'s.asm': NASM_START}, 'old style', 3)
+        run('32 bits', {'s.asm': 'bits 32\n' + NASM_START.replace('mov eax, 4\n', 'push dword 4\n    pop eax\n')}, 'old style', 3)
+        run('include', {'i.asm': '%include "c.inc"\nglobal main\nsection .text\nmain:\n    mov eax, CODE\n    ret\n', 'c.inc': 'CODE equ 9\n'}, '', 9)
+    if shutil.which('gdb'):
+        programs = [('GNU', src, exe, 'call triple')]
+        if nasm and linux:
+            fn, text = asm.hello()
+            s, e, out = build('debug', {fn: text})
+            programs.append(('NASM', s, e, 'inc ebx'))
+        for label, src, exe, at in programs:
+            with open(src, encoding='utf-8') as f:
+                row = next(i for i, line in enumerate(f) if at in line)
+            app = FakeApp([((src, row), '')])
+            be = GdbBackend(app, {'lang': 'asm'})
+            s = DebugSession(app, be)
+            console = Console()
+            be.launch([exe], os.path.dirname(src), console, None, lambda p, s=s: s.on_terminated(p.exit_code))
+            check('%s: stops at a breakpoint' % label, app.pump(lambda: s.suspended) and s.location and s.location[1] == row, (s.state, s.location))
+            regs = {v.name: v.value for v in s.vars}
+            check('%s: registers' % label, regs.get('rbx', '').startswith('0x') and 'rip' in regs and 'eflags' in regs, regs)
+            first = s.evaluate('ebx + 1').value
+            check('%s: registers in expressions' % label, first.strip() == str(int(regs['rbx'].split()[0], 16) + 1), first)
+            s.step('over')
+            check('%s: step' % label, app.pump(lambda: s.suspended) and s.location[1] == row + 1, s.location)
+            s.remove_breakpoint(src, row)
+            s.resume()
+            check('%s: program finishes' % label, app.pump(lambda: s.state == 'terminated'), s.state)
+            be.close()
+
+
 def main():
     tmp = tempfile.mkdtemp(prefix='tidea-tests-')
     print('Languages')
@@ -831,6 +951,9 @@ def main():
     print('Go, JavaScript, TypeScript, Kotlin')
     new_language_tests(tmp)
     new_language_debug_tests(tmp)
+
+    print('Assembly')
+    asm_tests(tmp)
 
     print('Built-in terminal (xterm emulation)')
     terminal_emulator_tests()

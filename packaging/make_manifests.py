@@ -10,7 +10,7 @@ import sys
 
 REPO = 'BooperFlow/terminal-idea'
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-DESC = 'Terminal IDE in the style of IntelliJ IDEA for Java, Kotlin, C, C++, Python, Rust, Go, JavaScript and TypeScript'
+DESC = 'Terminal IDE in the style of IntelliJ IDEA for Java, Kotlin, C, C++, Python, Rust, Go, JavaScript, TypeScript and assembly'
 
 
 def main():

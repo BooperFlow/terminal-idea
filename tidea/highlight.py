@@ -2,7 +2,7 @@
 import re
 from functools import lru_cache
 
-from . import markup
+from . import asm, markup
 
 KEYWORDS = frozenset('''abstract assert boolean break byte case catch char class const continue default do double
 else enum extends final finally float for goto if implements import instanceof int interface long native new package
@@ -35,6 +35,8 @@ def tokenize_line(line, state, lang='java'):
         return tokenize_rust(line, state)
     if lang in CLIKE:
         return tokenize_clike(line, state, lang)
+    if lang in ('asm', 'gas'):
+        return asm.tokenize(line, state, lang == 'gas')
     if lang in markup.TOKENIZERS:
         return markup.tokenize(line, state, lang)
     return tokenize_java(line, state)
@@ -380,7 +382,8 @@ class Highlighter:
 
     @property
     def lang(self):
-        return getattr(self.buf, 'lang', None) or getattr(self.buf, 'syntax', None) or 'java'
+        lang = getattr(self.buf, 'lang', None) or getattr(self.buf, 'syntax', None) or 'java'
+        return 'gas' if lang == 'asm' and asm.is_gas(self.buf.path) else lang
 
     def invalidate(self, row):
         if row + 1 < len(self.states):

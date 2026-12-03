@@ -4,7 +4,7 @@ import re
 import threading
 import time
 
-from . import javaparse, lombok
+from . import asm, javaparse, lombok
 from .highlight import KEYWORDS, PRIMITIVES
 from .javaparse import split_top, compact
 from .javatools import Helper
@@ -973,7 +973,7 @@ class Intel:
             from .languages import (RUST_KEYWORDS, RUST_LIB, GO_KEYWORDS, GO_TYPES, GO_LIB, JS_KEYWORDS, TS_KEYWORDS, JS_LIB,
                                     KOTLIN_KEYWORDS, KOTLIN_TYPES, KOTLIN_LIB)
             kws = {'python': PY_KEYWORDS, 'c': C_KEYWORDS, 'cpp': CPP_KEYWORDS, 'rust': RUST_KEYWORDS, 'go': GO_KEYWORDS | GO_TYPES,
-                   'javascript': JS_KEYWORDS, 'typescript': TS_KEYWORDS, 'kotlin': KOTLIN_KEYWORDS | KOTLIN_TYPES}.get(lang, set())
+                   'javascript': JS_KEYWORDS, 'typescript': TS_KEYWORDS, 'kotlin': KOTLIN_KEYWORDS | KOTLIN_TYPES, 'asm': asm.WORDS}.get(lang, set())
             libs = {'python': PY_BUILTINS, 'c': C_LIB, 'cpp': CPP_LIB, 'rust': RUST_LIB, 'go': GO_LIB, 'javascript': JS_LIB,
                     'typescript': JS_LIB, 'kotlin': KOTLIN_LIB}.get(lang, [])
             for w in words - set(kws):
@@ -1023,6 +1023,10 @@ class Intel:
         if buf.lang == 'python':
             pats = [r'^\s*(?:async\s+)?def\s+%s\b' % re.escape(word), r'^\s*class\s+%s\b' % re.escape(word),
                     r'^\s*%s\s*(?::[^=]*)?=' % re.escape(word)]
+        elif buf.lang == 'asm':
+            w = re.escape(word)
+            pats = [r'^\s*\.?%s\s*:' % w, r'^\s*%s\s+(?i:equ|d[bwdqt]|res[bwdq])\b' % w, r'^\s*%%(?i:define|i?macro|assign)\s+%s\b' % w,
+                    r'^\s*\.(?:equ|set|macro)\s+%s\b' % w]
         elif buf.lang == 'rust':
             w = re.escape(word)
             pats = [r'^\s*(?:pub(?:\([^)]*\))?\s+)?(?:const\s+|async\s+|unsafe\s+)*fn\s+%s\b' % w,

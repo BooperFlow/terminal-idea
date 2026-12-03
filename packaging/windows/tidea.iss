@@ -47,6 +47,8 @@ en.LangHint=Setup downloads and installs the compilers and runtimes of the selec
 ru.LangHint=Программа установки сама скачает и установит всё нужное для выбранных языков. Windows может запросить разрешение. Добавить языки можно и позже, запустив установку ещё раз.
 en.LangInstalled=%1 — already installed
 ru.LangInstalled=%1 — уже установлено
+en.LangAsm=Assembly (NASM)
+ru.LangAsm=Ассемблер (NASM)
 en.LangRunning=Downloading and installing the selected languages…
 ru.LangRunning=Скачивание и установка выбранных языков…
 en.LangFailed=Some languages could not be installed. Terminal IDEA itself works; run Setup again to retry.
@@ -72,7 +74,7 @@ Filename: "{app}\tidea.exe"; Description: "{cm:StartNow}"; Flags: nowait postins
 
 [Code]
 const
-  LangCount = 7;
+  LangCount = 8;
 
 var
   LangPage: TInputOptionWizardPage;
@@ -109,6 +111,7 @@ begin
   AddLanguage(4, 'kotlin', 'Kotlin', InPath('kotlinc.bat') or FileExists(ExpandConstant('{localappdata}\Programs\kotlinc\bin\kotlinc.bat')));
   AddLanguage(5, 'go', 'Go', InPath('go.exe'));
   AddLanguage(6, 'rust', 'Rust', InPath('rustc.exe'));
+  AddLanguage(7, 'asm', CustomMessage('LangAsm'), InPath('nasm.exe'));
 end;
 
 function SelectedLanguages: string;

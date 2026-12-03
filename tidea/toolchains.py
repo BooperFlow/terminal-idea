@@ -9,7 +9,7 @@ import tempfile
 import urllib.request
 import zipfile
 
-from . import languages
+from . import asm, languages
 from .i18n import lang
 
 KOTLIN_API = 'https://api.github.com/repos/JetBrains/kotlin/releases/latest'
@@ -19,12 +19,13 @@ LANGUAGES = {
     'kotlin': ('Kotlin', None, [], 'https://kotlinlang.org/docs/command-line.html'),
     'python': ('Python', 'Python.Python.3.13', [], 'https://www.python.org/downloads'),
     'cpp': ('C / C++ (GCC, gdb)', 'BrechtSanders.WinLibs.POSIX.UCRT', [], 'https://winlibs.com'),
+    'asm': ('Assembly (NASM)', 'BrechtSanders.WinLibs.POSIX.UCRT', [], 'https://winlibs.com'),          # the same package has nasm
     # the GNU toolchain brings its own linker; the default one needs Visual Studio
     'rust': ('Rust', 'Rustlang.Rustup', ['--override', '-y --default-host x86_64-pc-windows-gnu'], 'https://rustup.rs'),
     'go': ('Go', 'GoLang.Go', [], 'https://go.dev/dl'),
     'javascript': ('JavaScript / TypeScript (Node.js)', 'OpenJS.NodeJS.LTS', [], 'https://nodejs.org'),
 }
-ALIASES = {'c': 'cpp', 'c++': 'cpp', 'typescript': 'javascript', 'node': 'javascript', 'js': 'javascript', 'ts': 'javascript'}
+ALIASES = {'c': 'cpp', 'nasm': 'asm', 'assembly': 'asm', 'assembler': 'asm', 'c++': 'cpp', 'typescript': 'javascript', 'node': 'javascript', 'js': 'javascript', 'ts': 'javascript'}
 # winget: nothing newer to install / already installed
 ALREADY = {0x8A15002B, 0x8A150061}
 
@@ -41,6 +42,7 @@ def has_jdk():
 def installed(key):
     """Can the IDE use this language already?"""
     found = {'java': has_jdk, 'kotlin': languages.kotlinc_exe, 'python': languages.python_exe, 'cpp': lambda: languages.compiler('cpp'),
+             'asm': lambda: asm.nasm_exe() and languages.compiler('c'),
              'rust': languages.rustc, 'go': languages.go_exe, 'javascript': languages.node_exe}[key]
     return bool(found())
 

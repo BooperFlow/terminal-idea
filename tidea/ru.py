@@ -535,4 +535,9 @@ New Python File in %s => Новый файл Python в {}
 New C Source File in %s => Новый файл C в {}
 New C++ Source File in %s => Новый файл C++ в {}
 New Header File in %s => Новый заголовочный файл в {}
+Assembly => Ассемблер
+Assembly: Hello World => Ассемблер: Hello World
+Assembly File => Файл ассемблера
+Reformat is not available for assembly => Форматирование для ассемблера недоступно
+This refactoring is not available for assembly (Rename is) => Этот рефакторинг для ассемблера недоступен (переименование работает)
 '''

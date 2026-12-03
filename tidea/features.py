@@ -274,9 +274,15 @@ class FeaturesMixin:
         ('function', re.compile(r'^(?!\s*(?:return|else|if|for|while|switch|case|#)\b)[\w:*&<>\s]+?\b(\w+)\s*\([^;]*\)\s*(?:const\s*)?\{?\s*$')),
     ]
 
-    def scan_symbols(self, lines):
+    def scan_symbols(self, lines, path=''):
         """[(name, kind, row, col)] of the top-level declarations in a source file."""
         res = []
+        if path.lower().endswith(('.asm', '.nasm', '.s')):
+            for r, line in enumerate(lines[:20000]):
+                m = re.match(r'\s*([^\W\d][\w$]*)\s*:', line)
+                if m:
+                    res.append((m.group(1), 'function', r, m.start(1)))
+            return res
         for r, line in enumerate(lines[:20000]):
             if not line or line[0] in ' \t' and not line.lstrip().startswith(('def ', 'fn ', 'pub fn', 'func ', 'fun ', 'async def', 'class ')):
                 continue
@@ -314,7 +320,7 @@ class FeaturesMixin:
                         stamp = (st.st_mtime_ns, st.st_size)
                     hit = known.get(f)
                     new[f] = hit if hit and hit[0] == stamp else \
-                        (stamp, self.scan_symbols(texts[f][1] if f in texts else textfile.read(f)[0].split('\n')))
+                        (stamp, self.scan_symbols(texts[f][1] if f in texts else textfile.read(f)[0].split('\n'), f))
                 except OSError:
                     continue
             return new, [(name, kind, f, r, c) for f, (_, found) in new.items() for name, kind, r, c in found]
@@ -726,6 +732,8 @@ class FeaturesMixin:
         threading.Thread(target=work, daemon=True).start()
 
     def _param_index(self, b):
+        if b.lang == 'asm':
+            return {}
         if b.lang != 'java':
             return self.overlay(b, 'params', b.version, lambda s: refactor.function_params_index(s.lines, s.lang), {})
         if not self.project:
@@ -952,6 +960,9 @@ class FeaturesMixin:
         b = self.buf
         if not b or not b.lang:
             return
+        if b.lang == 'asm':
+            self.status('This refactoring is not available for assembly (Rename is)')
+            return
         s = b.sel()
         if not s:
             b.extend_selection()
@@ -996,6 +1007,9 @@ class FeaturesMixin:
         b = self.buf
         if not b or not b.lang:
             return
+        if b.lang == 'asm':
+            self.status('This refactoring is not available for assembly (Rename is)')
+            return
         s = b.sel()
         if not s:
             self.status('Select the statements to extract first', error=True)
@@ -1024,6 +1038,9 @@ class FeaturesMixin:
         b = self.buf
         if not b or not b.lang:
             return
+        if b.lang == 'asm':
+            self.status('This refactoring is not available for assembly (Rename is)')
+            return
         res = refactor.inline_variable(b.lines, b.lang, b.row, b.col)
         if isinstance(res, str):
             self.status(res, error=True)
@@ -1035,6 +1052,9 @@ class FeaturesMixin:
     def change_signature_action(self):
         b = self.buf
         if not b or not b.lang:
+            return
+        if b.lang == 'asm':
+            self.status('This refactoring is not available for assembly (Rename is)')
             return
         d = refactor.declaration_at(b.lines, b.row, b.lang)
         if not d:
