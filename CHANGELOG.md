@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.7.0
+- **Big projects open at once**: 1500 Java files took 4 seconds and froze the screen for 1.5 seconds now and then; now 0.4 seconds
+  and no pauses. Classes are read in the background and remembered for the next start.
+- **The Russian interface is complete**: messages, dialogs, questions and hints.
+- **Vim mode**: visual block (Ctrl+V) with I, A, c, d, y, p, r and $.
+- Fixed: Tab right after a word in Python inserted spaces instead of the suggestion (since 2.6.1); Open in Terminal in the project view
+  and terminal commands of plugins did nothing; an error when cutting or pasting without an open file.
+
 ## 2.6.1
 - **Typing is fast in big files**: in a Python file of 1700 lines a letter took up to 0.7 s to appear, now about 0.01 s. Git marks,
   unused names, parameter hints and suggestions are computed in the background.

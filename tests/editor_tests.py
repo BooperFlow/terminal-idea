@@ -444,6 +444,9 @@ VIM = [   # text with | at the caret, keys, result (checked against Neovim)
     ('|ab cd', 'yewviwp', 'ab a|b'), ('|a\nb', 'yyjVp', 'a\n|a'), ('|a b', 'xu', '|a b'), ('|a b', 'xxuu', '|a b'), ('|a b', 'dwu', '|a b'),
     ('|x\ny', '"ayyj"_dd"ap', 'x\n|x'), ('|foo a foo', '*', 'foo a |foo'), ('|a.b', 'qqxq@q', '|b'), ('|a\na\na', 'qqA!^jq2@q', 'a!\na!\na|!'),
     ('|<b>x</b>', 'fxcitQ^', '<b>|Q</b>'), ('{\n  |a\n  b\n}', 'di{', '{\n|}'), ('|a b', 'в$', '|') , ('|a b', 'чч', '|b'),
+    ('|ab\nab\nab', '¤jjIx^', '|xab\nxab\nxab'), ('a|b\nab', '¤jd', '|a\na'), ('|ab\nc', '¤j$Ax^', '|abx\ncx'), ('|ab\nab', '¤jcX^', '|Xb\nXb'),
+    ('|ab\ncd', '¤jy$p', 'ab|a\ncdc'), ('|ab\ncd', '¤jlrz', '|zz\nzz'), ('|abc\n\nabc', 'l¤jjd', 'a|c\n\nac'), ('|ab\ncd', '¤jlU', '|AB\nCD'),
+    ('|a b\na b', '¤jIx^u', '|a b\na b'), ('|ab\nab\nab\nab', '¤jIx^jj.', 'xab\nxab\n|xab\nxab'),
     ('|a b\na a', ':%s/a/z/g\n', 'z b\n|z z'), ('|ab', ':s/\\(b\\)/x/\n', '|ab'), ('|ab', ':s/(b)/[\\1&]/\n', '|a[bb]'), ('|a\nb\nc', ':2\n', 'a\n|b\nc'),
     ('|a\nb\nc', ':2,3d\n', '|a'), ('|a\nb\nc', 'Vj:d\n', '|c'), ('|a b c', '/c\n', 'a b |c'), ('|c b c', '/c\nn', '|c b c'), ('|a b', 'i\n^', '\n|a b'),
 ]
@@ -465,7 +468,7 @@ def vim_tests():
         a.vim, a.popups, a.findbar = None, [], None
         b.undo_stack, b.redo_stack, b.last_kind = [], [], None
         for ch in seq:
-            keys(a, {'^': 'Esc', '\n': 'Enter'}.get(ch, ch))
+            keys(a, {'^': 'Esc', '\n': 'Enter', '¤': 'C-v'}.get(ch, ch))
         got = list(b.lines)
         got[b.row] = got[b.row][:b.col] + '|' + got[b.row][b.col:]
         if '\n'.join(got) != want:

@@ -9,18 +9,19 @@ from .term import RU_TO_QWERTY
 from .util import col_from_vcol, vcol
 from .widgets import LineEdit, Popup, TextViewer
 
-CTRL_KEYS = {'C-r', 'C-d', 'C-u', 'C-f', 'C-b', 'C-e', 'C-y', 'C-o'}       # taken from the IDE outside insert mode
+CTRL_KEYS = {'C-r', 'C-d', 'C-u', 'C-f', 'C-b', 'C-e', 'C-y', 'C-o', 'C-v'}       # taken from the IDE outside insert mode
 NAMED = {'Left': 'h', 'Right': 'l', 'Up': 'k', 'Down': 'j', 'Home': '0', 'End': '$', 'Backspace': 'BS', 'Enter': '+', 'Del': 'x',
          'PgDn': 'C-f', 'PgUp': 'C-b', ' ': 'SP'}
 RU_KEYS = dict(RU_TO_QWERTY, **{'Ж': ':', 'Б': '<', 'Ю': '>', 'Э': '"', 'Х': '{', 'Ъ': '}', 'Ё': '~', '№': '#'})
 OPERATORS = {'d', 'c', 'y', '>', '<', '=', 'gu', 'gU', 'g~', 'gc'}
 PAIR_OBJECTS = {'(': '()', ')': '()', 'b': '()', '[': '[]', ']': '[]', '{': '{}', '}': '{}', 'B': '{}', '<': '<>', '>': '<>'}
 FAR = 10 ** 9
+VISUAL = ('visual', 'vline', 'vblock')
 JUMPS = {'gg', 'G', '%', '{', '}', 'n', 'N', '*', '#', "'", '`', 'H', 'M', 'L'}        # Ctrl+O goes back
 
 HELP = '''Vim mode — what works
 
-Modes        i I a A o O s S C   insert     v V   visual, visual line     Esc   back to normal     gv   last selection
+Modes        i I a A o O s S C   insert     v V Ctrl+V   visual: characters, lines, block (I and A type on every line)     gv   last selection
 Motions      h j k l  w b e ge  W B E  0 ^ $  gg G  { }  %  H M L  f F t T ; ,  n N  * #  '<mark>  `<mark>
 Operators    d c y  > < =  gu gU g~  gc (comment)    with a motion or a text object; doubled = whole line (dd, yy, gcc)
 Text objects iw aw iW aW  i" a" i' i`  i( i[ i{ i<  (a… includes the brackets)  ip ap  it at
@@ -104,7 +105,8 @@ class CommandLine(Popup):
 class Vim:
     def __init__(self, app):
         self.app = app
-        self.mode = 'normal'             # normal, insert, visual, vline
+        self.mode = 'normal'             # normal, insert, visual, vline, vblock
+        self.block_text = None           # text copied as a block
         self.b = None
         self.pending = []
         self.start = None                # where the visual selection began
@@ -124,7 +126,8 @@ class Vim:
         self.failed = False              # the last command was impossible: stops a macro
         self.own_undo = False            # the command arranged its own undo steps
         self.insert_count = 1
-        self.seen = None                 # caret and selection as Vim left them
+        self.block_rows, self.block_home = (), None
+        self.seen = None                 # caret, selection and text as Vim left them
 
     # ---------------------------------------------------------------- keys
     def attach(self):
@@ -134,7 +137,9 @@ class Vim:
             if self.b is not None and self.session:
                 self.leave_insert()
             self.b, self.mode, self.pending, self.start = b, 'normal', [], None
-        if self.mode in ('visual', 'vline') and self.seen != (b.row, b.col, b.anchor):
+        if self.mode in VISUAL and self.seen != (b.row, b.col, b.anchor, b.version):
+            if self.mode == 'vblock':
+                b.carets = []
             self.mode, self.start, b.linewise = 'normal', None, False         # a click, Shift+arrows or an IDE action
         if self.mode == 'normal' and b.sel():
             lo, hi = b.sel()
@@ -159,7 +164,7 @@ class Vim:
                 b.delete_word_left()
                 return True
             return False
-        if editorx.carets(b):                             # several carets: plain editing
+        if editorx.carets(b) and self.mode != 'vblock':   # several carets: plain editing
             return False
         if k == 'Esc':
             if self.pending or self.mode != 'normal':
@@ -198,7 +203,9 @@ class Vim:
         self.pending = []
         self.own_undo = False
         self.insert_count = 1
-        visual = self.mode in ('visual', 'vline')
+        self.block_home = None           # the caret returns to where I or A began
+        self.block_rows = ()             # the lines that repeat the inserted text, with their columns
+        visual = self.mode in VISUAL
         shape = self.visual_shape() if visual else None
         base = self.undo_base()
         try:
@@ -223,16 +230,18 @@ class Vim:
         b.clamp()
         if self.mode == 'normal':
             b.col = min(b.col, max(0, len(b.lines[b.row]) - 1))
-        elif self.mode in ('visual', 'vline'):
+        elif self.mode in VISUAL:
             b.linewise = self.mode == 'vline'
             b.col = min(b.col, max(0, len(b.lines[b.row]) - 1))
             cur = (b.row, b.col)
             r, c = self.start
             c = min(c, len(b.lines[r]))
+            if self.mode == 'vblock':
+                return self.show_block()
             b.anchor = (r, c) if cur >= (r, c) else (r, min(c + 1, len(b.lines[r])))
         while editorx.hidden_by(b, b.row) is not None:
             editorx.expand(b, b.row)
-        self.seen = (b.row, b.col, b.anchor)
+        self.seen = (b.row, b.col, b.anchor, b.version)
 
     def undo_base(self):
         """The undo stack and the text before a command; the caret goes back to where the command began."""
@@ -252,7 +261,8 @@ class Vim:
         b.anchor = None
         b.linewise = False
         line = b.lines[b.row]
-        self.session = {'base': base, 'keys': keys, 'shape': shape, 'version': base[1][4], 'count': self.insert_count,
+        self.session = {'base': base, 'keys': keys, 'shape': shape, 'version': base[1][4], 'count': self.insert_count, 'block': self.block_rows,
+                        'home': self.block_home,
                         'before': b.lines[:b.row] + [line[:b.col]], 'after': [line[b.col:]] + b.lines[b.row + 1:]}
 
     def inserted(self):
@@ -275,16 +285,26 @@ class Vim:
             return
         b.anchor = None
         if s:
+            block = s['block']
             self.session = s
             text = self.inserted()
             self.session = None
             if s['count'] > 1 and text and not self.replaying:
                 self.insert_again(s, text, s['count'] - 1)
+            if block and text and '\n' not in text:
+                for r, v in block:                        # the other lines of a block get the same text
+                    line = b.lines[r]
+                    line += ' ' * (v - vcol(line, len(line)))
+                    c = col_from_vcol(line, v)
+                    b.lines[r] = line[:c] + text + line[c:]
+                b.changed(min(r for r, _ in block))
             if b.change_id != s['version']:
                 self.one_undo_step(s['base'])
             if not self.replaying:
                 self.repeatable = (s['keys'], text, s['shape'])
-        if b.col > 0:
+        if s and s['home']:
+            b.row, b.col = s['home']
+        elif b.col > 0:
             b.col -= 1
         self.settle()
 
@@ -317,7 +337,8 @@ class Vim:
                 kind, rows, cols = shape
                 self.mode, self.start = kind, (b.row, b.col)
                 r = min(b.row + rows, len(b.lines) - 1)
-                b.row, b.col = r, (b.col + cols if rows == 0 else cols)
+                b.row, b.col = r, (b.col + min(cols, 9999) if rows == 0 or kind == 'vblock' else cols)
+                self.want = FAR if cols == FAR else None
                 self.settle()
             self.pending = list(keys)
             self.run()
@@ -336,12 +357,17 @@ class Vim:
     def visual_shape(self):
         b = self.b
         a, z = sorted([self.start, (b.row, b.col)])
+        if self.mode == 'vblock':
+            c1, c2 = self.block_columns()
+            return self.mode, z[0] - a[0], FAR if c2 == FAR else c2 - c1
         return self.mode, z[0] - a[0], (z[1] - a[1] if z[0] == a[0] else z[1])
 
     def leave_visual(self):
         b = self.b
-        if self.mode in ('visual', 'vline'):
+        if self.mode in VISUAL:
             self.last_visual = (self.mode, self.start, (b.row, b.col))
+        if self.mode == 'vblock':
+            b.carets = []
         self.mode, self.start = 'normal', None
         b.anchor, b.linewise = None, False
         self.settle()
@@ -350,6 +376,8 @@ class Vim:
         b = self.b
         if self.mode == mode:
             return self.leave_visual()
+        if self.mode == 'vblock':
+            b.carets = []
         if self.mode == 'normal':
             self.start = (b.row, b.col)
         self.mode = mode
@@ -369,9 +397,13 @@ class Vim:
             k += q.next()
         n = count or 1
         b = self.b
-        visual = self.mode in ('visual', 'vline')
+        visual = self.mode in VISUAL
 
-        if visual:
+        if self.mode == 'vblock':
+            action = self.parse_block(k, reg, n, q)
+            if action:
+                return action
+        elif visual:
             if k in ('i', 'a'):
                 obj = q.next()
                 return lambda: self.select_object(k, obj, n)
@@ -390,11 +422,12 @@ class Vim:
                 return lambda: self.visual_replace(ch)
             if k == ':':
                 return lambda: self.command_line(':', "'<,'>")
-        elif k in OPERATORS:
+        if not visual and k in OPERATORS:
             return self.parse_operator(k, reg, count, q)
 
         simple = {
-            'v': lambda: self.enter_visual('visual'), 'V': lambda: self.enter_visual('vline'), 'gv': self.reselect,
+            'v': lambda: self.enter_visual('visual'), 'V': lambda: self.enter_visual('vline'), 'C-v': lambda: self.enter_visual('vblock'),
+            'gv': self.reselect,
             ':': lambda: self.command_line(':'), '/': lambda: self.command_line('/'), '?': lambda: self.command_line('?'),
             'u': lambda: self.undo(b.undo, n), 'C-r': lambda: self.undo(b.redo, n), '.': lambda: self.repeat(count),
             'i': lambda: self.insert_mode(n), 'a': lambda: self.insert_at(b.col + (1 if b.lines[b.row] else 0), n),
@@ -1065,6 +1098,162 @@ class Vim:
                 self.mode, self.start = mode, start
                 b.row, b.col = end
 
+    # ---------------------------------------------------------------- visual block
+    def block_columns(self):
+        """First and last display column of the block; the last is FAR after $."""
+        b = self.b
+        r, c = self.start
+        x, y = vcol(b.lines[r], min(c, len(b.lines[r]))), vcol(b.lines[b.row], b.col)
+        return min(x, y), FAR if self.want == FAR else max(x, y)
+
+    def block_ranges(self):
+        """[(row, start, end)] of the block; start == end on lines that do not reach it."""
+        c1, c2 = self.block_columns()
+        res = []
+        for r in range(min(self.start[0], self.b.row), max(self.start[0], self.b.row) + 1):
+            line = self.b.lines[r]
+            s = col_from_vcol(line, c1)
+            res.append((r, s, len(line) if c2 == FAR else max(s, min(len(line), col_from_vcol(line, c2) + 1))))
+        return res
+
+    def show_block(self):
+        b = self.b
+        b.linewise = False
+        b.carets = []
+        for r, s, e in self.block_ranges():
+            if r == b.row:
+                b.anchor = (r, e if b.col <= s and e > s + 1 else s)
+            elif e > s:
+                b.carets.append([(r, s), r, e])
+        while editorx.hidden_by(b, b.row) is not None:
+            editorx.expand(b, b.row)
+        self.seen = (b.row, b.col, b.anchor, b.version)
+
+    def parse_block(self, k, reg, n, q):
+        if k in ('I', 'A'):
+            return lambda: self.block_insert(k)
+        if k == 'r':
+            ch = q.next()
+            return lambda: self.block_change(lambda t: ch * len(t)) if ch != '\n' else None
+        case = {'~': str.swapcase, 'g~': str.swapcase, 'u': str.lower, 'gu': str.lower, 'U': str.upper, 'gU': str.upper}.get(k)
+        if case:
+            return lambda: self.block_change(case)
+        if k in ('d', 'x', 'X', 'y', 'c', 's', 'D', 'C', 'p', 'P'):
+            return lambda: self.block_cut(k, reg)
+        if k in ('>', '<'):
+            return lambda: self.block_shift(k == '>', n)
+        if k == 'J':
+            return self.visual_join
+        if k in ('o', 'O'):
+            return self.swap_ends if k == 'o' else self.swap_columns
+        if k in ('S', 'R', 'Y', 'gc', '='):               # whole lines
+            self_op = {'S': 'c', 'R': 'c', 'Y': 'y'}.get(k, k)
+            return lambda: self.visual_op(self_op, reg, n, lines=True)
+        if k == ':':
+            return lambda: self.command_line(':', "'<,'>")
+        return None
+
+    def swap_columns(self):
+        b = self.b
+        r, c = self.start
+        self.start = (r, min(b.col, len(b.lines[r])))
+        b.col = min(c, len(b.lines[b.row]))
+
+    def block_top_left(self, ranges):
+        """End the selection with the caret at its first character."""
+        self.leave_visual()
+        self.b.row, self.b.col = ranges[0][0], ranges[0][1]
+
+    def block_change(self, fn):
+        b, ranges = self.b, self.block_ranges()
+        self.block_top_left(ranges)
+        for r, s, e in ranges:
+            b.lines[r] = b.lines[r][:s] + fn(b.lines[r][s:e]) + b.lines[r][e:]
+        b.changed(ranges[0][0])
+
+    def block_cut(self, k, reg):
+        b, ranges = self.b, self.block_ranges()
+        if k in 'DC':
+            ranges = [(r, s, len(b.lines[r])) for r, s, e in ranges]
+        c1 = self.block_columns()[0]
+        put = self.load(reg) if k in 'pP' else None
+        text = '\n'.join(b.lines[r][s:e] for r, s, e in ranges)
+        self.block_top_left(ranges)
+        block = put and put[0] == self.block_text
+        if text.strip('\n'):
+            self.store(None if put else reg, text, False, k == 'y')
+            if not put:
+                self.block_text = text
+        if k == 'y':
+            return
+        for r, s, e in ranges:
+            b.lines[r] = b.lines[r][:s] + b.lines[r][e:]
+        b.changed(ranges[0][0])
+        if k in 'csC':
+            self.block_rows = [(r, c1) for r, s, e in ranges[1:] if vcol(b.lines[r], len(b.lines[r])) >= c1]
+            rows = self.block_rows
+            self.insert_mode()
+            self.block_rows = rows
+        elif put:
+            if block:
+                self.put_block(put[0].split('\n'), 1, False)
+            elif '\n' in put[0]:
+                b.insert('\n' + put[0] if put[1] else put[0])
+                b.col = max(0, b.col - 1)
+            else:                                        # one line of text replaces every line of the block
+                for r, s, e in ranges:
+                    b.lines[r] = b.lines[r][:s] + put[0] + b.lines[r][s:]
+                b.changed(ranges[0][0])
+                b.col += len(put[0]) - 1
+
+    def block_insert(self, k):
+        b, ranges = self.b, self.block_ranges()
+        c1, c2 = self.block_columns()
+        if k == 'I':
+            rows = [(r, c1) for r, s, e in ranges if vcol(b.lines[r], len(b.lines[r])) >= c1]
+        elif c2 == FAR:
+            rows = [(r, vcol(b.lines[r], len(b.lines[r]))) for r, s, e in ranges]
+        else:
+            rows = [(r, c2 + 1) for r, s, e in ranges]
+        self.block_top_left(ranges)
+        r, v = rows[0]
+        line = b.lines[r]
+        if vcol(line, len(line)) < v:
+            b.replace_line(r, line + ' ' * (v - vcol(line, len(line))))
+        b.col = col_from_vcol(b.lines[r], v)
+        self.insert_mode()
+        self.block_rows = rows[1:]
+        self.block_home = ranges[0][:2]
+
+    def block_shift(self, right, n):
+        from .buffer import INDENT
+        b, ranges = self.b, self.block_ranges()
+        self.block_top_left(ranges)
+        for r, s, e in ranges:
+            line = b.lines[r]
+            if right and s < len(line):
+                b.lines[r] = line[:s] + INDENT * n + line[s:]
+            elif not right:
+                blanks = len(line[s:]) - len(line[s:].lstrip(' '))
+                b.lines[r] = line[:s] + line[s + min(blanks, len(INDENT) * n):]
+        b.changed(ranges[0][0])
+
+    def put_block(self, rows, n, after):
+        b = self.b
+        v = vcol(b.lines[b.row], b.col + (1 if after and b.lines[b.row] else 0))
+        width = max(len(x) for x in rows)
+        top = b.row
+        for i, text in enumerate(rows):
+            if top + i == len(b.lines):
+                b.lines.append('')
+            line = b.lines[top + i]
+            line += ' ' * (v - vcol(line, len(line)))
+            c = col_from_vcol(line, v)
+            text = text.ljust(width) * (n - 1) + (text.ljust(width) if line[c:] else text)
+            b.lines[top + i] = line[:c] + text + line[c:]
+        b.changed(top)
+        b.col = col_from_vcol(b.lines[top], v)
+
     # ---------------------------------------------------------------- registers
     def store(self, reg, text, whole, yank=False):
         if reg == '_':
@@ -1094,6 +1283,8 @@ class Vim:
     def put(self, reg, n, after):
         b = self.b
         text, whole = self.load(reg)
+        if text == self.block_text and not whole:
+            return self.put_block(text.split('\n'), n, after)
         if whole:
             at = b.row + (1 if after else 0)
             if after and b.row in editorx.folds(b):
@@ -1438,7 +1629,7 @@ class VimMixin:
         if v is None or v.b is not self.buf:
             return 'NORMAL'
         rec = '● @%s ' % v.recording[0] if v.recording else ''
-        return rec + {'vline': 'V-LINE'}.get(v.mode, v.mode.upper()) + (' ' + ''.join(v.pending) if v.pending else '')
+        return rec + {'vline': 'V-LINE', 'vblock': 'V-BLOCK'}.get(v.mode, v.mode.upper()) + (' ' + ''.join(v.pending) if v.pending else '')
 
     def vim_block_cursor(self):
         return self.vim_label() not in ('', 'INSERT') and self.focus == 'editor' and not self.popups
