@@ -38,15 +38,15 @@ def shift_rows(rows, row, delta):
 
 
 class OverlayMixin:
-    def overlay(self, b, slot, key, compute, empty, background=True):
+    def overlay(self, b, slot, key, compute, empty, background=True, slow=False):
         """Result of compute(snapshot) for key, or the latest one while the new one is not ready.
-        background=False: compute reads data of the main thread; it only waits for a pause."""
+        slow: known to take long, also the first time. background=False: compute reads data of the main thread; it only waits for a pause."""
         ent = b.overlays.get(slot)
         if ent is not None and ent['key'] == key:
             return ent['value']
         if ent is None:
-            ent = b.overlays[slot] = {'key': None, 'value': empty, 'ms': 0 if len(b.lines) < 1500 else 99, 'busy': False}
-        if ent['ms'] < FAST_MS or (not background and time.time() - b.edit_time >= PAUSE):
+            ent = b.overlays[slot] = {'key': None, 'value': empty, 'ms': 0 if len(b.lines) < 1500 and not slow else 99, 'busy': False}
+        if ent['ms'] < FAST_MS and not slow or (not background and time.time() - b.edit_time >= PAUSE):
             self._overlay_run(ent, key, compute, b)
         elif ent['busy'] or time.time() - b.edit_time < PAUSE:
             self.overlay_wait = True
@@ -78,6 +78,10 @@ class OverlayMixin:
     def overlay_tick(self):
         """Typing paused: draw again, which starts the postponed work."""
         b = self.buf
+        if b is not None and b.lang == 'python' and self.intel and not self.jedi_warm:
+            self.jedi_warm = True
+            snap, intel = Snapshot(b), self.intel
+            threading.Thread(target=lambda: intel.warm_up(snap), daemon=True).start()
         if self.overlay_wait and b is not None and time.time() - b.edit_time >= PAUSE:
             self.overlay_wait = False
             self.dirty = True
@@ -98,7 +102,14 @@ class OverlayMixin:
             return
         if isinstance(k, str) and k in FLUSH_KEYS and self.buf is not None and self.buf.is_java:
             self.completion_tick()
-        self.completion_token = getattr(self, 'completion_token', 0) + 1
+        elif k == 'Tab' and self.focus == 'editor' and not self.completion and not self.popups:
+            # "are", Tab: the list is on its way, and Tab is meant for it
+            end = time.time() + 0.7
+            while (self.completion_due or self.completion_busy) and not self.completion and time.time() < end:
+                self.completion_tick()
+                self.process_queue()
+                time.sleep(0.005)
+        self.completion_token += 1
         self.completion_due = False
 
     def request_completion(self):
@@ -127,7 +138,7 @@ class OverlayMixin:
 
     def completion_tick(self):
         """No key is waiting: compute the requested suggestions (Java here, the rest in a thread: jedi and language servers are slow)."""
-        if not getattr(self, 'completion_due', False):
+        if not self.completion_due:
             return
         b = self.buf
         if b is None or self.focus != 'editor' or self.popups or not self.intel:
@@ -138,7 +149,7 @@ class OverlayMixin:
             self.update_completion() if self.completion else self.trigger_completion(False)
             self.dirty = True
             return
-        if getattr(self, 'completion_busy', False):
+        if self.completion_busy:
             return                               # starts when the running request is done
         self.completion_due = False
         self.completion_busy = True

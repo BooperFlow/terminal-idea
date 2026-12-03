@@ -906,6 +906,15 @@ class Intel:
                 self._jedi = None
         return self._jedi
 
+    def warm_up(self, buf):
+        """The first question to jedi takes up to a second: ask it before the user does."""
+        if self.jedi():
+            try:
+                with self.jedi_lock:
+                    self.jedi().Script(code=buf.text(), path=buf.path).complete(1, 0)
+            except Exception:  # noqa: BLE001 - nobody waits for the answer
+                pass
+
     def complete_other(self, buf, explicit):
         from .languages import (LIVE_TEMPLATES as LT, C_KEYWORDS, CPP_KEYWORDS, PY_KEYWORDS, PY_BUILTINS,
                                 C_LIB, CPP_LIB)

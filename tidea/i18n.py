@@ -1,6 +1,7 @@
 """User interface language: English or Russian (Settings > Interface language; 'auto' follows the system locale)."""
 import os
 import re
+from functools import lru_cache
 
 _lang = None
 
@@ -205,7 +206,8 @@ PATTERNS = [
     (r'^Resolve them, then open Git > Interactive Rebase… again and continue\.$',
      'Разрешите их, затем снова откройте Git > Интерактивный rebase… и продолжите.'),
 ]
-_PATTERNS = [(re.compile(p), t) for p, t in PATTERNS]
+# (number of fixed characters, pattern, translation)
+_PATTERNS = [(len(re.sub(r'\((?!\?).*?\)|[\^$\\]', '', p)), re.compile(p), t) for p, t in PATTERNS]
 
 
 def system_is_russian():
@@ -258,15 +260,48 @@ def tr(s):
     return s
 
 
+_VALUE = re.compile(r'(?P<plural>(?<=[a-z])(?<!%[sdf])%s)|%[-\d.]*[sdf]')
+
+
+def load_messages(text):
+    """Lines "English => Russian" -> ({exact text: translation}, [(number of fixed characters, pattern, template)])."""
+    exact, patterns = {}, []
+    for line in text.strip().split('\n'):
+        en, ru = line.split(' => ', 1)
+        if '%' not in en:
+            exact[en] = ru.replace('{{', '{').replace('}}', '}')
+            continue
+        rx, pos = '', 0
+        for m in _VALUE.finditer(en):
+            rx += re.escape(en[pos:m.start()])
+            rx += '(?:s|es)?' if m.group('plural') else r'(-?\d+)' if m.group().endswith('d') else r'([\d.]+)' if m.group().endswith('f') else '(.*?)'
+            pos = m.end()
+        patterns.append((len(_VALUE.sub('', en)), re.compile(rx + re.escape(en[pos:]) + r'\Z', re.S), ru))
+    return exact, patterns
+
+
+@lru_cache(maxsize=2000)
+def _russian(s):
+    global _messages
+    if _messages is None:
+        from .ru import MESSAGES
+        exact, patterns = load_messages(MESSAGES)
+        _messages = exact, [x[1:] for x in sorted(patterns + _PATTERNS, key=lambda x: -x[0])]
+    if s in _messages[0]:
+        return _messages[0][s]
+    for rx, tmpl in _messages[1]:
+        m = rx.match(s)
+        if m:
+            return tmpl.format(*m.groups())
+    return s
+
+
+_messages = None
+
+
 def trm(s):
     """Translate a message: exact strings, then known patterns."""
     if not s or lang() != 'ru':
         return s
     t = tr(s)
-    if t is not s and t != s:
-        return t
-    for rx, tmpl in _PATTERNS:
-        m = rx.match(s)
-        if m:
-            return tmpl.format(*m.groups())
-    return s
+    return t if t != s else _russian(s)

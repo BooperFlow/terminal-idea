@@ -91,6 +91,7 @@ class FindBar:
 class App(VimMixin, RebaseMixin, OverlayMixin, RemoteMixin, MoreWiringMixin, MoreMixin, WiringMixin, ExtrasMixin, ToolsMixin, FeaturesMixin, DebugMixin, LangMixin, RunMixin, GitMixin, ActionsMixin):
     def __init__(self, scr, path=None):
         self.term = scr
+        sys.setswitchinterval(0.001)     # background threads give way to the screen sooner
         from .updater import settings as _settings
         from .theme import THEMES
         try:
@@ -135,6 +136,8 @@ class App(VimMixin, RebaseMixin, OverlayMixin, RemoteMixin, MoreWiringMixin, Mor
         self.claude = None
         self.usage_counts = None
         self.overlay_wait = False       # something drawn is not up to date yet (overlays.py)
+        self.completion_due = self.completion_busy = self.jedi_warm = False
+        self.completion_token = 0
         self._occ_cache = None
         self.debug = None
         self.breakpoints = {}           # path -> {row: condition}
@@ -227,14 +230,14 @@ class App(VimMixin, RebaseMixin, OverlayMixin, RemoteMixin, MoreWiringMixin, Mor
                 busy = (self.analyzer and self.analyzer.running) or self.build_running or (
                     self.intel and not self.intel.loaded) or getattr(self, 'karel_playing', False)
                 k = None
-                if getattr(self, 'completion_due', False):
+                if self.completion_due:
                     k = self.term.read_key(0)
                     if k is None:
                         self.completion_tick()
                         if self.dirty:
                             continue
                 if k is None:
-                    k = self.term.read_key(15 if getattr(self, 'completion_busy', False) else
+                    k = self.term.read_key(15 if self.completion_busy else
                                            80 if busy or (self.run_session and self.run_session.alive) else 250)
                 if k is None:
                     if busy:
@@ -316,7 +319,21 @@ class App(VimMixin, RebaseMixin, OverlayMixin, RemoteMixin, MoreWiringMixin, Mor
     def refresh_index(self, force=False):
         if self.project and (force or time.time() - self.last_index_time > 1.0):
             self.last_index_time = time.time()
-            self.project.refresh_index({b.path: b for b in self.buffers if b.is_java and b.path})
+            p = self.project
+            bufs = {b.path: b for b in self.buffers if b.is_java and b.path}
+            if p.big is None:
+                p.big = len(p.java_files()) > 60
+            if p.big:
+                p.apply_scan(bufs)                        # big project: the disk is read in the background
+                p.scan_in_background(bufs, lambda: self.post(lambda: self.index_ready(p)))
+                if force:
+                    p.wait_index(bufs, 15)
+            else:
+                p.refresh_index(bufs)
+
+    def index_ready(self, p):
+        if p is self.project:
+            p.apply_scan({b.path: b for b in self.buffers if b.is_java and b.path})
 
     def read_git_branch(self):
         try:
@@ -1845,6 +1862,8 @@ class App(VimMixin, RebaseMixin, OverlayMixin, RemoteMixin, MoreWiringMixin, Mor
             right_parts.append('⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏'[self.spinner % 10] + ' Building')
         if self.intel and not self.intel.loaded and not self.intel.helper.error:
             right_parts.append('Indexing JDK…')
+        if self.project and self.project.big and not self.project.indexed:
+            right_parts.append('Indexing project…')
         if self.vim_label():
             right_parts.append(self.vim_label())
         if b:

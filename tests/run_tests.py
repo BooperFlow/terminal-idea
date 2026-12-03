@@ -855,6 +855,9 @@ def main():
     print('Editor (tests/editor_tests.py)', flush=True)
     r = subprocess.run([sys.executable, os.path.join(ROOT, 'tests', 'editor_tests.py')])     # its own process: own settings folder
     check('editor tests', r.returncode == 0)
+    print('Every menu command (tests/menu_tests.py)', flush=True)
+    r = subprocess.run([sys.executable, os.path.join(ROOT, 'tests', 'menu_tests.py')])
+    check('menu tests', r.returncode == 0)
     print('\n%s' % ('ALL TESTS PASSED' if not FAILS else 'FAILED: %s' % ', '.join(FAILS)))
     return 1 if FAILS else 0
 

@@ -2,9 +2,10 @@
 import glob
 import json
 import os
+import threading
 import time
 
-from . import javaparse, lombok
+from . import indexcache, javaparse, lombok, textfile
 
 SKIP_DIRS = {'.git', '.hg', '.svn', '.idea', '.tidea', 'node_modules', '__pycache__', '.gradle', '.mvn'}
 EXCLUDED = {'out', 'target', 'build'}
@@ -120,6 +121,11 @@ class Project:
         self._files_cache = (0, [])
         self.index = {}       # simple name -> [(qualified, path, TypeInfo, FileInfo)]
         self._index_stamp = {}
+        self._live = set()           # sources on disk
+        self._scan_thread = self._scan_result = None
+        self.indexed = False         # the sources were read once
+        self.big = None              # many sources: the disk is read in the background
+        self.index_version = 0
 
     # ---------- layout ----------
     def source_roots(self):
@@ -276,38 +282,83 @@ class Project:
 
     # ---------- class index ----------
     def refresh_index(self, open_buffers=()):
-        """Re-parse changed sources. open_buffers: {path: Buffer} to use unsaved text."""
+        """Bring the index up to date now. open_buffers: {path: Buffer} to use unsaved text."""
+        self._scan_result = self._scan(self._index_stamp, set(open_buffers or ()))
+        self.apply_scan(open_buffers)
+
+    def scan_in_background(self, open_buffers, done):
+        """The same for big projects: done() is called in the thread; the main thread then calls apply_scan."""
+        if self._scan_thread is not None and self._scan_thread.is_alive():
+            return
+        known, skip = dict(self._index_stamp), set(open_buffers)
+
+        def work():
+            self._scan_result = self._scan(known, skip)
+            done()
+        self._scan_thread = threading.Thread(target=work, daemon=True)
+        self._scan_thread.start()
+
+    def wait_index(self, open_buffers, timeout):
+        """An action needs the classes of the project while they are read for the first time."""
+        if not self.indexed and self._scan_thread is not None:
+            self._scan_thread.join(timeout)
+            self.apply_scan(open_buffers)
+
+    def _scan(self, known, skip):
+        """Look at the sources on disk -> (their paths, {path: new stamp and contents}). Runs in any thread."""
         files = self.java_files()
-        live = set()
+        changed, cache = {}, None
         for f in files:
-            live.add(f)
-            buf = open_buffers.get(f)
-            if buf is not None:
-                stamp = ('buf', buf.version, buf.uid)
-            else:
-                try:
-                    stamp = ('disk', os.path.getmtime(f))
-                except OSError:
-                    continue
-            old = self._index_stamp.get(f)
-            if old and old[:-1] == stamp:
+            if f in skip:
                 continue
             try:
-                text = buf.text() if buf is not None else open(f, encoding='utf-8', errors='replace').read()
+                st = os.stat(f)
+                stamp = ('disk', st.st_mtime_ns, st.st_size)
+                old = known.get(f)
+                if old and old[:-1] == stamp:
+                    continue
+                if cache is None:
+                    cache = {} if self.indexed else indexcache.load(self.root)
+                info = indexcache.get(cache, f, stamp)
+                if info is None:
+                    info = javaparse.parse(textfile.read(f)[0], os.path.basename(f)[:-5])
+                changed[f] = stamp + (info,)
             except OSError:
                 continue
-            info = javaparse.parse(text, os.path.basename(f)[:-5])
-            self._index_stamp[f] = stamp + (info,)
-        for f in list(self._index_stamp):
-            if f not in live:
-                del self._index_stamp[f]
+        if not self.indexed and len(changed) > 100:
+            indexcache.save(self.root, changed, cache)
+        return files, changed
+
+    def apply_scan(self, open_buffers=()):
+        """Main thread: take over the result of a finished scan and the text of the open files."""
+        res, self._scan_result = self._scan_result, None
+        stamps = self._index_stamp
+        dirty = False
+        if res:
+            files, changed = res
+            self._live = set(files)
+            stamps.update((f, st) for f, st in changed.items() if f not in (open_buffers or ()))
+            gone = [f for f in stamps if f not in self._live]
+            for f in gone:
+                del stamps[f]
+            dirty = bool(changed or gone)
+            self.indexed = True
+        for f, buf in (open_buffers or {}).items():
+            stamp = ('buf', buf.version, buf.uid)
+            old = stamps.get(f)
+            if f in self._live and not (old and old[:-1] == stamp):
+                stamps[f] = stamp + (javaparse.parse_cached(('buf', buf.uid), buf.version, buf.text, os.path.basename(f)[:-5]),)
+                dirty = True
+        if not dirty:
+            return
         index = {}
-        for f, st in self._index_stamp.items():
+        for f, st in stamps.items():
             info = st[-1]
             for t in info.all_types():
                 q = (info.package + '.' if info.package else '') + t.qualified
                 index.setdefault(t.name, []).append((q, f, t, info))
         self.index = index
+        self.index_version += 1
 
     def file_info(self, path):
         st = self._index_stamp.get(path)
