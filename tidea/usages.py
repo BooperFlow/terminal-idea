@@ -3,7 +3,7 @@ import os
 import re
 from collections import Counter
 
-from . import javaparse
+from . import javaparse, lombok
 from .highlight import tokenize, NORMAL
 from .languages import lang_of, EXTS
 
@@ -101,7 +101,8 @@ def unused_spans(buf, counts, diags):
         # private fields used nowhere else in the file
         for t in info.all_types():
             for m in t.members:
-                if m.kind == 'field' and 'private' in m.mods and file_counts.get(m.name, 0) <= 1:
+                if m.kind == 'field' and 'private' in m.mods and file_counts.get(m.name, 0) <= 1 \
+                        and not lombok.uses_field(t, m, info):
                     spans.append((m.line, m.col, m.col + len(m.name)))
             # local variables declared but never read again inside their method
             for m in t.members:

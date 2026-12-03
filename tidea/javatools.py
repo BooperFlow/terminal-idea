@@ -512,7 +512,7 @@ class Builder:
                     diags, ok, _, herr = parse_diag_rows(rows, read_text)
                     if herr:
                         raise RuntimeError(herr)
-                except RuntimeError:
+                except RuntimeError as e:
                     cmd = javac_cmd()
                     if not cmd:
                         raise RuntimeError('No Java compiler found. Install a JDK: sudo apt install openjdk-21-jdk-headless')
@@ -521,6 +521,8 @@ class Builder:
                     r = subprocess.run(full, capture_output=True, text=True, cwd=project.root)
                     diags = parse_javac_output(r.stderr + r.stdout)
                     ok = r.returncode == 0
+                    if not ok and not diags:   # javac crashed too: say why
+                        err = str(e)
                 if ok:
                     for root in project.main_source_roots():
                         for dp, dns, fns in os.walk(root):

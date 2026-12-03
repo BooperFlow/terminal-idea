@@ -30,6 +30,7 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Comparator;
 import java.util.Enumeration;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -134,24 +135,40 @@ public class IdeaHelper {
         }
         if (units.isEmpty()) { emit("OK", "true", "0"); return; }
         List<String> opts = new ArrayList<>(List.of(
-                "-encoding", "UTF-8", "-g", "-proc:none",
+                "-encoding", "UTF-8", "-g",
                 "-Xlint:all,-serial,-processing,-classfile,-path,-options,-this-escape",
                 "-Xmaxerrs", "1000", "-Xmaxwarns", "1000"));
         if (!p[1].isEmpty()) { opts.add("-cp"); opts.add(p[1]); }
         // p[3]: extra javac flags, e.g. "--release 25 --enable-preview"
         if (!p[3].isBlank()) opts.addAll(Arrays.asList(p[3].trim().split("\\s+")));
+        // only the processor the IDE asks for (Lombok) runs; it is loaded from the classpath
+        boolean processor = opts.contains("-processor");
+        if (!processor) opts.add("-proc:none");
+        Path scratch = null;
         if (build) {
             Files.createDirectories(Paths.get(p[2]));
             opts.add("-d"); opts.add(p[2]);
+        } else if (processor) {   // files written by the processor must not land in the working directory
+            scratch = Files.createTempDirectory("tidea-apt");
+            opts.add("-d"); opts.add(scratch.toString());
         }
         StringWriter sink = new StringWriter();
         JavacTask task = (JavacTask) jc.getTask(sink, fm, dc, opts, null, units);
         boolean ok;
-        if (build) {
-            ok = task.call();
-        } else {
-            task.analyze();
-            ok = true;
+        try {
+            if (build) {
+                ok = task.call();
+            } else {
+                task.analyze();
+                ok = true;
+            }
+        } catch (RuntimeException | Error e) {
+            if (!processor) throw e;
+            Throwable c = e.getCause() == null ? e : e.getCause();
+            emit("X", "Lombok failed on Java " + System.getProperty("java.version") + " (a newer Lombok may be needed): " + c);
+            return;
+        } finally {
+            if (scratch != null) deleteTree(scratch);
         }
         for (Diagnostic<? extends JavaFileObject> d : dc.getDiagnostics()) {
             if (d.getKind() == Diagnostic.Kind.NOTE) continue;
@@ -168,6 +185,12 @@ public class IdeaHelper {
         }
         fm.close();
         emit("OK", String.valueOf(ok), String.valueOf(System.currentTimeMillis() - t0));
+    }
+
+    static void deleteTree(Path dir) throws Exception {
+        try (Stream<Path> s = Files.walk(dir)) {
+            for (Path f : s.sorted(Comparator.reverseOrder()).toList()) Files.deleteIfExists(f);
+        }
     }
 
     static ClassLoader loader(String cp) throws Exception {

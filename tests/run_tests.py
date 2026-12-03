@@ -648,6 +648,103 @@ def more_tests(tmp):
           and edit_line('a b', 3, 'C-w') == ('a ', 2))
 
 
+LOMBOK_STUB = '''package lombok.launch;
+import java.util.Set;
+import javax.annotation.processing.*;
+import javax.lang.model.SourceVersion;
+import javax.lang.model.element.TypeElement;
+class AnnotationProcessorHider {
+    @SupportedAnnotationTypes("*")
+    public static class AnnotationProcessor extends AbstractProcessor {
+        boolean done;
+        @Override public SourceVersion getSupportedSourceVersion() { return SourceVersion.latest(); }
+        @Override public boolean process(Set<? extends TypeElement> a, RoundEnvironment env) {
+            if (done) return false;
+            done = true;
+            try (java.io.Writer w = processingEnv.getFiler().createSourceFile("Generated").openWriter()) {
+                w.write("public class Generated { public static String name() { return null; } }");
+            } catch (java.io.IOException e) { throw new RuntimeException(e); }
+            return false;
+        }
+    }
+}
+'''
+LOMBOK_USER = '''import lombok.*;
+import lombok.extern.java.Log;
+@Data @Builder(toBuilder = true) @Log
+public class User {
+    private final String name;
+    private int age;
+    private boolean active;
+    @Getter(AccessLevel.NONE) private int secret;
+    public int getAge() { return age; }
+}
+'''
+
+
+def lombok_tests(tmp):
+    """The jar is a stub with Lombok's processor class name: checks the wiring, not Lombok itself."""
+    import zipfile
+    from tidea import javaparse, lombok
+    from tidea.codeinsight import Intel
+    from tidea.javatools import Helper, parse_diag_rows
+    from tidea.project import Project
+    root = os.path.join(tmp, 'lombok app')
+    for d in ('src', 'lib', 'stub'):
+        os.makedirs(os.path.join(root, d))
+    stub = os.path.join(tmp, 'AnnotationProcessorHider.java')
+    open(stub, 'w', encoding='utf-8').write(LOMBOK_STUB)
+    r = subprocess.run(javac_cmd() + ['-proc:none', '-d', os.path.join(root, 'stub'), stub], capture_output=True, text=True)
+    check('lombok stub compiles', r.returncode == 0, r.stderr)
+    main_java = os.path.join(root, 'src', 'Main.java')
+    open(main_java, 'w', encoding='utf-8').write('class Main {\n    String s = Generated.name();\n    int bad = Generated.name();\n}\n')
+    p = Project(root)
+    check('no processor without lombok', '-processor' not in p.compile_flags())
+    with zipfile.ZipFile(os.path.join(root, 'lib', 'lombok-1.jar'), 'w') as z:
+        for dp, _, fns in os.walk(os.path.join(root, 'stub')):
+            for fn in fns:
+                z.write(os.path.join(dp, fn), os.path.relpath(os.path.join(dp, fn), os.path.join(root, 'stub')).replace(os.sep, '/'))
+    shutil.rmtree(os.path.join(root, 'stub'))
+    h = Helper()
+    cwd_before = set(os.listdir('.'))
+    try:
+        for cmd in ('CHECK', 'BUILD'):
+            rows = h.request(cmd, p.compile_classpath(), p.out_dir if cmd == 'BUILD' else '', p.compile_flags(), main_java, '')
+            diags, ok, _, err = parse_diag_rows(rows, lambda f: open(f, encoding='utf-8').read())
+            check('lombok processor runs in %s' % cmd, not err and [d.row for d in diags if d.is_error] == [2],
+                  (err, [(d.row, d.message) for d in diags]))
+    finally:
+        h.close()
+    check('analysis leaves no files behind', set(os.listdir('.')) == cwd_before and os.listdir(os.path.join(root, 'src')) == ['Main.java'],
+          (set(os.listdir('.')) - cwd_before, os.listdir(os.path.join(root, 'src'))))
+
+    info = javaparse.parse(LOMBOK_USER, 'User')
+    t = info.types[0]
+    names = [m.name for m in lombok.generated_members(t, info)]
+    check('lombok members', sorted(names) == sorted(['log', 'getName', 'setAge', 'isActive', 'setActive', 'setSecret', 'builder', 'toBuilder']), names)
+    check('lombok fields are used', all(lombok.uses_field(t, f, info) for f in t.fields()))
+    spring = javaparse.parse('import org.springframework.beans.factory.annotation.Value;\n@Value("x") class A { private int b; }', 'A')
+    check('other @Value is not lombok', not lombok.generated_members(spring.types[0], spring))
+
+    open(os.path.join(root, 'src', 'User.java'), 'w', encoding='utf-8').write(LOMBOK_USER)
+    app = FakeApp([])
+    app.project = Project(root)
+    app.project.refresh_index({})
+    app.buf = None
+    intel = Intel(app)
+    intel.jdk_set = {'java.lang.String', 'java.lang.Object'}
+    try:
+        code = 'class Z { void f() { User u = null; x } }'
+        zi = javaparse.parse(code, 'Z')
+        off = code.index('x }')
+        ty = intel.expr_type('User.builder().name("a").build()', code, off, zi)
+        check('lombok builder chain', ty is not None and ty.name == 'User', ty and ty.name)
+        ty = intel.expr_type('u.getName()', code, off, zi)
+        check('lombok getter type', ty is not None and ty.name == 'java.lang.String', ty and ty.name)
+    finally:
+        intel.close()
+
+
 def main():
     tmp = tempfile.mkdtemp(prefix='tidea-tests-')
     print('Languages')
@@ -687,6 +784,9 @@ def main():
     debug_scenario('java', JavaBackend, [java_bin(), '-agentlib:jdwp=transport=dt_socket,server=y,suspend=y,address=127.0.0.1:0',
                                          '-Dfile.encoding=UTF-8', '-Dstdout.encoding=UTF-8', '-cp', os.path.join(jd, 'out'), 'App'],
                    jd, os.path.join(jd, 'src', 'App.java'), 13, src_root=os.path.join(jd, 'src'))
+
+    print('Lombok')
+    lombok_tests(tmp)
 
     if shutil.which('gcc') and shutil.which('gdb'):
         print('Debugger: C (gdb)')

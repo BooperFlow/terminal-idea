@@ -1,0 +1,124 @@
+"""Lombok: the annotation processor for javac, and the members it generates (for completion and navigation)."""
+import os
+import re
+import zipfile
+
+from .javaparse import Member, TypeInfo
+
+PROCESSOR = 'lombok.launch.AnnotationProcessorHider$AnnotationProcessor'
+_ENTRY = PROCESSOR.replace('.', '/') + '.class'
+LOGGERS = {'Slf4j': 'org.slf4j.Logger', 'XSlf4j': 'org.slf4j.ext.XLogger', 'Log': 'java.util.logging.Logger',
+           'Log4j': 'org.apache.log4j.Logger', 'Log4j2': 'org.apache.logging.log4j.Logger',
+           'CommonsLog': 'org.apache.commons.logging.Log', 'JBossLog': 'org.jboss.logging.Logger',
+           'Flogger': 'com.google.common.flogger.FluentLogger'}
+# annotations that make Lombok read or write the fields of a class
+_USES_FIELDS = {'Data', 'Value', 'Getter', 'Setter', 'Builder', 'SuperBuilder', 'With', 'ToString', 'EqualsAndHashCode',
+                'AllArgsConstructor', 'RequiredArgsConstructor'}
+_jars = {}
+
+
+def find_jar(classpath):
+    """The Lombok jar on a classpath, or None."""
+    for p in classpath.split(os.pathsep):
+        if not (os.path.basename(p).startswith('lombok') and p.endswith('.jar')):
+            continue
+        try:
+            key = (p, os.path.getmtime(p))
+            if key not in _jars:
+                with zipfile.ZipFile(p) as z:
+                    _jars[key] = _ENTRY in z.namelist()
+        except (OSError, zipfile.BadZipFile):
+            continue
+        if _jars[key]:
+            return p
+    return None
+
+
+def annotations(obj, finfo):
+    """{simple name: arguments} of the Lombok annotations on a class or field."""
+    res = {}
+    for a in obj.annots:
+        m = re.match(r'@([\w$.]+)\s*(.*)$', a, re.S)
+        full, name = m.group(1), m.group(1).rsplit('.', 1)[-1]
+        if full.startswith('lombok.') or any(
+                imp.startswith('lombok.') and (imp.endswith('.' + name) or imp.endswith('.*')) for imp, _, _ in finfo.imports):
+            res[name] = m.group(2)
+    return res
+
+
+def uses_field(t, field, finfo):
+    """Generated code uses this field, so it is not unused."""
+    return bool(_USES_FIELDS & (set(annotations(t, finfo)) | set(annotations(field, finfo))))
+
+
+def _method(name, ret, field, params='', mods=('public',)):
+    """A generated method; its position is the field, so "go to declaration" opens the field."""
+    m = Member('method', name, ret, params, mods, field.off)
+    m.line, m.col, m.owner = field.line, field.col, field.owner
+    return m
+
+
+def _cap(s):
+    return s[:1].upper() + s[1:]
+
+
+def generated_members(t, finfo):
+    if t.kind not in ('class', 'enum', 'record'):
+        return []
+    ta = annotations(t, finfo)
+    out = []
+    for a, logger in LOGGERS.items():
+        if a in ta:
+            log = Member('field', 'log', logger, '', ('private', 'static', 'final'), t.off)
+            log.line, log.col, log.owner = t.line, t.col, t
+            out.append(log)
+    for f in t.fields(include_static=True):
+        fa = annotations(f, finfo)
+        acc = fa.get('Accessors', ta.get('Accessors', ''))
+        fluent = re.search(r'fluent\s*=\s*true', acc)
+        chain = re.search(r'chain\s*=\s*true', acc) or (fluent and not re.search(r'chain\s*=\s*false', acc))
+        base = f.name
+        if f.type == 'boolean' and re.match(r'is[A-Z]', base):
+            base = base[2:]
+        cap = _cap(base)
+
+        def on(name, *type_level):
+            if name in fa:
+                return 'NONE' not in fa[name]
+            if f.static:
+                return False
+            return any(a in ta and 'NONE' not in ta[a] for a in (name,) + type_level)
+        static = ('public', 'static') if f.static else ('public',)
+        if t.kind != 'record' and on('Getter', 'Data', 'Value'):
+            out.append(_method(f.name if fluent else ('is' if f.type == 'boolean' else 'get') + cap, f.type, f, mods=static))
+        if 'final' not in f.mods and 'Value' not in ta and on('Setter', 'Data'):
+            out.append(_method(f.name if fluent else 'set' + cap, t.name if chain else 'void', f, '%s %s' % (f.type, f.name), static))
+        if on('With'):
+            out.append(_method('with' + cap, t.name, f, '%s %s' % (f.type, f.name)))
+    for a in ('Builder', 'SuperBuilder'):
+        if a in ta:
+            out.append(_method('builder', t.name + 'Builder', t_pos(t), mods=('public', 'static')))
+            if re.search(r'toBuilder\s*=\s*true', ta[a]):
+                out.append(_method('toBuilder', t.name + 'Builder', t_pos(t)))
+            break
+    # Lombok does not generate what the class already declares
+    own = {(m.kind, m.name, m.param_count()) for m in t.members}
+    return [m for m in out if (m.kind, m.name, m.param_count()) not in own]
+
+
+def t_pos(t):
+    m = Member('field', t.name, t.name, '', (), t.off)
+    m.line, m.col, m.owner = t.line, t.col, t
+    return m
+
+
+def builder_type(t, finfo):
+    """The class generated by @Builder, or None."""
+    if not {'Builder', 'SuperBuilder'} & set(annotations(t, finfo)):
+        return None
+    b = TypeInfo('class', t.name + 'Builder', t.off)
+    b.line, b.col, b.outer = t.line, t.col, t
+    for f in t.fields():
+        b.members.append(_method(f.name, b.name, f, '%s %s' % (f.type, f.name)))
+    b.members.append(_method('build', t.name, t_pos(t)))
+    return b

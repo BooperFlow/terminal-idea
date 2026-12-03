@@ -8,6 +8,7 @@ import threading
 import time
 from urllib.parse import quote, unquote, urlparse
 
+from . import lombok
 from .osdep import WINDOWS, kill_tree, popen_group_kwargs
 
 SERVERS = {
@@ -353,6 +354,9 @@ class LspManager:
             if not cmd:
                 self.missing.add(lang)
                 return None
+            jar = lombok.find_jar(self.app.project.compile_classpath()) if lang == 'java' else None
+            if jar:
+                cmd = cmd + ['--jvm-arg=-javaagent:' + jar]
             c = LspClient(self.app, lang, self.app.project.root, cmd)
             try:
                 c.start()

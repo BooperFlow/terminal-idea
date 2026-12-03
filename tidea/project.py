@@ -4,7 +4,7 @@ import json
 import os
 import time
 
-from . import javaparse
+from . import javaparse, lombok
 
 SKIP_DIRS = {'.git', '.hg', '.svn', '.idea', '.tidea', 'node_modules', '__pycache__', '.gradle', '.mvn'}
 EXCLUDED = {'out', 'target', 'build'}
@@ -160,12 +160,17 @@ class Project:
         return self.config.get('preview', True)
 
     def compile_flags(self):
-        """Extra javac flags: --release and --enable-preview."""
+        """Extra javac flags: --release, --enable-preview and the Lombok processor."""
         rel = str(self.config.get('release') or '').strip()
-        if self.preview:
-            ver = rel or self.jdk_major
-            return '--enable-preview --release %s' % ver if ver else ''
-        return '--release %s' % rel if rel else ''
+        ver = rel or (self.jdk_major if self.preview else '')
+        flags = ['--enable-preview'] if self.preview and ver else []
+        if ver:
+            flags += ['--release', str(ver)]
+        return ' '.join(flags + self.processor_flags())
+
+    def processor_flags(self):
+        """Run Lombok when it is on the classpath (javac 23+ runs no processors unless asked to)."""
+        return ['-processor', lombok.PROCESSOR] if lombok.find_jar(self.compile_classpath()) else []
 
     extra_cp = ''      # classpath reported by Maven / Gradle
 
