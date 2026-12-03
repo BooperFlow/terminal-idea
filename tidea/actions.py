@@ -3174,8 +3174,7 @@ class ActionsMixin:
             curses.reset_prog_mode()
             sys.stdout.write('\x1b[?1002h\x1b[?2004h\x1b[6 q')
             sys.stdout.flush()
-            self.scr.clear()
-            self.dirty = True
+            self.resync_terminal()
             self.check_external_changes()
             if self.project:
                 self.project.invalidate_tree()

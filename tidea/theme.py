@@ -11,6 +11,7 @@ DARCULA = {
     'doc': '#629755', 'annotation': '#BBB529', 'method_decl': '#FFC66D', 'constant': '#9876AA',
     'todo': '#A8C023', 'escape': '#CC7832', 'builtin': '#8888C6',
     'exec_bg': '#2D5070', 'bp_bg': '#4A2B2B', 'bp': '#E05555', 'inline_val': '#7A8A99',
+    'usage_bg': '#344134', 'usage_mark': '#6E8E6E',
     'error': '#FF6B68', 'error_bg': '#5E3838', 'warning': '#BE9117', 'warning_bg': '#52503A',
     'brace_bg': '#3B514D', 'search_bg': '#32593D', 'search_cur_bg': '#155221',
     'accent': '#4A88C7', 'green': '#5FB760', 'red': '#E06C75', 'blue': '#589DF6', 'yellow': '#E5C07B',
@@ -53,59 +54,84 @@ def to_8(h):
 
 
 class Theme:
-    def __init__(self, palette=None):
-        self.p = dict(palette or DARCULA)
-        self.colors = curses.COLORS if curses.has_colors() else 0
-        self.max_pairs = curses.COLOR_PAIRS if curses.has_colors() else 0
-        self._color_cache = {}
-        self._pair_cache = {}
-        self._attr_cache = {}
-        self._next_pair = 1
-        self.italic = getattr(curses, 'A_ITALIC', 0)
+    """Styles are (fg, bg, flags) tuples; sgr() turns them into escape sequences for the frame renderer.
+    24-bit colors when the terminal supports them (COLORTERM=truecolor), otherwise the 256/16-color palette."""
 
-    def color(self, name):
-        c = self._color_cache.get(name)
-        if c is None:
-            h = self.p.get(name, name)
-            if self.colors >= 256:
-                c = to_256(h)
-            elif self.colors >= 8:
-                c = to_8(h)
-            else:
-                c = -1
-            self._color_cache[name] = c
-        return c
+    def __init__(self, palette=None):
+        import os
+        self.p = dict(palette or DARCULA)
+        ct = os.environ.get('COLORTERM', '').lower()
+        term = os.environ.get('TERM', '')
+        try:
+            ncolors = curses.COLORS if curses.has_colors() else 0
+        except curses.error:
+            ncolors = 256
+        if ct in ('truecolor', '24bit') or term.endswith(('-direct', 'kitty')) or os.environ.get('TIDEA_TRUECOLOR') == '1':
+            self.mode = 'rgb'
+        elif ncolors >= 256 or '256' in term:
+            self.mode = '256'
+        elif ncolors >= 8:
+            self.mode = '16'
+        else:
+            self.mode = 'mono'
+        vte = int(os.environ.get('VTE_VERSION', '0') or 0)
+        self.undercurl = self.mode == 'rgb' and (vte >= 5102 or term in ('xterm-kitty', 'foot', 'wezterm') or
+                                                  os.environ.get('TERM_PROGRAM') in ('WezTerm', 'ghostty', 'iTerm.app'))
+        self._sgr = {}
+        self._hex = {}
 
     def attr(self, fg='fg', bg='bg', flags=''):
-        key = (fg, bg, flags)
-        a = self._attr_cache.get(key)
-        if a is not None:
-            return a
-        a = 0
-        if self.colors:
-            pk = (self.color(fg), self.color(bg))
-            pair = self._pair_cache.get(pk)
-            if pair is None:
-                if self._next_pair < self.max_pairs:
-                    pair = self._next_pair
-                    self._next_pair += 1
-                    try:
-                        curses.init_pair(pair, pk[0], pk[1])
-                    except curses.error:
-                        pair = 0
-                else:
-                    pair = 0
-                self._pair_cache[pk] = pair
-            a = curses.color_pair(pair)
+        return (fg, bg, flags)
+
+    def _rgb(self, name):
+        h = self._hex.get(name)
+        if h is None:
+            h = self.p.get(name, name)
+            if not (isinstance(h, str) and h.startswith('#') and len(h) == 7):
+                h = '#A9B7C6'
+            self._hex[name] = h = (int(h[1:3], 16), int(h[3:5], 16), int(h[5:7], 16))
+        return h
+
+    def _color(self, name, ground):
+        r, g, b = self._rgb(name)
+        hexv = '#%02X%02X%02X' % (r, g, b)
+        if self.mode == 'rgb':
+            return '%d;2;%d;%d;%d' % (38 if ground == 'fg' else 48, r, g, b)
+        if self.mode == '256':
+            return '%d;5;%d' % (38 if ground == 'fg' else 48, to_256(hexv))
+        if self.mode == '16':
+            return str((30 if ground == 'fg' else 40) + to_8(hexv))
+        return None
+
+    def sgr(self, style):
+        s = self._sgr.get(style)
+        if s is not None:
+            return s
+        fg, bg, flags = style
+        parts = ['0']
+        if 'f' in flags:      # "faded": blend the text color into the background (unused code)
+            fr, fgg, fb = self._rgb(fg)
+            br, bgg, bb = self._rgb(bg)
+            fg = '#%02X%02X%02X' % (int(fr * 0.5 + br * 0.5), int(fgg * 0.5 + bgg * 0.5), int(fb * 0.5 + bb * 0.5))
+            if self.mode not in ('rgb', '256'):
+                flags += 'd'
+        for name, ground in ((fg, 'fg'), (bg, 'bg')):
+            c = self._color(name, ground)
+            if c:
+                parts.append(c)
         if 'b' in flags:
-            a |= curses.A_BOLD
-        if 'i' in flags:
-            a |= self.italic
-        if 'u' in flags:
-            a |= curses.A_UNDERLINE
-        if 'r' in flags:
-            a |= curses.A_REVERSE
+            parts.append('1')
         if 'd' in flags:
-            a |= curses.A_DIM
-        self._attr_cache[key] = a
-        return a
+            parts.append('2')
+        if 'i' in flags:
+            parts.append('3')
+        if 'r' in flags:
+            parts.append('7')
+        s = '\x1b[' + ';'.join(parts) + 'm'
+        if 'w' in flags and self.undercurl:      # wavy red underline for errors, like IntelliJ
+            r, g, b = self._rgb('error')
+            s += '\x1b[4:3m\x1b[58:2::%d:%d:%dm' % (r, g, b)
+        elif 'u' in flags or 'w' in flags:
+            s += '\x1b[4m'
+        self._sgr[style] = s
+        return s

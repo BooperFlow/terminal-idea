@@ -424,6 +424,16 @@ class Analyzer(threading.Thread):
             self.running = False
             self.app.wake()
 
+    def _post_usages(self, project):
+        try:
+            from .usages import project_counts
+            texts = {b.path: '\n'.join(list(b.lines)) for b in list(self.app.buffers) if b.path and b.lang}
+            counts = project_counts(project, texts)
+        except Exception:  # noqa: BLE001 - usage info is optional
+            return
+        if not self.stopped:
+            self.app.post(lambda: self.app.project is project and setattr(self.app, 'usage_counts', counts))
+
     def analyze(self):
         project = self.app.project
         if project is None:
@@ -439,6 +449,7 @@ class Analyzer(threading.Thread):
             others = lint_project(project, self.app.open_source_texts())
         except Exception as e:  # noqa: BLE001 - a missing compiler must not break Java analysis
             self.error = str(e)
+        self._post_usages(project)
         if not files:
             if not self.stopped:
                 self.app.post(lambda: self.app.project is project and self.app.set_diagnostics(others, 0))

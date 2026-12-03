@@ -17,6 +17,14 @@ chmod +x Terminal_IDEA-x86_64.AppImage && ./Terminal_IDEA-x86_64.AppImage --inst
 ```
 Bundles Python and Java 25 but prefers a system JDK when one is installed; updates itself from these releases.
 
+### 1.5.0
+- New frame renderer: no more black blocks or jerks while scrolling (ncurses' hardware scrolling is gone; frames are
+  diffed and sent in one write), exact 24-bit Darcula colors on truecolor terminals, wavy red underline for errors.
+- Unused code is drawn semi-transparent: unused functions/methods, private fields, locals and imports
+  (Java), pyflakes and gcc "unused" warnings (Python, C/C++).
+- The symbol at the caret highlights all its occurrences in the file (with marks on the scrollbar); the status
+  bar shows how often it is used in the file and in the project.
+
 ### 1.4.0
 - **Debugger** for Java (JDI), C/C++ (gdb) and Python: breakpoints with conditions (Ctrl+F8 / gutter click),
   step over/into/out (F8/F7/Shift+F8), resume (F9), run to cursor, evaluate expressions and watches (Alt+F8),

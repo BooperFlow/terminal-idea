@@ -16,7 +16,9 @@ from .javatools import Console
 from .keys import KeyReader
 from .project import CACHE_HOME, run_entry
 from .terminal import ansi_hex
+from .screen import Screen
 from .theme import Theme
+from .usages import UNUSED_DIAG
 from .util import Clipboard, clip, pad, swidth, vcol, col_from_vcol, cw, TAB
 from .widgets import LineEdit, CompletionPopup, ICONS
 
@@ -75,10 +77,8 @@ class App(ActionsMixin):
     def __init__(self, scr, path=None):
         self.scr = scr
         self.theme = Theme()
-        try:
-            scr.bkgd(' ', self.theme.attr('fg', 'bg'))   # cleared cells use the editor background, not black
-        except curses.error:
-            pass
+        # curses only reads input; frames are drawn by our own renderer (see screen.py)
+        self.screen = Screen(self.theme, sys.stdout.fileno())
         self.keys = KeyReader(scr)
         self.H, self.W = scr.getmaxyx()
         self.project = None
@@ -113,6 +113,9 @@ class App(ActionsMixin):
         self.find_title = ''
         self.terminal = None
         self.claude = None
+        self.usage_counts = None
+        self._unused_cache = {}
+        self._occ_cache = None
         self.debug = None
         self.breakpoints = {}           # path -> {row: condition}
         self.break_on_exceptions = True
@@ -157,7 +160,7 @@ class App(ActionsMixin):
         self.status_text, self.status_err, self.status_time = text, error, time.time()
         self.dirty = True
 
-    def put(self, y, x, text, attr=0, w=None):
+    def put(self, y, x, text, attr=None, w=None):
         if y < 0 or y >= self.H or x >= self.W or not text:
             return
         if x < 0:
@@ -166,12 +169,7 @@ class App(ActionsMixin):
         maxw = self.W - x if w is None else min(w, self.W - x)
         if maxw <= 0:
             return
-        if swidth(text) > maxw:
-            text = clip(text, maxw)
-        try:
-            self.scr.addstr(y, x, text, attr)
-        except curses.error:
-            pass
+        self.screen.put(y, x, text, attr or self.theme.attr('fg', 'bg'), maxw)
 
     def log_error(self):
         try:
@@ -183,6 +181,10 @@ class App(ActionsMixin):
 
     # ------------------------------------------------------------------ loop
     def run(self):
+        try:
+            self.scr.refresh()      # curses' initial clear happens now, never on top of our frames
+        except curses.error:
+            pass
         sys.stdout.write('\x1b[6 q\x1b[?2004h')
         sys.stdout.flush()
         self.check_updates()
@@ -293,14 +295,14 @@ class App(ActionsMixin):
     # ------------------------------------------------------------------ drawing
     def draw(self):
         self.H, self.W = self.scr.getmaxyx()
-        self.scr.erase()
+        self.screen.resize(self.H, self.W)
+        self.screen.clear()
         self.click = []
         t = self.theme
         cursor = None
         if self.H < 8 or self.W < 30:
             self.put(0, 0, 'Terminal too small', t.attr('red', 'bg'))
-            self.scr.noutrefresh()
-            curses.doupdate()
+            self.screen.flush()
             return
         if not self.project:
             self.draw_welcome()
@@ -327,29 +329,17 @@ class App(ActionsMixin):
                 cursor = c
         if not self.popups and self.focus in ('project',) or (self.popups and cursor is None):
             cursor = None
-        if cursor and 0 <= cursor[0] < self.H and 0 <= cursor[1] < self.W:
-            try:
-                curses.curs_set(1)
-                self.scr.move(cursor[0], cursor[1])
-            except curses.error:
-                pass
-        else:
-            try:
-                curses.curs_set(0)
-            except curses.error:
-                pass
-        self.scr.noutrefresh()
-        self.flush_frame()
+        self.screen.flush(cursor)
 
-    def flush_frame(self):
-        """Send the frame atomically: terminals supporting synchronized output show it only when complete."""
+    def resync_terminal(self):
+        """After a resize or an external full-screen program: let curses clear once, then repaint everything."""
         try:
-            sys.stdout.write('\x1b[?2026h')
-            sys.stdout.flush()
-            curses.doupdate()
-        finally:
-            sys.stdout.write('\x1b[?2026l')
-            sys.stdout.flush()
+            self.scr.clear()
+            self.scr.refresh()
+        except curses.error:
+            pass
+        self.screen.invalidate()
+        self.dirty = True
 
     def draw_welcome(self):
         t = self.theme
@@ -596,6 +586,7 @@ class App(ActionsMixin):
                     if not tp.implicit:
                         run_rows.setdefault(tp.line, tp)
         gbg = t.attr('line_no', 'gutter_bg')
+        fades, usage_rows, occ = self.usage_overlays(b)
         bps = self.breakpoints.get(b.path, {}) if b.path else {}
         dbg = self.debug if self.debug and self.debug.active else None
         exec_row = dbg.location[1] if dbg and dbg.location and dbg.location[0] == b.path else None
@@ -612,6 +603,8 @@ class App(ActionsMixin):
             ds = diag_by_line.get(li)
             if b.claude_marks and li in b.claude_marks and b.claude_marks_version == b.version:
                 self.put(y, x0 + 2, '▌', t.attr('green', 'gutter_bg'))
+            if ds:
+                ds = [d for d in ds if d.is_error or not UNUSED_DIAG.search(d.message)] or None
             if li in run_rows:
                 self.put(y, x0 + 1, '▶', t.attr('green', 'gutter_bg', 'b'))
                 self.click.append((y, x0 + 1, x0 + 2, lambda tp=run_rows[li]: self.action_run() if tp == 'file' else self.run_type_from_gutter(tp)))
@@ -625,10 +618,11 @@ class App(ActionsMixin):
             if li == exec_row:
                 self.put(y, x0, '➜', t.attr('yellow', 'gutter_bg', 'b'))
             line_bg = 'exec_bg' if li == exec_row else ('bp_bg' if li in bps else None)
-            self.draw_text_line(b, li, y, tx, tw, is_cur, sel, match_by_line.get(li), ds, braces, line_bg=line_bg)
+            self.draw_text_line(b, li, y, tx, tw, is_cur, sel, match_by_line.get(li), ds, braces, line_bg=line_bg,
+                                fades=fades.get(li), usages=usage_rows.get(li))
             if inline and exec_row - 40 <= li <= exec_row:
                 self.draw_inline_values(b, li, y, tx, tw, inline)
-        self.draw_scrollbar(b, ty, x0 + w - 1, th)
+        self.draw_scrollbar(b, ty, x0 + w - 1, th, occ)
         # inspection widget
         errs = sum(1 for d in b.diags if d.is_error)
         warns = len(b.diags) - errs
@@ -790,7 +784,50 @@ class App(ActionsMixin):
             r += d
         return None
 
-    def draw_text_line(self, b, li, y, x, w, is_cur, sel, matches, diags, braces, line_bg=None):
+    def usage_overlays(self, b):
+        """(faded spans by row, occurrence spans by row, occurrence rows) for the editor."""
+        from .usages import unused_spans, occurrences, IDENT_KINDS
+        fades = {}
+        if b.lang and len(b.lines) < 20000:
+            key = (b.version, id(self.usage_counts), len(b.diags))
+            hit = self._unused_cache.get(id(b))
+            if not hit or hit[0] != key:
+                try:
+                    spans = unused_spans(b, self.usage_counts, b.diags)
+                except Exception:  # noqa: BLE001
+                    self.log_error()
+                    spans = []
+                hit = (key, spans)
+                self._unused_cache[id(b)] = hit
+            for r, s0, e0 in hit[1]:
+                fades.setdefault(r, []).append((s0, e0))
+        usage_rows, occ = {}, []
+        name = self.caret_symbol(b)
+        if name and b.sel() is None:
+            key = (id(b), b.version, name)
+            if self._occ_cache and self._occ_cache[0] == key:
+                occ = self._occ_cache[1]
+            else:
+                occ = occurrences(b, name) if len(b.lines) < 20000 else []
+                self._occ_cache = (key, occ)
+            if len(occ) > 1:
+                for r, s0, e0 in occ:
+                    usage_rows.setdefault(r, []).append((s0, e0))
+            else:
+                occ = []
+        return fades, usage_rows, occ
+
+    def caret_symbol(self, b):
+        from .usages import IDENT_KINDS
+        if not b or not b.lang or self.focus not in ('editor', 'find'):
+            return None
+        line = b.lines[b.row]
+        for s0, e0, k in b.hl.tokens(b.row):
+            if s0 <= b.col <= e0 and k in IDENT_KINDS:
+                return line[s0:e0]
+        return None
+
+    def draw_text_line(self, b, li, y, x, w, is_cur, sel, matches, diags, braces, line_bg=None, fades=None, usages=None):
         t = self.theme
         line = b.lines[li]
         n = len(line)
@@ -806,6 +843,14 @@ class App(ActionsMixin):
             for i in range(s, min(e, n)):
                 fg[i] = f
                 fl[i] = f2
+        if fades:
+            for s0, e0 in fades:
+                for i in range(max(0, s0), min(e0, n)):
+                    fl[i] += 'f'
+        if usages:
+            for s0, e0 in usages:
+                for i in range(s0, min(e0, n)):
+                    bg[i] = 'usage_bg'
         if matches:
             for r, c1, c2 in matches:
                 for i in range(c1, min(c2, n)):
@@ -819,12 +864,14 @@ class App(ActionsMixin):
                     bg[i] = 'selection'
         if diags:
             for d in diags:
+                if not d.is_error and UNUSED_DIAG.search(d.message):
+                    continue        # shown faded instead of a yellow warning
                 a = min(d.col, n)
                 e = min(max(a + 1, d.col + d.length), n + 1)
                 for i in range(a, e):
                     if d.is_error:
                         fg[i] = 'error'
-                        fl[i] = 'u'
+                        fl[i] = 'w'
                     else:
                         bg[i] = 'warning_bg' if bg[i] in ('bg', 'cur_line') else bg[i]
                         fl[i] = 'u'
@@ -892,7 +939,7 @@ class App(ActionsMixin):
             return
         self.put(y, x + end, clip(text, w - end), self.theme.attr('inline_val', 'exec_bg' if self.debug and self.debug.location == (b.path, li) else 'bg', 'i'))
 
-    def draw_scrollbar(self, b, y, x, h):
+    def draw_scrollbar(self, b, y, x, h, occ=()):
         t = self.theme
         n = len(b.lines)
         for r in range(h):
@@ -902,6 +949,11 @@ class App(ActionsMixin):
             top = (h - th) * b.top // max(1, n - h)
             for r in range(th):
                 self.put(y + top + r, x, '▐', t.attr('border', 'bg'))
+        n_lines = max(len(b.lines), 1)
+        for r, _, _ in occ or ():
+            yy = r * h // n_lines if n_lines > h else r
+            if 0 <= yy < h:
+                self.put(y + yy, x, '▬', t.attr('usage_mark', 'bg'))
         marks = {}
         for d in b.diags:
             yy = d.row * h // max(n, 1) if n > h else d.row
@@ -1331,6 +1383,16 @@ class App(ActionsMixin):
                 here.sort(key=lambda d: (not d.is_error, abs(d.col - b.col)))
                 d = here[0]
                 msg, col = d.first_line(), 'red' if d.is_error else 'warning'
+        if not msg and b and self._occ_cache and self._occ_cache[0][0] == id(b) and self._occ_cache[0][1] == b.version:
+            name = self._occ_cache[0][2]
+            in_file = len(self._occ_cache[1])
+            total = self.usage_counts.get(name) if self.usage_counts else None
+            if in_file:
+                msg = '%s — %d in this file%s · Alt+F7 lists all usages' % (
+                    name, in_file, (', %d in the project' % total) if total and total > in_file else '')
+                col = 'dim' if in_file > 1 or (total or 0) > 1 else 'warning'
+                if in_file <= 1 and (total or 0) <= 1:
+                    msg = '%s — not used anywhere else' % name
         if not msg and not self.status_text:
             msg, col = 'F10 menu · Ctrl+N go to class · Ctrl+Space complete · Alt+Enter fix · Shift+F10/F5 run', 'dim'
         self.put(y, x, clip(msg, max(0, rx - x - 2)), t.attr(col, 'status_bg'))
@@ -1340,6 +1402,7 @@ class App(ActionsMixin):
         if k == 'Resize':
             curses.update_lines_cols()
             self.H, self.W = self.scr.getmaxyx()
+            self.resync_terminal()
             return
         if k == 'Mouse':
             self.handle_mouse()
