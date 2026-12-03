@@ -9,6 +9,8 @@ PRIMITIVES = frozenset('boolean byte char short int long float double void var'.
 NOT_DECL_PREV = frozenset('new return throw else case yield assert'.split())
 
 NORMAL, COMMENT, DOC, TEXTBLOCK, PY_SQ3, PY_DQ3 = 0, 1, 2, 3, 4, 5
+# Rust multi-line states: RS_STR (normal string), RS_RAW + n (raw string with n '#'), RS_CMT + depth (nested /* */)
+RS_STR, RS_RAW, RS_CMT = 10, 100, 200
 
 _NUM = re.compile(r'0[xX][0-9a-fA-F_]+[lL]?|0[bB][01_]+[lL]?|(?:\d[\d_]*\.?[\d_]*|\.\d[\d_]*)(?:[eE][+-]?\d+)?[fFdDlL]?')
 _IDENT = re.compile(r'(?:[^\W\d]|\$)[\w$]*')  # Unicode letters: Cyrillic identifiers
@@ -20,6 +22,8 @@ def tokenize(line, state, lang='java'):
         return tokenize_py(line, state)
     if lang in ('c', 'cpp'):
         return tokenize_c(line, state, lang == 'cpp')
+    if lang == 'rust':
+        return tokenize_rust(line, state)
     return tokenize_java(line, state)
 
 
@@ -397,3 +401,187 @@ class Highlighter:
                 if col < e or (col == e and not closed):
                     return 'string'
         return None
+
+
+_RS_NUM = re.compile(r'0[xX][0-9a-fA-F_]+|0[oO][0-7_]+|0[bB][01_]+|\d[\d_]*(?:\.(?!\.)[\d_]*)?(?:[eE][+-]?\d+)?')
+_RS_SUFFIX = re.compile(r'(?:[iu](?:8|16|32|64|128|size)|f32|f64)')
+_RS_TYPES = frozenset('i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize f32 f64 bool char str Self'.split())
+
+
+def _rs_string_body(line, i, toks):
+    """Scan a normal "..." body starting at i (after the quote). Returns (end, closed)."""
+    n = len(line)
+    seg = j = i
+    while j < n:
+        c = line[j]
+        if c == '\\':
+            if j > seg:
+                toks.append((seg, j, 'string'))
+            e = min(n, j + 2)
+            if line.startswith('\\u{', j):
+                k = line.find('}', j)
+                e = k + 1 if k > 0 else e
+            elif line.startswith('\\x', j):
+                e = min(n, j + 4)
+            toks.append((j, e, 'escape'))
+            j = seg = e
+            continue
+        if c == '"':
+            toks.append((seg, j + 1, 'string'))
+            return j + 1, True
+        j += 1
+    if n > seg:
+        toks.append((seg, n, 'string'))
+    return n, False
+
+
+def tokenize_rust(line, state):
+    from .languages import RUST_KEYWORDS
+    toks = []
+    n = len(line)
+    i = 0
+    if state >= RS_CMT:
+        depth = state - RS_CMT
+        j = 0
+        while j < n and depth:
+            if line.startswith('/*', j):
+                depth += 1
+                j += 2
+            elif line.startswith('*/', j):
+                depth -= 1
+                j += 2
+            else:
+                j += 1
+        toks.append((0, j, 'comment'))
+        if depth:
+            return toks, RS_CMT + depth
+        i = j
+    elif state >= RS_RAW:
+        close = '"' + '#' * (state - RS_RAW)
+        j = line.find(close)
+        if j < 0:
+            return [(0, n, 'string')], state
+        toks.append((0, j + len(close), 'string'))
+        i = j + len(close)
+    elif state == RS_STR:
+        i, closed = _rs_string_body(line, 0, toks)
+        if not closed:
+            return toks, RS_STR
+    prev = None
+    while i < n:
+        c = line[i]
+        if c in ' \t':
+            i += 1
+            continue
+        if line.startswith('//', i):
+            toks.append((i, n, 'doc' if line.startswith(('///', '//!'), i) else 'comment'))
+            break
+        if line.startswith('/*', i):
+            depth, j = 1, i + 2
+            while j < n and depth:
+                if line.startswith('/*', j):
+                    depth += 1
+                    j += 2
+                elif line.startswith('*/', j):
+                    depth -= 1
+                    j += 2
+                else:
+                    j += 1
+            toks.append((i, j, 'doc' if line.startswith('/**', i) else 'comment'))
+            if depth:
+                return toks, RS_CMT + depth
+            i = j
+            continue
+        if c == '#' and (line.startswith('#[', i) or line.startswith('#![', i)):
+            depth, j = 0, i
+            while j < n:
+                if line[j] == '[':
+                    depth += 1
+                elif line[j] == ']':
+                    depth -= 1
+                    if depth == 0:
+                        j += 1
+                        break
+                j += 1
+            toks.append((i, j, 'annotation'))
+            i = j
+            continue
+        rm = re.match(r'b?r(#*)"', line[i:]) if c in 'br' else None
+        if rm:
+            hashes = rm.group(1)
+            close = '"' + hashes
+            j = line.find(close, i + rm.end())
+            if j < 0:
+                toks.append((i, n, 'string'))
+                return toks, RS_RAW + len(hashes)
+            toks.append((i, j + len(close), 'string'))
+            i = j + len(close)
+            prev = ('string', '')
+            continue
+        if c == '"' or (c in 'bc' and line.startswith('"', i + 1)):
+            if c != '"':
+                toks.append((i, i + 1, 'keyword'))
+                i += 1
+            toks.append((i, i + 1, 'string'))
+            i, closed = _rs_string_body(line, i + 1, toks)
+            if not closed:
+                return toks, RS_STR
+            prev = ('string', '')
+            continue
+        if c == "'" or (c == 'b' and line.startswith("'", i + 1)):
+            k = i + (2 if c == 'b' else 1)
+            m = re.match(r"(?:\\(?:u\{[0-9a-fA-F]+\}|x[0-9a-fA-F]{2}|.)|[^\\'])'", line[k:])
+            if m:
+                toks.append((i, k + m.end(), 'string'))
+                i = k + m.end()
+                prev = ('string', '')
+                continue
+            lm = _IDENT.match(line, i + 1) if c == "'" else None
+            if lm:          # lifetime / loop label
+                toks.append((i, lm.end(), 'constant'))
+                i = lm.end()
+                continue
+        if c.isdigit():
+            m = _RS_NUM.match(line, i)
+            e = m.end() if m and m.end() > i else i + 1
+            sm = _RS_SUFFIX.match(line, e)
+            if sm:
+                e = sm.end()
+            toks.append((i, e, 'number'))
+            i = e
+            prev = ('number', '')
+            continue
+        m = _IDENT.match(line, i)
+        if m:
+            w, e = m.group(), m.end()
+            if line.startswith('r#', i) and m.end() == i + 1:
+                pass
+            if e < n and line[e] == '!' and not line.startswith('!=', e) and w not in RUST_KEYWORDS:
+                toks.append((i, e + 1, 'builtin'))
+                i = e + 1
+                prev = ('ident', w)
+                continue
+            if w in RUST_KEYWORDS:
+                kind = 'keyword'
+            elif prev and prev[1] == 'fn':
+                kind = 'method_decl'
+            else:
+                k = e
+                while k < n and line[k] in ' \t':
+                    k += 1
+                if k < n and line[k] == '(' or line.startswith('::<', k):
+                    kind = 'call'
+                elif len(w) > 1 and w.isupper():
+                    kind = 'constant'
+                elif w[0].isupper():
+                    kind = 'builtin' if w in ('Some', 'None', 'Ok', 'Err') else 'ident'
+                else:
+                    kind = 'ident'
+            toks.append((i, e, kind))
+            prev = ('keyword' if kind == 'keyword' else 'ident', w)
+            i = e
+            continue
+        toks.append((i, i + 1, 'punct' if c in ';,' else 'op'))
+        prev = ('op', c)
+        i += 1
+    return toks, NORMAL

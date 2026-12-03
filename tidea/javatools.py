@@ -254,7 +254,7 @@ class Helper:
                         l = self.proc.stdout.readline()
                         if not l:
                             raise BrokenPipeError('helper process exited')
-                        l = l.rstrip('\n')
+                        l = l.rstrip('\r\n')
                         if l == 'END':
                             self.error = None
                             return rows
@@ -447,7 +447,9 @@ class Analyzer(threading.Thread):
         others = []
         try:
             from .lint import lint_project
-            others = lint_project(project, self.app.open_source_texts())
+            lsp = getattr(self.app, 'lsp', None)
+            skip = {l for l in ('c', 'cpp', 'python', 'rust') if lsp and lsp.active(l)}
+            others = lint_project(project, self.app.open_source_texts(), skip)
         except Exception as e:  # noqa: BLE001 - a missing compiler must not break Java analysis
             self.error = str(e)
         self._post_usages(project)

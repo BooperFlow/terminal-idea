@@ -167,11 +167,13 @@ class Project:
             return '--enable-preview --release %s' % ver if ver else ''
         return '--release %s' % rel if rel else ''
 
+    extra_cp = ''      # classpath reported by Maven / Gradle
+
     def compile_classpath(self):
-        return os.pathsep.join(self.libs())
+        return os.pathsep.join(self.libs() + ([self.extra_cp] if self.extra_cp else []))
 
     def run_classpath(self):
-        return os.pathsep.join([self.out_dir] + self.resource_roots() + self.libs())
+        return os.pathsep.join([self.out_dir] + self.resource_roots() + self.libs() + ([self.extra_cp] if self.extra_cp else []))
 
     def source_root_of(self, path):
         best = None
@@ -375,7 +377,7 @@ class Project:
         """[(path, lang)] for C/C++ files with main() and Python files with a __main__ block."""
         from .languages import SOURCE_EXTS, lang_of, has_main
         res = []
-        exts = SOURCE_EXTS['c'] + SOURCE_EXTS['cpp'] + SOURCE_EXTS['python']
+        exts = SOURCE_EXTS['c'] + SOURCE_EXTS['cpp'] + SOURCE_EXTS['python'] + SOURCE_EXTS['rust']
         for f in self.walk_files(None, exts, limit=2000):
             lang = lang_of(f, self.config.get('lang'))
             try:

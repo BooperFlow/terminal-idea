@@ -129,7 +129,7 @@ class ActionsMixin:
         if not p:
             return
         cfg = p.config
-        langs = ['Java', 'C', 'C++', 'Python']
+        langs = ['Java', 'C', 'C++', 'Python', 'Rust']
         cur_lang = LANG_NAMES.get(cfg.get('lang', 'java'), 'Java')
         cstds, cxxstds = ['c17', 'c11', 'c99', 'c23', 'gnu17'], ['c++20', 'c++17', 'c++23', 'c++14', 'gnu++20']
         modes = ['ask', 'auto', 'off']
@@ -151,7 +151,7 @@ class ActionsMixin:
             if py.strip() and not os.path.isfile(os.path.expanduser(py.strip())):
                 return 'Python interpreter not found: %s' % py
             old = (cfg.get('lang'), cfg.get('preview', True))
-            cfg['lang'] = {'Java': 'java', 'C': 'c', 'C++': 'cpp', 'Python': 'python'}[lang]
+            cfg['lang'] = {'Java': 'java', 'C': 'c', 'C++': 'cpp', 'Python': 'python', 'Rust': 'rust'}[lang]
             cfg['cstd'], cfg['cxxstd'] = cstd, cxxstd
             cfg['python'] = os.path.expanduser(py.strip())
             cfg['cflags'] = cflags.strip()
@@ -213,6 +213,15 @@ class ActionsMixin:
         self.start_services()
 
     def start_services(self):
+        from .git import Git
+        from .diffview import LocalHistory
+        from .project import CACHE_HOME
+        self.history = LocalHistory(CACHE_HOME)
+        self.git = Git(self.project.root)
+        self._vcs_cache = {}
+        from .lsp import LspManager
+        self.lsp = LspManager(self)
+        self.lsp_diags = {}
         from .languages import set_python
         set_python(self.project.config.get('python'))
         self.select_jdk()
@@ -228,6 +237,9 @@ class ActionsMixin:
             self.status('Java not found: install a JDK (%s) or pick one in File > Project SDK…' % INSTALL['java'], error=True)
 
     def stop_services(self):
+        if getattr(self, 'lsp', None):
+            self.lsp.stop()
+            self.lsp = None
         if self.debug and self.debug.active:
             try:
                 self.debug.stop()
@@ -349,8 +361,8 @@ class ActionsMixin:
     def builtin_browse(self, start, on_pick, files=True, title='Open Project'):
         self.popups.append(FileBrowser(title, start, on_pick, files=files))
 
-    LANG_CHOICES = ['Auto-detect', 'Java', 'C', 'C++', 'Python']
-    LANG_KEYS = {'Java': 'java', 'C': 'c', 'C++': 'cpp', 'Python': 'python'}
+    LANG_CHOICES = ['Auto-detect', 'Java', 'C', 'C++', 'Python', 'Rust']
+    LANG_KEYS = {'Java': 'java', 'C': 'c', 'C++': 'cpp', 'Python': 'python', 'Rust': 'rust'}
 
     def open_with_language(self, path, choice='Auto-detect'):
         """Open a folder/file; detect the language (or use the chosen one) and ask when it is ambiguous."""
@@ -412,12 +424,18 @@ class ActionsMixin:
             if os.path.exists(root) and os.listdir(root):
                 return 'Directory %s already exists and is not empty' % shorten_home(root)
             from .languages import HELLO
-            lang = {'C': 'c', 'C++': 'cpp', 'Python': 'python'}.get(tmpl.split(':')[0], 'java')
+            lang = {'C': 'c', 'C++': 'cpp', 'Python': 'python', 'Rust': 'rust'}.get(tmpl.split(':')[0], 'java')
             root = create_project(loc, name, sample=(lang == 'java' and tmpl != 'Empty'))
             if lang != 'java':
                 fn, text = HELLO[lang]
                 with open(os.path.join(root, 'src', fn), 'w', encoding='utf-8') as f:
                     f.write(text)
+            if lang == 'rust' and tmpl.startswith('Rust: Cargo'):
+                pkg = re.sub(r'[^A-Za-z0-9_-]', '_', name).lower().lstrip('_-') or 'app'
+                with open(os.path.join(root, 'Cargo.toml'), 'w', encoding='utf-8') as f:
+                    f.write('[package]\nname = "%s"\nversion = "0.1.0"\nedition = "2021"\n\n[dependencies]\n' % pkg)
+                with open(os.path.join(root, '.gitignore'), 'a', encoding='utf-8') as f:
+                    f.write('target/\n')
             from .project import load_json, save_json
             cfgp = os.path.join(root, '.tidea', 'project.json')
             cfg = load_json(cfgp, {})
@@ -446,7 +464,7 @@ class ActionsMixin:
         self.popups.append(InputDialog('New Project', [
             Field('Name:', 'untitled'), Field('Location (Tab completes):', '~/IdeaProjects', path=True),
             Field('Template:', choices=['Java: Hello World', 'Java: Karel (Stanford)', 'C: Hello World', 'C++: Hello World',
-                                        'Python: Hello World', 'Empty'])], ok, width=64,
+                                        'Python: Hello World', 'Rust: Cargo project', 'Rust: single file (rustc)', 'Empty'])], ok, width=64,
             buttons=[('Browse location… Ctrl+O', 'C-o', pick)]))
 
     # ================================================================ buffers
@@ -536,6 +554,11 @@ class ActionsMixin:
     def save_buffer(self, b):
         try:
             b.save()
+            if getattr(self, 'history', None) and b.path:
+                try:
+                    self.history.record(b.path, b.text(), 'saved')
+                except OSError:
+                    pass
             return True
         except OSError as e:
             self.status('Cannot save %s: %s' % (b.name, e), error=True)
@@ -609,6 +632,8 @@ class ActionsMixin:
             self.scan_todos()
         if tab == 'Problems':
             self.rebuild_problems()
+        if tab == 'Git':
+            self.git_refresh()
         if focus:
             self.focus = 'bottom'
             self.completion = None
@@ -650,9 +675,10 @@ class ActionsMixin:
                       ('New File…', '', self.new_file_dialog), ('New Package / Directory…', '', self.new_dir_dialog), None,
                       ('Open Project…', '', self.open_project_dialog), ('Recent Projects…', '', self.recent_projects_popup), None,
                       ('Settings…', 'Ctrl+Alt+S', self.settings_dialog),
+                      ('Local History…', 'Alt+Shift+H', self.local_history),
                       ('Project SDK (Java version)…', '', self.project_sdk_popup), None,
                       ('Save All', 'Ctrl+S', self.save_all), ('Reload from Disk', '', self.reload_from_disk),
-                      ('Close Tab', 'Ctrl+F4', lambda: self.close_tab(self.cur)), None, ('Exit', 'Ctrl+Q', self.action_exit)]),
+                      ('Close Tab', 'Ctrl+F4', lambda: self.close_tab(self.cur)), None, ('Exit', 'Ctrl+Q (outside code)', self.action_exit)]),
             ('Edit', [('Undo', 'Ctrl+Z', lambda: self.edit('undo')), ('Redo', 'Alt+Shift+Z', lambda: self.edit('redo')), None,
                       ('Cut', 'Ctrl+X', self.cut), ('Copy', 'Ctrl+C', self.copy), ('Paste', 'Ctrl+V', self.paste),
                       ('Select All', 'Ctrl+A', lambda: self.edit('select_all')), None,
@@ -687,16 +713,19 @@ class ActionsMixin:
                       ('Surround With…', 'Ctrl+Alt+T', self.surround_with), ('Insert Live Template…', 'Ctrl+J', self.show_templates), None,
                       ('Reformat Code', 'Ctrl+Alt+L', self.reformat_code), ('Optimize Imports', 'Ctrl+Alt+O', self.optimize_imports),
                       ('Comment with Line Comment', 'Ctrl+/', lambda: self.edit('toggle_comment')), None,
-                      ('Rename…', 'Shift+F6', self.rename), ('Find Usages', 'Alt+F7', self.find_usages), None,
+                      ('Rename…', 'Shift+F6', self.rename), ('Find Usages', 'Alt+F7', self.find_usages),
+                      ('Quick Documentation', 'Ctrl+Q', self.quick_doc), ('Parameter Info', 'Ctrl+P', self.parameter_info), None,
                       ('Ask Claude…', 'Alt+A', self.ask_claude),
                       ('Explain Code with Claude', '', lambda: self.ask_claude('Explain this code: what does it do, step by step?')),
                       ('Find Bugs with Claude', '', lambda: self.ask_claude('Review this code: find bugs and risky places, and suggest fixes.')),
                       ('Continue a Claude Code Conversation…', '', self.claude_sessions_popup),
+                      ('Review Claude\'s Changes…', '', self.claude_review),
                       ('Claude Code (full screen)', 'Alt+Shift+A', self.claude_fullscreen)]),
             ('Build', [('Build Project', 'Ctrl+F9', self.action_build), ('Rebuild Project', '', self.action_build),
                        ('Clean (delete out/)', '', self.action_clean)]),
             ('Run', [('Run', 'Shift+F10 / F5', self.action_run), ('Run…', 'Alt+Shift+F10 / F6', self.choose_run_config),
-                     ('Debug', 'Shift+F9', self.action_debug), ('Debug…', 'Alt+Shift+F9', lambda: self.choose_run_config(debug=True)),
+                     ('Debug', 'Shift+F9', self.action_debug), ('Run Karel in IDE', 'Ctrl+Alt+K', self.run_karel),
+                     ('Run Tests', 'Ctrl+Alt+R', lambda: self.run_tests()), ('Debug…', 'Alt+Shift+F9', lambda: self.choose_run_config(debug=True)),
                      ('Rerun', 'Ctrl+F5', self.action_rerun), ('Stop', 'Ctrl+F2', self.action_stop), None,
                      ('Resume Program', 'F9', lambda: self.debug_command('resume')),
                      ('Pause Program', '', lambda: self.debug_command('pause')),
@@ -708,6 +737,14 @@ class ActionsMixin:
                      ('Breakpoint Condition…', '', self.edit_breakpoint_condition),
                      ('View Breakpoints…', '', self.view_breakpoints), None,
                      ('Edit Configurations…', '', self.edit_configurations)]),
+            ('Git', [('Commit…', 'Ctrl+K', self.git_commit_dialog), ('Push', 'Alt+Shift+K', self.git_push),
+                     ('Update Project (Pull)', 'Ctrl+T', self.git_pull), ('Branches…', '', self.git_branches), None,
+                     ('Show Diff of Current File', '', self.git_diff), ('Rollback Current File…', '',
+                                                                       lambda: self.buf and self.git_rollback(self.buf.path)),
+                     ('Show History of Current File', '', self.git_log), ('Show Project History', '', lambda: self.git_log(None) if False else self.git_log_project()),
+                     ('Annotate with Git Blame', '', self.git_blame), None,
+                     ('Git Window', 'Alt+9', lambda: self.toggle_bottom('Git')),
+                     ('Init Repository', '', lambda: self.git_ok())]),
             ('Help', [('Keymap Reference', 'F1', self.show_keymap), ('Live Templates', '', self.show_templates_help), None,
                       ('Check for Updates…', '', lambda: self.check_updates(manual=True)),
                       ('Updates: %s' % {'ask': 'ask before installing', 'auto': 'install automatically',
@@ -786,7 +823,7 @@ class ActionsMixin:
             'Tab': self.tab_key, 'C-x': self.cut, 'C-c': self.copy, 'C-v': self.paste,
             'C-Space': lambda: self.trigger_completion(True), 'M-Enter': self.quick_fix, 'M-Insert': self.generate,
             'C-M-l': self.reformat_code, 'C-M-o': self.optimize_imports, 'C-M-t': self.surround_with,
-            'C-j': self.show_templates, 'S-F6': self.rename, 'C-b': self.goto_declaration,
+            'C-j': self.show_templates, 'S-F6': self.rename, 'C-b': self.goto_declaration, 'C-p': self.parameter_info,
             'C-f': lambda: self.open_find(False), 'C-r': lambda: self.open_find(True), 'F3': lambda: self.find_next(1),
             'S-F3': lambda: self.find_next(-1), 'F2': lambda: self.next_error(1), 'S-F2': lambda: self.next_error(-1),
             'Esc': self.editor_escape,
@@ -1260,7 +1297,7 @@ class ActionsMixin:
 
     def file_structure(self):
         b = self.buf
-        if b and b.lang in ('c', 'cpp', 'python'):
+        if b and b.lang in ('c', 'cpp', 'python', 'rust'):
             self.file_structure_other(b)
             return
         if not b or not b.is_java:
@@ -1292,7 +1329,19 @@ class ActionsMixin:
 
     def file_structure_other(self, b):
         items = []
-        if b.lang == 'python':
+        if b.lang == 'rust':
+            rx = re.compile(r'^(\s*)(?:pub(?:\([^)]*\))?\s+)?(?:const\s+|async\s+|unsafe\s+|extern\s+"\w+"\s+)*'
+                            r'(fn|struct|enum|trait|impl|mod|type|const|static|macro_rules!)\s*(?:<[^>]*>\s*)?([\w:<>, ]+?)\s*(\([^)]*\))?\s*(?:[{;=(]|->|where|$)')
+            for i, l in enumerate(b.lines):
+                m = rx.match(l)
+                if m:
+                    depth = len(m.group(1).expandtabs(4)) // 4
+                    kw = m.group(2)
+                    kind = {'fn': 'method', 'struct': 'class', 'enum': 'enum', 'trait': 'interface', 'impl': 'class',
+                            'mod': 'package', 'type': 'class'}.get(kw, 'const')
+                    label = m.group(3).strip() + ((m.group(4) or '') if kw == 'fn' else '')
+                    items.append(ListItem('  ' * depth + label, kw, (i, l.find(m.group(3).strip()[:1] or kw, m.end(2))), kind))
+        elif b.lang == 'python':
             rx = re.compile(r'^(\s*)(?:async\s+)?(def|class)\s+(\w+)\s*(\([^)]*\))?')
             for i, l in enumerate(b.lines):
                 m = rx.match(l)
@@ -1349,6 +1398,19 @@ class ActionsMixin:
         b = self.buf
         if not b or not b.lang or not self.intel:
             return
+        c = self.lsp_for(b, wait=2)
+        if c is not None:
+            try:
+                locs = c.definition(b.path, b.row, b.col)
+            except Exception:  # noqa: BLE001
+                locs = []
+            if locs:
+                path, r, col = locs[0]
+                if os.path.realpath(path) == b.path and r == b.row:
+                    self.find_usages()
+                else:
+                    self.open_file(path, r, col)
+                return
         self.refresh_index(force=True)
         try:
             res = self.intel.find_declaration(b, b.row, b.col)
@@ -1408,7 +1470,11 @@ class ActionsMixin:
         idx = self.list_sel.get(tab, 0)
         if 0 <= idx < len(items):
             target = items[idx][1]
-            if target:
+            if target and target[0] == 'git':
+                self.git_diff(target[1])
+            elif target and target[0] == 'test':
+                self.test_open(target, details=None)
+            elif target:
                 p, r, c = target
                 self.open_file(p, r, c)
 
@@ -1506,13 +1572,15 @@ class ActionsMixin:
         lang = self.project.config.get('lang', 'java') if self.project else 'java'
         items = [ListItem('Java Class', '', 'class', 'class'), ListItem('Python File', '.py', 'py', 'file'),
                  ListItem('C Source File', '.c', 'c', 'file'), ListItem('C++ Source File', '.cpp', 'cpp', 'file'),
-                 ListItem('Header File', '.h', 'h', 'file'), ListItem('File', '', 'file', 'file'),
+                 ListItem('Header File', '.h', 'h', 'file'), ListItem('Rust File', '.rs', 'rs', 'file'),
+                 ListItem('File', '', 'file', 'file'),
                  ListItem('Package / Directory', '', 'dir', 'dir')]
-        first = {'java': 'class', 'python': 'py', 'c': 'c', 'cpp': 'cpp'}.get(lang, 'class')
+        first = {'java': 'class', 'python': 'py', 'c': 'c', 'cpp': 'cpp', 'rust': 'rs'}.get(lang, 'class')
         items.sort(key=lambda it: it.value != first)
         acts = {'class': self.new_class_dialog, 'file': self.new_file_dialog, 'dir': self.new_dir_dialog,
                 'py': lambda: self.new_file_dialog('.py'), 'c': lambda: self.new_file_dialog('.c'),
-                'cpp': lambda: self.new_file_dialog('.cpp'), 'h': lambda: self.new_file_dialog('.h')}
+                'cpp': lambda: self.new_file_dialog('.cpp'), 'h': lambda: self.new_file_dialog('.h'),
+                'rs': lambda: self.new_file_dialog('.rs')}
         self.popups.append(ListPopup('New', items, lambda it: acts[it.value](), filterable=False, width=36))
 
     def new_class_dialog(self):
@@ -1681,6 +1749,13 @@ class ActionsMixin:
         if tab == 'Debug':
             self.debug_key(k)
             return
+        if tab == 'Git' and self.git_key(k):
+            return
+        if tab == 'Karel':
+            self.karel_key(k)
+            return
+        if tab == 'Tests' and self.tests_key(k):
+            return
         items = self.lists.get(tab, [])
         page = max(1, self.r_bottom[2] - 2)
         sel = self.list_sel.get(tab, 0)
@@ -1780,6 +1855,177 @@ class ActionsMixin:
             how = ' or: sudo apt install openjdk-25-jdk-headless openjdk-25-jre' if shutil.which('apt') and have < 25 else ''
             self.status('This code needs a newer Java than %s: File > Project SDK…%s' % (self.java_version or '?', how), error=True)
 
+    def lsp_diagnostics(self, lang, path, items):
+        from .javatools import Diagnostic
+        path = os.path.realpath(path)
+        diags = []
+        for d in items:
+            r = d.get('range', {})
+            st, en = r.get('start', {}), r.get('end', {})
+            row, col = st.get('line', 0), st.get('character', 0)
+            length = max(1, en.get('character', col + 1) - col) if en.get('line', row) == row else 1
+            sev = 'ERROR' if d.get('severity', 1) == 1 else 'WARNING'
+            code = 'unnecessary' if 1 in (d.get('tags') or []) else str(d.get('code', '') or '')
+            src = d.get('source', '')
+            diags.append(Diagnostic(sev, path, row, col, length, d.get('message', '') + (' [%s]' % src if src else ''), code))
+        self.lsp_diags[path] = diags
+        self.diagnostics[path] = diags
+        for b in self.buffers:
+            if b.path == path:
+                b.diags = diags
+        self.rebuild_problems()
+
+    def lsp_for(self, b, wait=0.0):
+        if not b or not b.path or not b.lang or not getattr(self, 'lsp', None):
+            return None
+        c = self.lsp.client(b.lang, wait=wait)
+        if c is not None:
+            try:
+                c.sync(b.path, b.text())
+            except Exception:  # noqa: BLE001
+                return None
+        return c
+
+    def apply_workspace_edit(self, edit):
+        """Apply an LSP WorkspaceEdit to open buffers (undoable) and files on disk; returns #files."""
+        from .lsp import workspace_edit_changes, apply_text_edits
+        changes = workspace_edit_changes(edit)
+        bufs = {b.path: b for b in self.buffers}
+        for path, edits in changes.items():
+            path = os.path.realpath(path)
+            b = bufs.get(path)
+            if b is not None:
+                b.snapshot('edit')
+                b.lines = apply_text_edits(list(b.lines), edits)
+                b.changed(0)
+                b.clamp()
+            else:
+                try:
+                    with open(path, encoding='utf-8', newline='') as f:
+                        text = f.read()
+                    self.history.record(path, text, 'before rename')
+                    lines = apply_text_edits(text.split('\n'), edits)
+                    with open(path, 'w', encoding='utf-8', newline='') as f:
+                        f.write('\n'.join(lines))
+                except OSError as e:
+                    self.status('Cannot edit %s: %s' % (path, e), error=True)
+        return len(changes)
+
+    def quick_doc(self):
+        """Ctrl+Q: documentation of the symbol at the caret (language server, or the IDE's own index for Java)."""
+        b = self.buf
+        if not b or not b.lang:
+            return
+        s, e = word_bounds(b.lines[b.row], b.col)
+        name = b.lines[b.row][s:e]
+        text = ''
+        c = self.lsp_for(b, wait=3)
+        if c is not None:
+            try:
+                text = c.hover(b.path, b.row, b.col)
+            except Exception as ex:  # noqa: BLE001
+                text = ''
+                self.status('Documentation: %s' % ex, error=True)
+        if not text and b.is_java and self.intel:
+            text = self.java_doc(b, name)
+        if not text:
+            self.status('No documentation for %s' % (name or 'this place'))
+            return
+        lines = []
+        for para in text.replace('\r', '').split('\n'):
+            while len(para) > 92:
+                cut = para.rfind(' ', 0, 92)
+                cut = cut if cut > 30 else 92
+                lines.append(para[:cut])
+                para = para[cut:].lstrip()
+            lines.append(para)
+        self.popups.append(TextViewer('Documentation — %s' % name, lines, width=100))
+
+    def java_doc(self, b, name):
+        """Signature + Javadoc for project symbols, signature + owner for JDK members."""
+        try:
+            res = self.intel.find_declaration(b, b.row, b.col)
+        except Exception:  # noqa: BLE001
+            res = None
+        if isinstance(res, tuple):
+            path, row, col = res
+            try:
+                with open(path, encoding='utf-8', errors='replace') as f:
+                    lines = f.read().split('\n')
+            except OSError:
+                return ''
+            sig = lines[row].strip()
+            doc = []
+            r = row - 1
+            while r >= 0 and lines[r].strip().startswith('@'):
+                r -= 1
+            if r >= 0 and lines[r].strip().endswith('*/'):
+                while r >= 0:
+                    doc.insert(0, lines[r].strip().lstrip('/*').rstrip('*/').strip())
+                    if lines[r].strip().startswith('/**') or lines[r].strip().startswith('/*'):
+                        break
+                    r -= 1
+            elif r >= 0 and lines[r].strip().startswith('///'):
+                while r >= 0 and lines[r].strip().startswith('///'):
+                    doc.insert(0, lines[r].strip()[3:].strip())
+                    r -= 1
+            return '%s\n%s:%d\n\n%s' % (sig, rel(path, self.project.root), row + 1, '\n'.join(d for d in doc if d))
+        return res or ''
+
+    def parameter_info(self):
+        """Ctrl+P: signatures of the call around the caret."""
+        b = self.buf
+        if not b or not b.lang:
+            return
+        sigs, active = [], 0
+        c = self.lsp_for(b, wait=3)
+        if c is not None:
+            try:
+                res = c.signature_help(b.path, b.row, b.col)
+                if res:
+                    sigs = [s.get('label', '') for s in res['signatures']]
+                    active = res.get('activeSignature', 0) or 0
+            except Exception:  # noqa: BLE001
+                sigs = []
+        if not sigs and b.is_java and self.intel:
+            line = b.lines[b.row][:b.col]
+            depth, i = 0, len(line) - 1
+            while i >= 0:
+                if line[i] == ')':
+                    depth += 1
+                elif line[i] == '(':
+                    if depth == 0:
+                        break
+                    depth -= 1
+                i -= 1
+            if i > 0:
+                m = re.search(r'([\w$]+)\s*$', line[:i])
+                if m:
+                    name = m.group(1)
+                    info = self.intel.file_context(b)
+                    cleaned = info.cleaned
+                    off = info.offset(b.row, i)
+                    start = backward_expr(cleaned, info.offset(b.row, m.start(1)) - 1) if m.start(1) > 0 and line[m.start(1) - 1] == '.' else None
+                    try:
+                        if start is not None:
+                            t = self.intel.expr_type(cleaned[start:info.offset(b.row, m.start(1)) - 1], cleaned, off, info)
+                        else:
+                            cls = info.type_at(off)
+                            t = self.intel._type_ref(cls, info) if cls else None
+                        if t is not None:
+                            sigs = ['%s(%s)' % (mm.name, mm.params) for mm in self.intel.members(t)
+                                    if mm.kind == 'method' and mm.name == name]
+                            if name[:1].isupper():
+                                sigs += ['new %s(…)' % name]
+                    except Exception:  # noqa: BLE001
+                        sigs = []
+        if not sigs:
+            self.status('No parameter information here')
+            return
+        items = [ListItem(s, '', None, 'method' if i != active else 'run') for i, s in enumerate(sigs[:30])]
+        self.popups.append(ListPopup('Parameter info', items, lambda it: None, filterable=False,
+                                     anchor=self.caret_anchor(), width=min(100, max(40, max(len(s) for s in sigs) + 8))))
+
     def rebuild_problems(self):
         items = []
         root = self.project.root if self.project else ''
@@ -1814,6 +2060,15 @@ class ActionsMixin:
     # ================================================================ build & run
     def action_build(self, then=None):
         if not self.project or self.build_running:
+            return
+        from . import buildsys
+        bs = buildsys.detect(self.project.root)
+        b = self.buf
+        if not then and ((b and b.lang == 'rust') or (not b and self.project.config.get('lang') == 'rust')):
+            self.build_rust_project()
+            return
+        if bs and not (then and b and b.lang in ('c', 'cpp', 'python', 'rust')):
+            self.tool_build(bs, then)
             return
         self.save_all(quiet=True)
         self.build_running = True
@@ -1859,6 +2114,308 @@ class ActionsMixin:
             self.project.invalidate_tree()
         self.builder.build(done)
 
+    # ---------------------------------------------------------------- build tools & tests
+    def stream_commands(self, title, commands, cwd, on_done, console_attr='build_console'):
+        """Run commands one after another in the background, streaming output into a console."""
+        import threading as _th
+        from .javatools import Console
+        console = Console()
+        setattr(self, console_attr, console)
+        console.write('%s\n' % title, 'sys')
+
+        def work():
+            import time as _t
+            t0 = _t.time()
+            rc, output = 0, []
+            for cmd in commands:
+                console.write('$ %s\n' % ' '.join(shlex.quote(c) for c in cmd), 'sys')
+                try:
+                    p = subprocess.Popen(cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+                except OSError as e:
+                    console.write('%s\n' % e, 'err')
+                    rc = 127
+                    break
+                for raw in p.stdout:
+                    line = raw.decode('utf-8', 'replace')
+                    output.append(line)
+                    console.write(line, 'err' if re.search(r'\b(ERROR|error|FAILED|FAILURE)\b', line) else 'out')
+                    self.wake()
+                rc = p.wait()
+                if rc != 0:
+                    break
+            ms = int((_t.time() - t0) * 1000)
+            console.write('\n%s in %.1f s (exit code %d)\n' % ('Finished' if rc == 0 else 'Failed', ms / 1000.0, rc),
+                          'sys' if rc == 0 else 'err')
+            self.post(lambda: on_done(rc, ''.join(output), ms))
+        _th.Thread(target=work, daemon=True).start()
+
+    def build_rust_project(self):
+        """Ctrl+F9 in Rust: cargo build (all targets) inside a Cargo package, else compile the current file."""
+        from .languages import cargo, cargo_root, has_main, INSTALL
+        b = self.buf
+        cr = cargo_root(b.path if b and b.path else self.project.root, self.project.root)
+        if cr:
+            cg = cargo()
+            if not cg:
+                self.status('cargo not found: %s' % INSTALL['rust'], error=True)
+                return
+            self.build_tool_view = False
+            rc = {'name': 'cargo build', 'lang': 'rust', 'file': os.path.relpath(os.path.join(cr, 'src', 'main.rs'), self.project.root)}
+            self.build_rust(rc) if os.path.exists(os.path.join(cr, 'src', 'main.rs')) else self.tool_cargo(['build', '--all-targets'], cr)
+            return
+        if b and b.lang == 'rust' and has_main(b.text(), 'rust'):
+            self.build_rust(self.project.ensure_file_config(b.path, 'rust'))
+        else:
+            self.status('Nothing to build: open a Rust file with fn main() or a Cargo package')
+
+    def tool_cargo(self, args, cwd):
+        from .languages import cargo
+        self.build_tool_view = True
+        self.show_bottom('Build', focus=False)
+        self.stream_commands('cargo ' + ' '.join(args), [[cargo()] + args + ['--color=never']], cwd,
+                             lambda rc, out, ms: self.status('cargo %s: %s' % (args[0], 'ok' if rc == 0 else 'failed'), error=rc != 0))
+
+    def tool_build(self, bs, then=None):
+        from . import buildsys
+        from .languages import parse_gcc_output
+        from .javatools import Diagnostic
+        cmds = buildsys.build_commands(bs, self.project.root)
+        if not cmds:
+            self.status('%s is not installed: %s' % (bs, buildsys.INSTALL.get(bs, '')), error=True)
+            return
+        self.save_all(quiet=True)
+        self.build_running = True
+        self.build_tool_view = True
+        self.status('Building with %s…' % bs)
+        self.show_bottom('Build', focus=False)
+
+        def done(rc, output, ms):
+            self.build_running = False
+            diags = []
+            for m in re.finditer(r'\[(?:ERROR|WARNING)\]\s+(/[^:\s]+\.java|[A-Za-z]:\\[^:]+\.java):\[(\d+),(\d+)\]\s*(.*)', output):
+                diags.append(Diagnostic('ERROR' if 'ERROR' in m.group(0)[:9] else 'WARNING', os.path.realpath(m.group(1)),
+                                        int(m.group(2)) - 1, int(m.group(3)) - 1, 1, m.group(4)))
+            for m in re.finditer(r'^(.+\.java):(\d+): (error|warning): (.*)$', output, re.M):
+                diags.append(Diagnostic('ERROR' if m.group(3) == 'error' else 'WARNING', os.path.realpath(m.group(1)),
+                                        int(m.group(2)) - 1, 0, 1, m.group(4)))
+            diags += [Diagnostic(sev, p, r, c, 1, msg) for p, r, c, sev, msg in parse_gcc_output(output)]
+            if diags:
+                by = {}
+                for d in diags:
+                    by.setdefault(d.path, []).append(d)
+                self.diagnostics.update(by)
+                for b in self.buffers:
+                    if b.path in by:
+                        b.diags = by[b.path]
+                self.rebuild_problems()
+            self.project.invalidate_tree()
+            if rc != 0:
+                self.status('%s build failed (exit code %d)' % (bs, rc), error=True)
+                return
+            self.status('%s build finished in %.1f s' % (bs, ms / 1000.0))
+            if bs in ('maven', 'gradle'):
+                self.load_tool_classpath(bs, then)
+            elif then:
+                then()
+        self.stream_commands('Build: %s' % bs, cmds, self.project.root, done)
+
+    def load_tool_classpath(self, bs, then=None):
+        from . import buildsys
+        cmd = buildsys.classpath_commands(bs, self.project.root)
+        if not cmd:
+            if then:
+                then()
+            return
+
+        def done(rc, output, ms):
+            cp = buildsys.parse_classpath(bs, self.project.root, output)
+            if cp:
+                self.project.extra_cp = cp
+                if bs == 'maven':
+                    self.project.out_dir_override = os.path.join(self.project.root, 'target', 'classes')
+                if self.analyzer:
+                    self.analyzer.schedule(0.2)
+            if then:
+                then()
+        self.stream_commands('Classpath: %s' % bs, [cmd], self.project.root, done, console_attr='cp_console')
+
+    def run_tests(self, selector=None, lang=None):
+        from . import buildsys
+        from .languages import python_exe
+        p = self.project
+        b = self.buf
+        fw = buildsys.detect_tests(p, lang or (b.lang if b else None))
+        if not fw:
+            self.status('No tests found (JUnit tests in src/test/java, test_*.py for pytest, or a CMake project)')
+            return
+        self.save_all(quiet=True)
+        root = p.root
+        reports = []
+        cmds = None
+        if fw == 'maven':
+            exe = buildsys.tool('maven', root)
+            cmds = [[exe, '-B', 'test'] + (['-Dtest=' + selector, '-DfailIfNoTests=false', '-Dsurefire.failIfNoSpecifiedTests=false'] if selector else [])] if exe else None
+            reports = lambda: glob_reports(os.path.join(root, 'target', 'surefire-reports', 'TEST-*.xml'))
+        elif fw == 'gradle':
+            exe = buildsys.tool('gradle', root)
+            cmds = [[exe, '--console=plain', 'test'] + (['--tests', selector.replace('#', '.')] if selector else [])] if exe else None
+            reports = lambda: glob_reports(os.path.join(root, 'build', 'test-results', '**', '*.xml'))
+        elif fw == 'pytest':
+            py = python_exe()
+            out = os.path.join(root, 'out', 'pytest.xml')
+            os.makedirs(os.path.dirname(out), exist_ok=True)
+            cmds = [[py, '-m', 'pytest', '-q', '--junitxml=' + out] + ([selector] if selector else [])] if py else None
+            reports = lambda: [out] if os.path.exists(out) else []
+        elif fw == 'ctest':
+            ctest = shutil.which('ctest')
+            out = os.path.join(root, 'out', 'ctest.xml')
+            build = buildsys.build_commands('cmake', root) or []
+            cmds = build + [[ctest, '--test-dir', os.path.join(root, 'out', 'cmake'), '--output-junit', out,
+                             '--output-on-failure'] + (['-R', selector] if selector else [])] if ctest else None
+            reports = lambda: [out] if os.path.exists(out) else []
+        elif fw == 'cargo':
+            from .languages import cargo, cargo_root
+            cg = cargo()
+            cr = cargo_root(b.path if b and b.path and b.lang == 'rust' else root, root) or root
+            cmds = [[cg, 'test', '--color=never'] + ([selector] if selector else [])] if cg else None
+            reports = lambda: None
+            root = cr
+        elif fw == 'junit':
+            jar = buildsys.junit_console_jar(p)
+            if not jar:
+                self.status('JUnit 5 console launcher not found: put junit-platform-console-standalone.jar into lib/ '
+                            '(or: sudo apt install junit5)', error=True)
+                return
+            test_files = [f for f in p.walk_files(None, ('.java',)) if os.sep + 'test' + os.sep in f or f.endswith('Test.java')]
+            out_test = os.path.join(root, 'out', 'test')
+            rep = os.path.join(root, 'out', 'test-reports')
+            cp = os.pathsep.join([p.out_dir, out_test, jar] + p.libs() + ([p.extra_cp] if p.extra_cp else []))
+            from .javatools import javac_cmd, java_bin
+            cmds = [javac_cmd() + ['-encoding', 'UTF-8', '-g', '-d', out_test, '-cp', cp] + test_files,
+                    [java_bin(), '-jar', jar, '--class-path', cp, '--reports-dir', rep, '--disable-banner',
+                     '--details=tree'] + (['--select-method', selector] if selector else ['--scan-class-path'])]
+            reports = lambda: glob_reports(os.path.join(rep, '*.xml'))
+            for f in glob_reports(os.path.join(rep, '*.xml')):
+                os.remove(f)
+        if not cmds:
+            self.status('Test tool for %s is not installed' % fw, error=True)
+            return
+        self.test_framework = fw
+        self.status('Running tests (%s)…' % fw)
+        self.show_bottom('Tests', focus=False)
+        self.lists['Tests'] = [([('⠿ running %s…' % fw, 'accent', '')], None)]
+
+        def start():
+            self.stream_commands('Tests: %s' % fw, cmds, root, lambda rc, out, ms: self.tests_done(rc, out, ms, reports()),
+                                 console_attr='test_console')
+        if fw == 'junit':
+            self.action_build(then=start)
+        else:
+            start()
+
+    def tests_done(self, rc, output, ms, report_paths):
+        from . import buildsys
+        if report_paths is None:
+            from .languages import parse_cargo_test
+            results = parse_cargo_test(output)
+        else:
+            results = buildsys.parse_junit_xml(report_paths)
+        self.test_results = results
+        passed = sum(1 for r in results if r[2] == 'passed')
+        failed = sum(1 for r in results if r[2] == 'failed')
+        skipped = sum(1 for r in results if r[2] == 'skipped')
+        rows = []
+        if not results:
+            rows.append(([('No test results (exit code %d) — see the output with o' % rc, 'red' if rc else 'dim', '')], None))
+        else:
+            ok = failed == 0
+            rows.append(([('✓ ' if ok else '✗ ', 'green' if ok else 'red', 'b'),
+                          ('%d passed' % passed, 'green', ''), (', %d failed' % failed if failed else '', 'red', 'b'),
+                          (', %d skipped' % skipped if skipped else '', 'dim', ''), ('   %.1f s   Enter: go to test · Space: details · o: output · R: rerun' % (ms / 1000.0), 'dim', '')], None))
+        suite = None
+        for i, (cls, name, status, t, msg, details, file) in enumerate(sorted(results, key=lambda r: (r[0], r[2] != 'failed'))):
+            if cls != suite:
+                suite = cls
+                rows.append(([('▾ ', 'dim', ''), (cls or '(tests)', 'bright', 'b')], None))
+            icon, col = {'passed': ('✓', 'green'), 'failed': ('✗', 'red'), 'skipped': ('○', 'dim')}[status]
+            rows.append(([('   %s ' % icon, col, 'b'), (name, 'fg' if status != 'failed' else 'red', ''),
+                          ('  %.0f ms' % (t * 1000), 'dim', ''), ('  ' + msg.split('\n')[0][:120] if msg else '', 'dim', 'i')],
+                         ('test', cls, name, status, msg, details)))
+        self.lists['Tests'] = rows
+        self.list_sel['Tests'] = next((i for i, r in enumerate(rows) if r[1] and r[1][3] == 'failed'), 0)
+        self.status('Tests: %d passed, %d failed%s' % (passed, failed, ', %d skipped' % skipped if skipped else ''),
+                    error=failed > 0 or (rc != 0 and not results))
+        self.show_bottom('Tests', focus=False)
+
+    def test_open(self, target, details=False):
+        _, cls, name, status, msg, det = target
+        if details or (status == 'failed' and details is None):
+            lines = [cls + '.' + name, ''] + (msg or '').split('\n') + [''] + (det or '').split('\n')
+            self.popups.append(TextViewer('Test %s — %s' % (status, name), lines, width=110))
+            return
+        simple = cls.rsplit('.', 1)[-1] if cls else ''
+        pats = [re.compile(r'\b(?:void|def)\s+%s\s*\(' % re.escape(name.split('(')[0].split('[')[0]))]
+        cands = [f for f in self.project.walk_files(None, ('.java', '.py', '.cpp', '.c', '.rs'), limit=5000)
+                 if not simple or os.path.splitext(os.path.basename(f))[0] in (simple, simple.split('$')[0]) or f.endswith(('.py', '.rs'))]
+        if any(f.endswith('.rs') for f in cands):
+            pats.insert(0, re.compile(r'\bfn\s+%s\s*\(' % re.escape(name)))
+        for f in cands:
+            for i, l in enumerate(read_lines(f)):
+                if any(p.search(l) for p in pats):
+                    self.open_file(f, i, l.find(name.split('(')[0]))
+                    return
+        self.status('Cannot find the source of %s' % name)
+
+    def tests_key(self, k):
+        items = self.lists.get('Tests', [])
+        sel = self.list_sel.get('Tests', 0)
+        target = items[sel][1] if 0 <= sel < len(items) else None
+        if k == 'R':
+            self.run_tests()
+        elif k == 'o':
+            self.show_test_output = not getattr(self, 'show_test_output', False)
+        elif target and target[0] == 'test' and k in ('Enter', ' '):
+            self.test_open(target, details=(k == ' '))
+        else:
+            return False
+        return True
+
+    def run_test_at(self, b, row):
+        """Gutter ▶ on a test: run just that test."""
+        from . import buildsys
+        line = b.lines[row]
+        if b.lang == 'rust':
+            for r in range(row, min(row + 6, len(b.lines))):
+                m = re.search(r'\bfn\s+(\w+)', b.lines[r])
+                if m:
+                    self.run_tests(selector=m.group(1), lang='rust')
+                    return
+            return
+        if b.lang == 'python':
+            m = re.match(r'\s*def\s+(test\w*)', line)
+            if m:
+                cls = None
+                for r in range(row - 1, -1, -1):
+                    cm = re.match(r'class\s+(\w+)', b.lines[r])
+                    if cm:
+                        cls = cm.group(1)
+                        break
+                    if b.lines[r] and not b.lines[r][0].isspace():
+                        break
+                sel = b.path + ('::' + cls if cls else '') + '::' + m.group(1)
+                self.run_tests(selector=sel, lang='python')
+            return
+        m = None
+        for r in range(row, min(row + 4, len(b.lines))):
+            m = re.search(r'\bvoid\s+(\w+)\s*\(', b.lines[r])
+            if m:
+                break
+        if m:
+            info = javaparse.parse(b.text(), class_name(b.path))
+            cls = (info.package + '.' if info.package else '') + class_name(b.path)
+            fw = buildsys.detect_tests(self.project, 'java')
+            self.run_tests(selector=('%s#%s' % (cls, m.group(1))) if fw != 'gradle' else '%s.%s' % (cls, m.group(1)), lang='java')
+
     def action_clean(self):
         out = os.path.join(self.project.root, 'out')
         if os.path.isdir(out):
@@ -1890,9 +2447,16 @@ class ActionsMixin:
             return
         from .languages import has_main
         b = self.buf
-        if b and b.path and b.lang in ('c', 'cpp', 'python') and (b.lang == 'python' or has_main(b.text(), b.lang)):
+        if b and b.path and b.lang in ('c', 'cpp', 'python', 'rust') and (b.lang == 'python' or has_main(b.text(), b.lang)):
             self.run_config_now(self.project.ensure_file_config(b.path, b.lang), debug=debug)
             return
+        if b and b.path and b.lang == 'rust':
+            from .languages import cargo_root
+            cr = cargo_root(b.path, self.project.root)
+            main_rs = os.path.join(cr, 'src', 'main.rs') if cr else None
+            if main_rs and os.path.exists(main_rs):
+                self.run_config_now(self.project.ensure_file_config(main_rs, 'rust'), debug=debug)
+                return
         self.refresh_index(force=True)
         main = self.current_file_main()
         rc = None
@@ -1990,6 +2554,8 @@ class ActionsMixin:
             self.action_build(then=then)
         elif lang in ('c', 'cpp'):
             self.build_c(rc, then)
+        elif lang == 'rust':
+            self.build_rust(rc, then)
         else:
             self.save_all(quiet=True)
             then()
@@ -2033,12 +2599,13 @@ class ActionsMixin:
             self.post(lambda: project is self.project and self.c_build_done(ok, out, ms, cmd, then))
         threading.Thread(target=work, daemon=True).start()
 
-    def c_build_done(self, ok, output, ms, cmd, then):
+    def c_build_done(self, ok, output, ms, cmd, then, diags=None):
         from .languages import parse_gcc_output
         from .javatools import Diagnostic
         self.build_running = False
         root = self.project.root
-        diags = [Diagnostic(sev, p, row, col, 1, msg) for p, row, col, sev, msg in parse_gcc_output(output)]
+        if diags is None:
+            diags = [Diagnostic(sev, p, row, col, 1, msg) for p, row, col, sev, msg in parse_gcc_output(output)]
         nerr = sum(1 for d in diags if d.is_error)
         items = [([('$ ', 'dim', ''), (' '.join(shlex.quote(c) for c in cmd), 'dim', '')], None)]
         if ok:
@@ -2064,6 +2631,78 @@ class ActionsMixin:
             self.list_sel['Build'] = 2 if len(items) > 2 else 0
             self.show_bottom('Build', focus=False)
 
+    def rust_exe_path(self, rc):
+        from .osdep import EXE
+        from .languages import cargo_root, cargo_bin_for
+        src = self.rc_file(rc)
+        known = getattr(self, 'rust_exes', {}).get(rc['file'])
+        if known and os.path.exists(known):
+            return known
+        cr = cargo_root(src, self.project.root)
+        if cr:
+            name = cargo_bin_for(cr, src) or 'main'
+            return os.path.join(cr, 'target', 'debug', name + EXE)
+        return os.path.join(self.project.root, 'out', 'build', os.path.splitext(os.path.basename(src))[0] + EXE)
+
+    def rust_build_cmd(self, rc):
+        """(argv, cwd, kind) for building a Rust configuration: cargo inside a Cargo package, rustc otherwise."""
+        from .languages import cargo, cargo_root, cargo_bin_for, rustc_build_command
+        src = self.rc_file(rc)
+        cr = cargo_root(src, self.project.root)
+        if cr:
+            cg = cargo()
+            if not cg:
+                return None, None, None
+            name = cargo_bin_for(cr, src)
+            rel_src = os.path.relpath(src, cr).replace(os.sep, '/')
+            target = ['--example', os.path.splitext(os.path.basename(src))[0]] if rel_src.startswith('examples/') else \
+                (['--bin', name] if name else [])
+            return [cg, 'build', '--message-format=json'] + target, cr, 'cargo'
+        exe = self.rust_exe_path(rc)
+        os.makedirs(os.path.dirname(exe), exist_ok=True)
+        return rustc_build_command(src, exe, self.project.config), os.path.dirname(src), 'rustc'
+
+    def build_rust(self, rc, then=None):
+        from .languages import parse_rust_short, parse_cargo_json, INSTALL
+        from .javatools import Diagnostic
+        import threading
+        cmd, cwd, kind = self.rust_build_cmd(rc)
+        if cmd is None:
+            self.status('Rust toolchain not found. Install it: %s (or rustup.rs)' % INSTALL['rust'], error=True)
+            return
+        if self.build_running:
+            return
+        self.save_all(quiet=True)
+        self.build_running = True
+        self.status('Compiling %s with %s…' % (rc['file'], kind))
+        project = self.project
+        env = dict(os.environ, CARGO_TERM_COLOR='never')
+
+        def work():
+            import time as _t
+            t0 = _t.time()
+            try:
+                r = subprocess.run(cmd, capture_output=True, cwd=cwd, timeout=1800, env=env)
+                out = r.stdout.decode('utf-8', 'replace')
+                err = r.stderr.decode('utf-8', 'replace')
+                ok = r.returncode == 0
+            except (OSError, subprocess.TimeoutExpired) as e:
+                out, err, ok = '', str(e), False
+            if kind == 'cargo':
+                raw, exes = parse_cargo_json(out, cwd)
+                diags = [Diagnostic(sev, p, row, col, ln, msg) for p, row, col, ln, sev, msg, _ in raw]
+                if exes:
+                    self.rust_exes = getattr(self, 'rust_exes', {})
+                    self.rust_exes[rc['file']] = exes[-1][1]
+                shown = err if not ok and not diags else ''
+                shown = '\n'.join(l for l in shown.splitlines() if not l.strip().startswith(('Compiling', 'Finished', 'Blocking')))
+            else:
+                diags = [Diagnostic(sev, p, row, col, 1, msg) for p, row, col, sev, msg in parse_rust_short(err, cwd)]
+                shown = err
+            ms = int((_t.time() - t0) * 1000)
+            self.post(lambda: project is self.project and self.c_build_done(ok, shown, ms, cmd, then, diags=diags))
+        threading.Thread(target=work, daemon=True).start()
+
     def program_command(self, rc):
         """(argv, cwd, env) to run a C/C++/Python configuration."""
         from .languages import python_exe, INSTALL
@@ -2080,6 +2719,11 @@ class ActionsMixin:
             paths = [self.project.root] + [r for r in self.project.source_roots() if r != self.project.root]
             env['PYTHONPATH'] = os.pathsep.join(paths + ([env['PYTHONPATH']] if env.get('PYTHONPATH') else []))
             return [py, '-u'] + vm + [src] + args, os.path.dirname(src), env
+        if rc['lang'] == 'rust':
+            from .languages import cargo_root
+            cr = cargo_root(src, self.project.root)
+            env.setdefault('RUST_BACKTRACE', '1')
+            return [self.rust_exe_path(rc)] + args, cr or os.path.dirname(src), env
         return [self.c_exe_path(rc)] + args, os.path.dirname(src), env
 
     def start_run(self, rc):
@@ -2166,6 +2810,7 @@ class ActionsMixin:
 
     # ================================================================ debugger
     def action_debug(self):
+        self.karel_trace = False
         self.action_run(debug=True)
 
     def start_debug(self, rc):
@@ -2181,7 +2826,7 @@ class ActionsMixin:
                 backend = PythonBackend(self, rc)
             else:
                 if not shutil.which('gdb'):
-                    self.status('C/C++ debugging needs gdb: %s' % INSTALL['gdb'], error=True)
+                    self.status('%s debugging needs gdb: %s' % ('Rust' if lang == 'rust' else 'C/C++', INSTALL['gdb']), error=True)
                     return
                 cmd, cwd, env = self.program_command(rc)
                 backend = GdbBackend(self, rc)
@@ -2313,7 +2958,7 @@ class ActionsMixin:
     def view_breakpoints(self):
         items = []
         root = self.project.root if self.project else ''
-        for (path, row), cond in self.all_breakpoints(('java', 'c', 'cpp', 'python')):
+        for (path, row), cond in self.all_breakpoints(('java', 'c', 'cpp', 'python', 'rust')):
             try:
                 with open(path, encoding='utf-8', errors='replace') as f:
                     text = f.read().split('\n')[row].strip()
@@ -2334,7 +2979,7 @@ class ActionsMixin:
                 self.open_file(path, row, 0)
             elif kind == 'clear':
                 if self.debug and self.debug.active:
-                    for (p, r), _ in self.all_breakpoints(('java', 'c', 'cpp', 'python')):
+                    for (p, r), _ in self.all_breakpoints(('java', 'c', 'cpp', 'python', 'rust')):
                         self.debug.remove_breakpoint(p, r)
                 self.breakpoints.clear()
             else:
@@ -2468,7 +3113,7 @@ class ActionsMixin:
     # ================================================================ code actions
     def quick_fix(self):
         b = self.buf
-        if b and b.lang in ('c', 'cpp', 'python'):
+        if b and b.lang in ('c', 'cpp', 'python', 'rust'):
             acts = []
             here = sorted([d for d in b.diags if d.row == b.row], key=lambda d: (not d.is_error, abs(d.col - b.col)))
             if here:
@@ -2779,6 +3424,32 @@ class ActionsMixin:
 
     def reformat_code(self):
         b = self.buf
+        if b and b.lang == 'rust':
+            from .languages import rust_edition
+            fmt = shutil.which('rustfmt') or (os.path.expanduser('~/.cargo/bin/rustfmt') if os.path.exists(os.path.expanduser('~/.cargo/bin/rustfmt')) else None)
+            if not fmt:
+                self.status('Reformat for Rust uses rustfmt: rustup component add rustfmt (or sudo apt install rustfmt)', error=True)
+                return
+            try:
+                r = subprocess.run([fmt, '--emit', 'stdout', '--edition', rust_edition(self.project.config)], input=b.text().encode('utf-8'),
+                                   capture_output=True, timeout=30, cwd=os.path.dirname(b.path) if b.path else None)
+            except (OSError, subprocess.TimeoutExpired) as e:
+                self.status('rustfmt: %s' % e, error=True)
+                return
+            if r.returncode != 0:
+                self.status('rustfmt: %s' % (r.stderr.decode('utf-8', 'replace').strip().splitlines() or ['failed'])[0], error=True)
+                return
+            new = r.stdout.decode('utf-8')
+            if new.endswith('\n') and not b.text().endswith('\n'):
+                new = new[:-1]
+            if new == b.text():
+                self.status('Code is already formatted')
+            else:
+                row = b.row
+                b.set_text(new)
+                b.move_to(min(row, len(b.lines) - 1), 0)
+                self.status('Reformatted with rustfmt')
+            return
         if b and b.lang == 'python':
             self.status('Reformat is not available for Python (indentation is the syntax); use Tab / Shift+Tab')
             return
@@ -2821,6 +3492,17 @@ class ActionsMixin:
                 return 'Not a valid identifier'
             if new == old:
                 return None
+            c = self.lsp_for(b, wait=3)
+            if c is not None:
+                try:
+                    edit = c.rename(b.path, b.row, s, new)
+                except Exception as ex:  # noqa: BLE001
+                    edit = None
+                    self.status('Rename via %s failed: %s — renaming in this file' % (c.name, ex), error=True)
+                if edit:
+                    n = self.apply_workspace_edit(edit)
+                    self.status('Renamed %s → %s in %d file%s (%s)' % (old, new, n, '' if n == 1 else 's', c.name))
+                    return None
             if is_class:
                 self.rename_class(old, new)
             else:
@@ -2889,6 +3571,8 @@ class ActionsMixin:
             self.status('Place the caret on an identifier')
             return
         word = b.lines[b.row][s:e]
+        if self.find_usages_lsp(b, s, word):
+            return
         bufs = {x.path: x for x in self.buffers}
         items = []
         root = self.project.root
@@ -2917,6 +3601,32 @@ class ActionsMixin:
         self.list_sel['Find'] = 0
         self.find_title = "Usages of '%s' — %d found" % (word, len(items))
         self.show_bottom('Find', focus=True)
+
+    def find_usages_lsp(self, b, s, word):
+        c = self.lsp_for(b, wait=2)
+        if c is None:
+            return False
+        try:
+            locs = c.references(b.path, b.row, s)
+        except Exception:  # noqa: BLE001
+            return False
+        if not locs:
+            return False
+        items = []
+        root = self.project.root
+        bufs = {x.path: x for x in self.buffers}
+        for path, r, col in sorted(set(locs)):
+            path = os.path.realpath(path)
+            lines = bufs[path].lines if path in bufs else read_lines(path)
+            text = lines[r] if r < len(lines) else ''
+            items.append(([('%s:%d  ' % (rel(path, root), r + 1), 'link', ''), (text[:col].lstrip(), 'fg', ''),
+                           (text[col:col + len(word)], 'match', 'b'), (text[col + len(word):].rstrip()[:200], 'fg', '')],
+                          (path, r, col)))
+        self.lists['Find'] = items
+        self.list_sel['Find'] = 0
+        self.find_title = "Usages of '%s' — %d found (%s)" % (word, len(items), c.name)
+        self.show_bottom('Find', focus=True)
+        return True
 
     def find_in_files(self):
         b = self.buf
@@ -3004,6 +3714,15 @@ class ActionsMixin:
             parts.append('Compiler messages:\n' + '\n'.join('- line %d: %s: %s' % (d.row + 1, d.severity.lower(), d.message.replace('\n', ' ')) for d in here[:8]))
         if b.modified:
             parts.append('(The file has unsaved changes; the code above is the current editor content.)')
+        if self.project and b.lang == 'rust':
+            from .languages import cargo_root, has_main
+            cr = cargo_root(b.path, self.project.root) if b.path else None
+            if cr:
+                parts.append('Rust Cargo package at %s: build with `cargo build`, run with `cargo run`, test with `cargo test`.'
+                             % (rel(cr, self.project.root) or '.'))
+            elif has_main(b.text(), 'rust'):
+                parts.append('Standalone Rust file: build with `rustc --edition 2021 -g -o out/build/%s %s`.'
+                             % (os.path.splitext(b.name)[0], rel(b.path, self.project.root)))
         if self.project and b.lang in ('c', 'cpp', 'python'):
             from .languages import c_build_command, python_exe, has_main
             p = self.project
@@ -3050,6 +3769,8 @@ class ActionsMixin:
         def done():
             if ch.mode != 'ask':
                 self.claude_project_changed()
+                if ch.preimages:
+                    self.claude_review_offer(dict(ch.preimages))
         cwd = self.project.root if self.project else os.path.expanduser('~')
         jdk = self.jdk['home'] if getattr(self, 'jdk', None) else None
         ch.send(prompt, self.claude_context(), cwd, on_done=done, jdk_home=jdk)
@@ -3061,6 +3782,14 @@ class ActionsMixin:
             ch.scroll += page
         elif k == 'PgDn':
             ch.scroll = max(0, ch.scroll - page)
+        elif k in ('C-Up', 'M-Up', 'S-Up'):
+            ch.scroll += 1
+        elif k in ('C-Down', 'M-Down', 'S-Down'):
+            ch.scroll = max(0, ch.scroll - 1)
+        elif k == 'C-Home':
+            ch.scroll = 10 ** 9
+        elif k == 'C-End':
+            ch.scroll = 0
         elif k == 'C-c' and ch.busy:
             ch.stop()
         elif k == 'Tab':
@@ -3187,6 +3916,426 @@ class ActionsMixin:
                 self.refresh_index(force=True)
             if self.analyzer:
                 self.analyzer.schedule(0.2)
+
+    # ================================================================ Karel
+    def run_karel(self):
+        """Run the current Karel program inside the IDE: no window, every command recorded for the Karel view."""
+        b = self.buf
+        if not b or not b.is_java:
+            self.status('Open the Karel program (a Java file using karel.Karel) first')
+            return
+        self.karel_trace = True
+        self.karel_frames, self.karel_pos, self.karel_goal, self.karel_world_name = [], 0, '', ''
+        self.karel_playing, self.karel_follow = False, True
+        main = self.current_file_main()
+        if not main:
+            self.status('No main() / run() in this file', error=True)
+            return
+        rc = dict(self.project.ensure_run_config(main))
+        if '-Dkarel.headless' not in rc.get('vm', ''):
+            rc['vm'] = (rc.get('vm', '') + ' -Dkarel.headless=true').strip()
+        self.run_config_now(rc, debug=True)
+        self.show_bottom('Karel', focus=False)
+
+    def karel_frame(self, cmd, text):
+        frames = getattr(self, 'karel_frames', None)
+        if frames is None:
+            self.karel_frames = frames = []
+            self.karel_pos, self.karel_follow, self.karel_playing = 0, True, False
+        frames.append((cmd, text))
+        if self.karel_follow:
+            self.karel_pos = len(frames) - 1
+        if self.bottom_tab != 'Karel' and len(frames) == 1:
+            self.show_bottom('Karel', focus=False)
+
+    def karel_world(self, name, goal):
+        self.karel_world_name, self.karel_goal = name, goal
+
+    def karel_key(self, k):
+        frames = getattr(self, 'karel_frames', [])
+        n = len(frames)
+        if not n:
+            if k == 'Enter':
+                self.run_karel()
+            return
+        if k in ('Right', 'l'):
+            self.karel_pos = min(n - 1, self.karel_pos + 1)
+        elif k in ('Left', 'h'):
+            self.karel_pos = max(0, self.karel_pos - 1)
+        elif k == 'Home':
+            self.karel_pos = 0
+        elif k == 'End':
+            self.karel_pos = n - 1
+        elif k == 'PgUp':
+            self.karel_pos = max(0, self.karel_pos - 10)
+        elif k == 'PgDn':
+            self.karel_pos = min(n - 1, self.karel_pos + 10)
+        elif k == ' ':
+            self.karel_playing = not getattr(self, 'karel_playing', False)
+            if self.karel_playing and self.karel_pos >= n - 1:
+                self.karel_pos = 0
+        elif k in ('+', '='):
+            self.karel_speed = max(0.02, getattr(self, 'karel_speed', 0.25) / 1.5)
+        elif k == '-':
+            self.karel_speed = min(2.0, getattr(self, 'karel_speed', 0.25) * 1.5)
+        elif k == 'g':
+            self.karel_show_goal = not getattr(self, 'karel_show_goal', False)
+        self.karel_follow = self.karel_pos == n - 1
+
+    # ================================================================ local history
+    def local_history(self):
+        from .diffview import DiffPopup, diff_stats
+        import time as _t
+        b = self.buf
+        if not b or not b.path:
+            self.status('Local history is kept for saved files')
+            return
+        snaps = self.history.list(b.path)
+        if not snaps:
+            self.status('No local history for %s yet (snapshots are taken on every save)' % b.name)
+            return
+        cur = b.lines
+        items = []
+        for sn in snaps[:60]:
+            try:
+                old = self.history.read(sn).split('\n')
+            except OSError:
+                continue
+            add, rem = diff_stats(old, cur)
+            items.append(ListItem(_t.strftime('%Y-%m-%d %H:%M:%S', _t.localtime(sn['time'])), sn['label'], sn, 'file',
+                                  right='+%d −%d vs now' % (rem, add)))
+
+        def pick(it):
+            text = self.history.read(it.value)
+
+            def revert():
+                b.set_text(text)
+                self.status('%s reverted to %s (Ctrl+Z undoes)' % (b.name, it.label))
+            self.popups.append(DiffPopup('Local history — %s' % b.name, text, b.text(), it.label + ' (' + it.detail + ')',
+                                         'current', buttons=[('Revert to this version', 'r', revert)],
+                                         on_jump=lambda r: b.move_to(r, 0)))
+        self.popups.append(ListPopup('Local History — %s' % b.name, items, pick, width=80))
+
+    # ================================================================ git
+    def git_ok(self, quiet=False):
+        g = getattr(self, 'git', None)
+        if g is None or not g.exe:
+            if not quiet:
+                self.status('git is not installed', error=True)
+            return None
+        if not g.available:
+            if not quiet:
+                def init():
+                    rc, out, err = g.init(self.project.root)
+                    self.status('Initialized a git repository' if rc == 0 else err.strip(), error=rc != 0)
+                self.popups.append(ConfirmDialog('Git', 'This project is not a git repository. Create one?',
+                                                 [('git init', init), ('Cancel', None)]))
+            return None
+        return g
+
+    def vcs_marks(self, b):
+        g = getattr(self, 'git', None)
+        if not g or not g.available or not b.path or not b.path.startswith(g.root):
+            return {}, set()
+        key = (b.version, g.head)
+        hit = self._vcs_cache.get(id(b))
+        if hit and hit[0] == key:
+            return hit[1]
+        try:
+            res = g.line_changes(b.path, b.lines)
+        except Exception:  # noqa: BLE001
+            res = ({}, set())
+        self._vcs_cache[id(b)] = (key, res)
+        return res
+
+    def git_refresh(self):
+        g = self.git_ok(quiet=True)
+        if not g:
+            self.lists['Git'] = [([('Not a git repository — Git > Init Repository, or run "git init".', 'dim', 'i')], None)]
+            return
+        g.refresh_head()
+        header, items = g.status()
+        self._vcs_cache = {}
+        sel = getattr(self, 'git_checked', None)
+        if sel is None:
+            sel = self.git_checked = set()
+        paths = [p for _, p in items]
+        self.git_items = items
+        if not sel or not sel & set(paths):
+            sel.clear()
+            sel.update(paths)
+        rows = [([('⎇ ', 'accent', 'b'), (header or g.branch(), 'bright', 'b'),
+                  ('   Space select · Enter diff · Ctrl+K commit · r rollback · P push · U pull · B branches · L log', 'dim', '')], None)]
+        names = {'M': 'modified', 'A': 'added', 'D': 'deleted', 'R': 'renamed', '?': 'new', 'U': 'conflict'}
+        for xy, path in items:
+            code = (xy[1] if xy[1] != ' ' else xy[0])
+            col = {'M': 'blue', 'A': 'green', '?': 'green', 'D': 'dim', 'U': 'red', 'R': 'blue'}.get(code, 'fg')
+            rows.append(([('[x] ' if path in sel else '[ ] ', 'fg', ''), (xy.replace(' ', '·') + ' ', col, 'b'),
+                          (rel(path, self.project.root), col, ''), ('  ' + names.get(code, ''), 'dim', '')], ('git', path, xy)))
+        if not items:
+            rows.append(([('  Nothing to commit, working tree clean', 'dim', 'i')], None))
+        self.lists['Git'] = rows
+        self.git_branch = g.branch()
+
+    def git_key(self, k):
+        items = self.lists.get('Git', [])
+        sel = self.list_sel.get('Git', 0)
+        target = items[sel][1] if 0 <= sel < len(items) else None
+        if k in ('C-k', 'c'):
+            self.git_commit_dialog()
+        elif k in ('P', 'M-S-k'):
+            self.git_push()
+        elif k in ('U', 'C-t'):
+            self.git_pull()
+        elif k in ('B', 'b'):
+            self.git_branches()
+        elif k in ('F5', 'R'):
+            self.git_refresh()
+        elif target and target[0] == 'git':
+            path, xy = target[1], target[2]
+            if k == ' ':
+                if path in self.git_checked:
+                    self.git_checked.discard(path)
+                else:
+                    self.git_checked.add(path)
+                self.git_refresh()
+            elif k == 'Enter':
+                self.git_diff(path)
+            elif k == 'r':
+                self.git_rollback(path, xy)
+            elif k in ('l', 'L'):
+                self.git_log(path)
+            else:
+                return False
+        else:
+            return False
+        return True
+
+    def git_diff(self, path=None):
+        from .diffview import DiffPopup
+        g = self.git_ok()
+        if not g:
+            return
+        b = self.buf
+        path = path or (b.path if b else None)
+        if not path:
+            return
+        base = g.head_text(path) or ''
+        cur_buf = next((x for x in self.buffers if x.path == path), None)
+        try:
+            cur = cur_buf.text() if cur_buf else open(path, encoding='utf-8', errors='replace').read()
+        except OSError:
+            cur = ''
+        self.popups.append(DiffPopup('Changes — %s' % rel(path, self.project.root), base, cur, 'HEAD', 'working tree',
+                                     buttons=[('Rollback', 'r', lambda: self.git_rollback(path, ' M'))],
+                                     on_jump=lambda r: self.open_file(path, r, 0)))
+
+    def git_rollback(self, path, xy=' M'):
+        g = self.git_ok()
+        if not g:
+            return
+
+        def do():
+            cur_buf = next((x for x in self.buffers if x.path == path), None)
+            try:
+                self.history.record(path, open(path, encoding='utf-8', errors='replace').read(), 'before rollback')
+            except OSError:
+                pass
+            rc, out, err = g.rollback(path, untracked=xy.strip() == '??')
+            if rc == 0 and cur_buf and os.path.exists(path):
+                cur_buf.reload()
+            self.status('Rolled back %s' % rel(path, self.project.root) if rc == 0 else err.strip(), error=rc != 0)
+            self.git_refresh()
+        self.popups.append(ConfirmDialog('Rollback', 'Discard your changes in %s? (they stay in Local History)' % rel(path, self.project.root),
+                                         [('Rollback', do), ('Cancel', None)], default=1, danger=True))
+
+    def git_commit_dialog(self):
+        g = self.git_ok()
+        if not g:
+            return
+        self.save_all(quiet=True)
+        self.git_refresh()
+        paths = [p for _, p in getattr(self, 'git_items', []) if p in self.git_checked]
+        if not paths:
+            self.status('Nothing to commit')
+            return
+
+        def ok(vals):
+            msg, how = vals[0].strip(), vals[1]
+            if not msg:
+                return 'Enter a commit message'
+            rc, out, err = g.commit(paths, msg, amend=how == 'Amend last commit')
+            if rc != 0:
+                return (err or out).strip().splitlines()[-1][:200] if (err or out).strip() else 'git commit failed'
+            self.status('Committed %d file%s' % (len(paths), '' if len(paths) == 1 else 's'))
+            self.git_refresh()
+            if how == 'Commit and Push':
+                self.git_push()
+        names = ', '.join(rel(p, self.project.root) for p in paths[:4]) + ('…' if len(paths) > 4 else '')
+        self.popups.append(InputDialog('Commit %d file%s: %s' % (len(paths), '' if len(paths) == 1 else 's', names),
+                                       [Field('Commit message:', ''), Field('Action:', choices=['Commit', 'Commit and Push', 'Amend last commit'])],
+                                       ok, width=80))
+
+    def _git_bg(self, label, fn):
+        import threading as _th
+        self.status('%s…' % label)
+
+        def work():
+            rc, out, err = fn()
+            text = (err or out).strip().splitlines()
+            self.post(lambda: (self.status('%s: %s' % (label, 'done' if rc == 0 else (text[-1] if text else 'failed')), error=rc != 0),
+                               self.git_refresh(), self.check_external_changes()))
+        _th.Thread(target=work, daemon=True).start()
+
+    def git_push(self):
+        g = self.git_ok()
+        if g:
+            self._git_bg('Push', g.push)
+
+    def git_pull(self):
+        g = self.git_ok()
+        if g:
+            self.save_all(quiet=True)
+            self._git_bg('Update project (pull)', g.pull)
+
+    def git_branches(self):
+        g = self.git_ok()
+        if not g:
+            return
+        items = [ListItem(name, 'current' if cur else ('remote' if name.startswith('origin/') else 'local'), name,
+                          'run' if cur else 'action') for cur, name in g.branches()]
+        items.insert(0, ListItem('+ New Branch…', '', None, 'action'))
+
+        def pick(it):
+            if it.value is None:
+                def ok(vals):
+                    rc, out, err = g.checkout(vals[0].strip(), create=True)
+                    if rc != 0:
+                        return err.strip()[:200]
+                    self.git_refresh()
+                self.popups.append(InputDialog('New Branch', [Field('Branch name:', '')], ok, width=50))
+                return
+            self.save_all(quiet=True)
+            rc, out, err = g.checkout(it.value)
+            self.status('Checked out %s' % it.value if rc == 0 else err.strip(), error=rc != 0)
+            self.check_external_changes()
+            self.git_refresh()
+        self.popups.append(ListPopup('Branches', items, pick, width=60))
+
+    def git_log(self, path=None):
+        from .diffview import DiffPopup
+        g = self.git_ok()
+        if not g:
+            return
+        b = self.buf
+        path = path or (b.path if b else None)
+        entries = g.log(path)
+        if not entries:
+            self.status('No history')
+            return
+        items = [ListItem('%s  %s' % (sha, subj), '%s %s' % (date, author), sha, 'file') for sha, date, author, subj in entries]
+
+        def pick(it):
+            if not path:
+                return
+            new = g.show_file(it.value, path)
+            old = g.show_file(it.value + '~1', path)
+            self.popups.append(DiffPopup('%s — %s' % (it.value, rel(path, self.project.root)), old, new, it.value + '~1', it.value))
+        self.popups.append(ListPopup('History — %s' % (rel(path, self.project.root) if path else 'project'), items, pick, width=96))
+
+    def git_log_project(self):
+        g = self.git_ok()
+        if not g:
+            return
+        entries = g.log(None)
+        items = [ListItem('%s  %s' % (sha, subj), '%s %s' % (date, author), sha, 'file') for sha, date, author, subj in entries]
+
+        def pick(it):
+            rc, out, _ = g.run(['show', '--stat', '--format=%h %an %ad%n%n%s%n%n%b', '--date=short', it.value])
+            self.popups.append(TextViewer('Commit %s' % it.value, out.split('\n'), width=100))
+        self.popups.append(ListPopup('Project History', items, pick, width=100))
+
+    def git_blame(self):
+        g = self.git_ok()
+        b = self.buf
+        if not g or not b or not b.path:
+            return
+        if getattr(b, 'blame', None):
+            b.blame = None
+            return
+        res = g.blame(b.path)
+        if res is None:
+            self.status('No blame information (file not committed?)')
+            return
+        b.blame = res
+        b.blame_version = b.version
+
+    # ================================================================ Claude review
+    def claude_review_offer(self, preimages):
+        changed = {}
+        for path, old in preimages.items():
+            try:
+                new = open(path, encoding='utf-8', newline='').read() if os.path.exists(path) else None
+            except OSError:
+                continue
+            if new != old:
+                changed[path] = (old, new)
+                if old is not None:
+                    self.history.record(path, old, 'before Claude')
+        if not changed:
+            return
+        self.claude_changes = changed
+
+        def revert_all():
+            for p in list(changed):
+                self.claude_revert(p)
+        self.popups.append(ConfirmDialog('Claude changed %d file%s' % (len(changed), '' if len(changed) == 1 else 's'),
+                                         '\n'.join(rel(p, self.project.root) for p in list(changed)[:8]),
+                                         [('Review', self.claude_review), ('Keep All', None), ('Revert All', revert_all)]))
+
+    def claude_review(self):
+        from .diffview import DiffPopup, diff_stats
+        changed = getattr(self, 'claude_changes', {})
+        if not changed:
+            self.status('No pending Claude changes')
+            return
+        items = []
+        for p, (old, new) in changed.items():
+            add, rem = diff_stats((old or '').split('\n'), (new or '').split('\n'))
+            items.append(ListItem(rel(p, self.project.root), 'new file' if old is None else 'deleted' if new is None else '',
+                                  p, 'file', right='+%d −%d' % (add, rem)))
+
+        def pick(it):
+            old, new = changed[it.value]
+
+            def keep():
+                changed.pop(it.value, None)
+                self.claude_review()
+            self.popups.append(DiffPopup('Claude\'s change — %s' % it.label, old or '', new or '', 'before Claude', 'after',
+                                         buttons=[('Keep', 'k', keep), ('Revert', 'r', lambda: (self.claude_revert(it.value), self.claude_review()))],
+                                         on_jump=lambda r: self.open_file(it.value, r, 0)))
+        self.popups.append(ListPopup('Review Claude\'s changes', items, pick, width=80))
+
+    def claude_revert(self, path):
+        old, new = self.claude_changes.pop(path, (None, None))
+        try:
+            if old is None:
+                if os.path.exists(path):
+                    os.remove(path)
+            else:
+                with open(path, 'w', encoding='utf-8', newline='') as f:
+                    f.write(old)
+        except OSError as e:
+            self.status('Cannot revert %s: %s' % (path, e), error=True)
+            return
+        b = next((x for x in self.buffers if x.path == path), None)
+        if b is not None:
+            if os.path.exists(path):
+                b.reload()
+            else:
+                self.close_tab(self.buffers.index(b), force=True)
+        self.claude_project_changed()
+        self.status('Reverted Claude\'s change in %s' % rel(path, self.project.root))
 
     # ================================================================ updates
     def check_updates(self, manual=False):
@@ -3382,6 +4531,11 @@ class ActionsMixin:
 
 
 # ---------------------------------------------------------------- helpers
+def glob_reports(pattern):
+    import glob as _g
+    return sorted(_g.glob(pattern, recursive=True))
+
+
 def split_args(s):
     return javaparse.split_top(s, ',') if s.strip() else []
 

@@ -28,8 +28,8 @@ TOKSTYLE = {
     'punct': ('keyword', ''), 'call': ('fg', ''), 'ident': ('fg', ''), 'op': ('fg', ''),
     'self': ('constant', ''), 'builtin': ('builtin', ''),
 }
-BOTTOM_TABS = ['Run', 'Debug', 'Build', 'Problems', 'Find', 'TODO', 'Terminal', 'Claude']
-BOTTOM_ICONS = {'Run': '▶', 'Build': '⚙', 'Problems': '●', 'Find': '⌕', 'TODO': '☑', 'Terminal': '$', 'Claude': '✦', 'Debug': '✱'}
+BOTTOM_TABS = ['Run', 'Debug', 'Karel', 'Build', 'Tests', 'Problems', 'Find', 'TODO', 'Git', 'Terminal', 'Claude']
+BOTTOM_ICONS = {'Run': '▶', 'Build': '⚙', 'Problems': '●', 'Find': '⌕', 'TODO': '☑', 'Terminal': '$', 'Claude': '✦', 'Debug': '✱', 'Git': '⎇', 'Karel': '◆', 'Tests': '✓'}
 LINK_RE = re.compile(r'\(([\w$]+\.java):(\d+)\)|^([^\s:]+\.java):(\d+)')
 
 
@@ -105,7 +105,7 @@ class App(ActionsMixin):
         self.run_scroll = 0
         self.run_input = ''
         self.run_history = []
-        self.lists = {'Build': [], 'Problems': [], 'Find': [], 'TODO': []}
+        self.lists = {'Build': [], 'Problems': [], 'Find': [], 'TODO': [], 'Git': [], 'Tests': []}
         self.list_sel = {k: 0 for k in self.lists}
         self.list_top = {k: 0 for k in self.lists}
         self.find_title = ''
@@ -188,7 +188,7 @@ class App(ActionsMixin):
                     self.dirty = False
                     self.draw()
                 busy = (self.analyzer and self.analyzer.running) or self.build_running or (
-                    self.intel and not self.intel.loaded)
+                    self.intel and not self.intel.loaded) or getattr(self, 'karel_playing', False)
                 k = self.term.read_key(80 if busy or (self.run_session and self.run_session.alive) else 250)
                 if k is None:
                     if busy:
@@ -226,12 +226,24 @@ class App(ActionsMixin):
     def periodic(self):
         if not self.project:
             return
+        if getattr(self, 'karel_playing', False):
+            now = time.time()
+            if now - getattr(self, '_karel_tick', 0) >= getattr(self, 'karel_speed', 0.25):
+                self._karel_tick = now
+                frames = getattr(self, 'karel_frames', [])
+                if self.karel_pos < len(frames) - 1:
+                    self.karel_pos += 1
+                    self.dirty = True
+                else:
+                    self.karel_playing = False
         versions = tuple((id(b), b.version) for b in self.buffers if b.lang)
         if versions != self.last_versions:
             changed = self.last_versions is not None
             self.last_versions = versions
             if changed and self.analyzer:
                 self.analyzer.schedule(0.8)
+            if getattr(self, 'lsp', None):
+                self.lsp.sync_buffers()
         now = time.time()
         if now - self.last_periodic > 2:
             self.last_periodic = now
@@ -361,7 +373,7 @@ class App(ActionsMixin):
             y += 1
         self.put(H - 1, 1, clip('↑↓ select · Enter open · N new project · O open folder · Ctrl+Q quit', W - 2), t.attr('dim', 'panel_bg'))
 
-    MENU_TITLES = ['File', 'Edit', 'View', 'Navigate', 'Code', 'Build', 'Run', 'Help']
+    MENU_TITLES = ['File', 'Edit', 'View', 'Navigate', 'Code', 'Build', 'Run', 'Git', 'Help']
 
     def draw_menubar(self):
         t = self.theme
@@ -560,7 +572,13 @@ class App(ActionsMixin):
             diag_by_line.setdefault(d.row, []).append(d)
         braces = self.brace_match(b)
         run_rows = {}
-        if b.lang in ('c', 'cpp', 'python'):
+        if (b.lang in ('java', 'python') and b.path and ('test' in b.path.lower())) or b.lang == 'rust':
+            for i, l in enumerate(b.lines):
+                s0 = l.lstrip()
+                if (b.lang == 'java' and s0.startswith(('@Test', '@ParameterizedTest'))) or (b.lang == 'python' and s0.startswith('def test')) \
+                        or (b.lang == 'rust' and s0.startswith(('#[test]', '#[tokio::test]'))):
+                    run_rows[i] = ('test', i)
+        if b.lang in ('c', 'cpp', 'python', 'rust'):
             from .languages import main_line
             ml = main_line(b.text(), b.lang)
             if ml is not None:
@@ -575,6 +593,21 @@ class App(ActionsMixin):
                         run_rows.setdefault(tp.line, tp)
         gbg = t.attr('line_no', 'gutter_bg')
         fades, usage_rows, occ = self.usage_overlays(b)
+        vcs, vcs_del = self.vcs_marks(b) if hasattr(self, 'vcs_marks') and getattr(self, 'git', None) else ({}, set())
+        blame = getattr(b, 'blame', None)
+        if blame and getattr(b, 'blame_version', None) != b.version and len(blame) != len(b.lines):
+            blame = None
+        if blame:
+            aw = min(24, max(len(x) for x in blame) + 1) if any(blame) else 0
+            for r in range(th):
+                li = b.top + r
+                self.put(ty + r, x0, ' ' * aw, t.attr('blame', 'gutter_bg'))
+                if li < len(blame):
+                    self.put(ty + r, x0, blame[li][:aw - 1], t.attr('blame', 'gutter_bg', 'i'))
+            x0 += aw
+            tx += aw
+            tw = max(1, tw - aw)
+            self.text_rect = (ty, tx, th, tw)
         bps = self.breakpoints.get(b.path, {}) if b.path else {}
         dbg = self.debug if self.debug and self.debug.active else None
         exec_row = dbg.location[1] if dbg and dbg.location and dbg.location[0] == b.path else None
@@ -591,11 +624,16 @@ class App(ActionsMixin):
             ds = diag_by_line.get(li)
             if b.claude_marks and li in b.claude_marks and b.claude_marks_version == b.version:
                 self.put(y, x0 + 2, '▌', t.attr('green', 'gutter_bg'))
+            elif li in vcs:
+                self.put(y, x0 + 2, '▎', t.attr('vcs_add' if vcs[li] == 'add' else 'vcs_mod', 'gutter_bg'))
+            elif li in vcs_del:
+                self.put(y, x0 + 2, '▔', t.attr('vcs_del', 'gutter_bg'))
             if ds:
-                ds = [d for d in ds if d.is_error or not UNUSED_DIAG.search(d.message)] or None
+                ds = [d for d in ds if d.is_error or not (d.code == 'unnecessary' or UNUSED_DIAG.search(d.message))] or None
             if li in run_rows:
                 self.put(y, x0 + 1, '▶', t.attr('green', 'gutter_bg', 'b'))
-                self.click.append((y, x0 + 1, x0 + 2, lambda tp=run_rows[li]: self.action_run() if tp == 'file' else self.run_type_from_gutter(tp)))
+                self.click.append((y, x0 + 1, x0 + 2, lambda tp=run_rows[li]: self.action_run() if tp == 'file' else
+                                   self.run_test_at(self.buf, tp[1]) if isinstance(tp, tuple) else self.run_type_from_gutter(tp)))
             elif ds:
                 err = any(d.is_error for d in ds)
                 self.put(y, x0 + 1, '●' if err else '▲', t.attr('red' if err else 'warning', 'gutter_bg'))
@@ -852,7 +890,7 @@ class App(ActionsMixin):
                     bg[i] = 'selection'
         if diags:
             for d in diags:
-                if not d.is_error and UNUSED_DIAG.search(d.message):
+                if not d.is_error and (d.code == 'unnecessary' or UNUSED_DIAG.search(d.message)):
                     continue        # shown faded instead of a yellow warning
                 a = min(d.col, n)
                 e = min(max(a + 1, d.col + d.length), n + 1)
@@ -986,6 +1024,9 @@ class App(ActionsMixin):
                         (' ‖ ', lambda: self.debug_command('pause')), (' ■ ', self.action_stop)]
             else:
                 btns = [(' ✱ Debug ⇧F9 ', self.action_debug), (' Breakpoints ', self.view_breakpoints)]
+        elif self.bottom_tab == 'Git':
+            btns = [(' ✓ Commit ', self.git_commit_dialog), (' ↑ Push ', self.git_push), (' ↓ Pull ', self.git_pull),
+                    (' ⎇ Branches ', self.git_branches), (' ⟳ ', self.git_refresh)]
         elif self.bottom_tab == 'Claude':
             ch = self.claude_chat()
             from .claude import MODE_LABEL
@@ -1011,14 +1052,21 @@ class App(ActionsMixin):
             return self.draw_claude(body)
         if tab == 'Debug':
             return self.draw_debug(body)
+        if tab == 'Karel':
+            return self.draw_karel(body)
+        if tab == 'Build' and getattr(self, 'build_tool_view', False) and getattr(self, 'build_console', None):
+            return self.draw_console(body, self.build_console, alive=False)
+        if tab == 'Tests' and getattr(self, 'show_test_output', False) and getattr(self, 'test_console', None):
+            return self.draw_console(body, self.test_console, alive=False)
         self.draw_list(tab, body)
         return None
 
-    def draw_console(self, rect):
+    def draw_console(self, rect, console=None, alive=None):
         t = self.theme
         y0, x0, h, w = rect
-        lines = self.run_console.snapshot()
-        alive = self.run_session and self.run_session.alive
+        lines = (console or self.run_console).snapshot()
+        if alive is None:
+            alive = self.run_session and self.run_session.alive
         if not lines and not alive:
             self.put(y0 + 1, x0 + 2, 'Nothing is running. Press Shift+F10 / F5 to run the current file.', t.attr('dim', 'panel_bg', 'i'))
             return None
@@ -1080,6 +1128,57 @@ class App(ActionsMixin):
         if self.run_scroll:
             self.put(y0, x0 + w - 18, ' ↓ %d more lines ' % self.run_scroll, t.attr('yellow', 'panel_bg'))
         return cursor
+
+    def draw_karel(self, rect):
+        t = self.theme
+        y0, x0, h, w = rect
+        bg = 'panel_bg'
+        frames = getattr(self, 'karel_frames', [])
+        if not frames:
+            for i, l in enumerate(['Run a Karel program inside the IDE: Run > Run Karel in IDE (Ctrl+Alt+K) or Enter here.',
+                                   'Every command is recorded: ←/→ step through the run, Space plays it, +/- change the speed,',
+                                   'Home/End jump, g shows the goal world. Breakpoints still work (the program pauses there).']):
+                self.put(y0 + 1 + i, x0 + 2, clip(l, w - 4), t.attr('dim', bg, 'i'))
+            return None
+        pos = max(0, min(getattr(self, 'karel_pos', 0), len(frames) - 1))
+        cmd, text = frames[pos]
+        if getattr(self, 'karel_show_goal', False) and getattr(self, 'karel_goal', ''):
+            text, cmd = self.karel_goal, 'goal'
+        rows = [r for r in text.strip('\n').split('\n') if not r.startswith('karel on')]
+        under = next((r for r in text.split('\n') if r.startswith('karel on')), '')
+        cell_w = 2 if max((len(r) for r in rows), default=0) * 2 + 4 <= w - 34 else 1
+        arrows = {'>': '▶', '^': '▲', '<': '◀', 'v': '▼', 'E': '▶', 'N': '▲', 'W': '◀', 'S': '▼'}
+        for ry, row in enumerate(rows[:h - 1]):
+            x = x0 + 2
+            for ch in row:
+                if ch == '#':
+                    s, a = '█' * cell_w, t.attr('border', bg)
+                elif ch == '.':
+                    s, a = ('· ' if cell_w == 2 else '·'), t.attr('dim', 'bg')
+                elif ch == '*' or ch.isdigit():
+                    n = '1' if ch == '*' else ch
+                    s, a = (('● ' if n == '1' else '●' + n) if cell_w == 2 else '●'), t.attr('yellow', 'bg', 'b')
+                elif ch in arrows:
+                    s = arrows[ch] + (' ' if cell_w == 2 else '')
+                    a = t.attr('green', 'diff_add_bg' if ch in 'ENWS' else 'bg', 'b')
+                else:
+                    s, a = ch * cell_w, t.attr('fg', 'bg')
+                self.put(y0 + ry, x, s, a)
+                x += cell_w
+        ix = x0 + 4 + max((len(r) for r in rows), default=0) * cell_w
+        info = ['Karel  %s' % getattr(self, 'karel_world_name', ''),
+                'Step %d / %d' % (pos + 1, len(frames)), 'Command: %s' % cmd, under,
+                '▶ playing' if getattr(self, 'karel_playing', False) else '‖ paused (Space plays)',
+                '← → step · Home/End · +/- speed · g goal']
+        for i, l in enumerate(info):
+            if l:
+                self.put(y0 + i, ix, clip(l, x0 + w - ix - 1), t.attr('bright' if i < 2 else 'dim', bg, 'b' if i == 0 else ''))
+        # progress bar
+        bw = max(10, x0 + w - ix - 2)
+        filled = int(bw * (pos + 1) / len(frames))
+        self.put(y0 + len(info) + 1, ix, '━' * filled, t.attr('accent', bg))
+        self.put(y0 + len(info) + 1, ix + filled, '─' * (bw - filled), t.attr('border', bg))
+        return None
 
     def draw_debug(self, rect):
         t = self.theme
@@ -1235,7 +1334,7 @@ class App(ActionsMixin):
             return (iy, ix + swidth(shown)) if focused else None
         ctx = self.claude_context_label()
         verb = 'Ask about your code' if ch.mode == 'ask' else 'Tell Claude what to code or change'
-        hint = '%s%s · Enter send · Tab mode · PgUp/PgDn scroll' % (verb, ' (' + ctx + ')' if ctx else '')
+        hint = '%s%s · Enter send · Tab mode · wheel/PgUp/PgDn scroll' % (verb, ' (' + ctx + ')' if ctx else '')
         self.put(iy, ix, clip(hint, avail), t.attr('dim', 'panel_bg', 'i'))
         return (iy, ix) if focused else None
 
@@ -1344,7 +1443,7 @@ class App(ActionsMixin):
                 right_parts[-1] += ' (%d chars)' % chars
             right_parts += ['LF' if b.eol == '\n' else 'CRLF', b.encoding.upper(), '4 spaces']
         lang = (b.lang if b and b.lang else None) or (self.project.config.get('lang') if self.project else None)
-        if lang in ('c', 'cpp', 'python'):
+        if lang in ('c', 'cpp', 'python', 'rust'):
             right_parts.append(self.toolchain_label(lang))
         elif self.java_version:
             right_parts.append('Java ' + (self.java_version.split('.')[0] if not self.java_version.startswith('1.') else self.java_version) +
@@ -1430,16 +1529,19 @@ class App(ActionsMixin):
             self.focus = 'editor'
             self.editor_key(k)
 
-    MENU_KEYS = {'M-f': 0, 'M-e': 1, 'M-v': 2, 'M-n': 3, 'M-c': 4, 'M-b': 5, 'M-u': 6, 'M-r': 6, 'M-h': 7}
+    MENU_KEYS = {'M-f': 0, 'M-e': 1, 'M-v': 2, 'M-n': 3, 'M-c': 4, 'M-b': 5, 'M-u': 6, 'M-r': 6, 'M-g': 7, 'M-h': 8}
 
     def global_keymap(self):
         km = {
-            'C-q': self.action_exit, 'C-s': self.save_all, 'M-1': self.toggle_project,
+            'C-q': self.ctrl_q, 'C-s': self.save_all, 'M-1': self.toggle_project,
             'M-4': lambda: self.toggle_bottom('Run'), 'M-6': lambda: self.toggle_bottom('Problems'),
             'M-F12': lambda: self.toggle_bottom('Terminal'), 'M-t': lambda: self.toggle_bottom('Terminal'),
             'M-0': lambda: self.toggle_bottom('Build'), 'M-3': lambda: self.toggle_bottom('Find'),
             'M-2': lambda: self.toggle_bottom('TODO'),
             'M-a': lambda: self.toggle_bottom('Claude'), 'M-S-a': self.claude_fullscreen,
+            'M-9': lambda: self.toggle_bottom('Git'), 'C-M-k': self.run_karel, 'C-M-r': lambda: self.run_tests(),
+            'M-8': lambda: self.toggle_bottom('Tests'), 'C-k': self.git_commit_dialog, 'M-S-k': self.git_push,
+            'C-t': self.git_pull, 'M-S-h': self.local_history,
             'F10': lambda: self.open_menu(0), 'C-n': self.goto_class, 'C-e': self.recent_files_popup,
             'C-F12': self.file_structure, 'C-g': self.goto_line, 'C-F9': self.action_build,
             'S-F10': self.action_run, 'F5': self.action_run, 'M-S-F10': self.choose_run_config, 'F6': self.choose_run_config,
@@ -1469,6 +1571,12 @@ class App(ActionsMixin):
             if lang == 'python':
                 v = tool_version([python_exe() or 'python3', '--version'])
                 cache[lang] = v.replace('Python', 'Python').strip() or 'Python ?'
+            elif lang == 'rust':
+                from .languages import rustc
+                rc_ = rustc()
+                v = tool_version([rc_, '--version']) if rc_ else ''
+                m = _re.search(r'(\d+\.\d+(?:\.\d+)?)', v)
+                cache[lang] = ('rustc %s' % m.group(1)) if m else 'rustc (not installed)'
             else:
                 cc = compiler(lang)
                 v = tool_version([cc, '--version']) if cc else ''
@@ -1477,6 +1585,14 @@ class App(ActionsMixin):
                 cache[lang] = ('%s %s' % (name, m.group(1)) if m else name + ' (not installed)') + (
                     '' if shutil.which('gdb') else ' · no gdb')
         return cache[lang]
+
+    def ctrl_q(self):
+        """IntelliJ: Ctrl+Q is Quick Documentation in the editor; elsewhere it exits."""
+        b = self.buf
+        if self.focus == 'editor' and b and b.lang and self.caret_symbol(b):
+            self.quick_doc()
+        else:
+            self.action_exit()
 
     def welcome_key(self, k):
         items = getattr(self, 'welcome_items', [])
@@ -1715,9 +1831,18 @@ class App(ActionsMixin):
                 self.run_scroll = max(0, self.run_scroll - d)
             elif self.bottom_tab == 'Terminal' and self.terminal:
                 self.terminal.scroll = max(0, self.terminal.scroll - d)
+            elif self.bottom_tab == 'Claude':
+                ch = self.claude_chat()
+                ch.scroll = max(0, ch.scroll - d)     # clamped to the history length when drawn
+            elif self.bottom_tab == 'Karel':
+                self.karel_key('Left' if d < 0 else 'Right')
+            elif self.bottom_tab == 'Debug':
+                if self.debug:
+                    self.debug_key('Up' if d < 0 else 'Down')
             else:
                 tab = self.bottom_tab
-                self.list_sel[tab] = max(0, self.list_sel[tab] + d)
+                items = self.lists.get(tab, [])
+                self.list_sel[tab] = max(0, min(len(items) - 1, self.list_sel.get(tab, 0) + d))
         elif self.buf:
             b = self.buf
             b.top = max(0, min(len(b.lines) - 1, b.top + d))

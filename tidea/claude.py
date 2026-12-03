@@ -25,7 +25,8 @@ SYSTEM_PROMPT = (
     'In Ask mode you can only read files: explain and suggest instead of editing.')
 READ_TOOLS = ['Read', 'Grep', 'Glob', 'TodoWrite']
 DEV_COMMANDS = ['javac', 'java', 'jar', 'ls', 'find', 'grep', 'cat', 'head', 'tail', 'wc', 'tree', 'mkdir', 'touch',
-                'mvn', 'gradle', './gradlew', './mvnw', 'git status', 'git diff', 'git log', 'git show']
+                'mvn', 'gradle', './gradlew', './mvnw', 'git status', 'git diff', 'git log', 'git show',
+                'cargo', 'rustc', 'rustfmt']
 CODE_TOOLS = READ_TOOLS + ['Edit', 'MultiEdit', 'Write', 'NotebookEdit'] + ['Bash(%s:*)' % c for c in DEV_COMMANDS]
 FULL_TOOLS = READ_TOOLS + ['Edit', 'MultiEdit', 'Write', 'NotebookEdit', 'Bash', 'WebFetch', 'WebSearch']
 MODES = ('ask', 'code', 'full')
@@ -51,6 +52,7 @@ class ClaudeChat:
         self.session_id = None
         self.mode = 'code'
         self.pending_tools = {}    # tool_use id -> (name, file path)
+        self.preimages = {}        # path -> text before Claude's first edit in the current run (None: new file)
         self.input = ''
         self.scroll = 0
         self.streamed = False
@@ -114,6 +116,7 @@ class ClaudeChat:
             return
         self.add('user', prompt)
         self.scroll = 0
+        self.preimages = {}
         tools = {'ask': READ_TOOLS, 'code': CODE_TOOLS, 'full': FULL_TOOLS}[self.mode]
         cmd = [exe, '-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages',
                '--append-system-prompt', SYSTEM_PROMPT + ' Current mode: %s.' % self.mode.capitalize(),
@@ -198,7 +201,16 @@ class ClaudeChat:
                 elif block.get('type') == 'tool_use':
                     name, inp = block.get('name', ''), block.get('input') or {}
                     self.add('tool', describe_tool(name, inp))
-                    self.pending_tools[block.get('id')] = (name, inp.get('file_path') or inp.get('notebook_path'))
+                    path = inp.get('file_path') or inp.get('notebook_path')
+                    self.pending_tools[block.get('id')] = (name, path)
+                    if name in EDIT_TOOL_NAMES and path:
+                        path = os.path.realpath(path)
+                        if path not in self.preimages:
+                            try:
+                                with open(path, encoding='utf-8', newline='') as fh:
+                                    self.preimages[path] = fh.read()
+                            except OSError:
+                                self.preimages[path] = None
             self.streamed = False
         elif t == 'user':
             for block in (ev.get('message') or {}).get('content') or []:

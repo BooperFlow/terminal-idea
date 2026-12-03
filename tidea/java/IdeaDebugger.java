@@ -24,6 +24,9 @@ public class IdeaDebugger {
     static ExceptionRequest exceptionRequest;
     static ThreadReference currentThread;
     static BreakpointRequest runToRequest;
+    static MethodExitRequest karelRequest;
+    static final Set<String> KAREL_COMMANDS = Set.of("moveForward", "turnLeft", "turnRight", "turnAround",
+            "pickBeeper", "dropBeeper", "openWorld", "move", "putBeeper");
     static final String[] STEP_EXCLUDES = {"java.*", "javax.*", "sun.*", "jdk.*", "com.sun.*", "kotlin.*"};
 
     static final class Bp {
@@ -158,6 +161,7 @@ public class IdeaDebugger {
                 Value v = new Eval(t, frame, p[4]).evaluate();
                 rows.add(varRow(p[4], v == null ? "null" : v.type().name(), v, t));
             }
+            case "KARELTRACE" -> karelTrace(p[2].equals("1"));
             case "STOP" -> { try { vm.exit(1); } catch (Exception e) { /* already gone */ } }
             case "QUIT" -> { try { vm.dispose(); } catch (Exception e) { /* ignore */ } }
             default -> rows.add(new String[]{"X", "unknown command " + cmd});
@@ -212,6 +216,49 @@ public class IdeaDebugger {
             exceptionRequest.setSuspendPolicy(EventRequest.SUSPEND_ALL);
             exceptionRequest.enable();
         }
+    }
+
+    /** Record Karel's world after every command (karel.Karel with a static "state" field that has toMap()). */
+    static void karelTrace(boolean on) {
+        EventRequestManager m = vm.eventRequestManager();
+        if (karelRequest != null) { m.deleteEventRequest(karelRequest); karelRequest = null; }
+        if (!on) return;
+        karelRequest = m.createMethodExitRequest();
+        karelRequest.addClassFilter("karel.Karel");
+        karelRequest.setSuspendPolicy(EventRequest.SUSPEND_EVENT_THREAD);
+        karelRequest.enable();
+    }
+
+    static String karelMap(ThreadReference t, ReferenceType k, String field) {
+        try {
+            Field f = k.fieldByName(field);
+            if (f == null) return null;
+            Value st = k.getValue(f);
+            if (st instanceof ObjectReference o) {
+                Value map = invoke(t, o, "toMap");
+                if (map instanceof StringReference s) return s.value();
+            }
+        } catch (Exception e) { /* not the PROG1 Karel library */ }
+        return null;
+    }
+
+    static void karelEvent(MethodExitEvent me) {
+        Method m = me.method();
+        if (!m.isStatic() || !m.isPublic() || !KAREL_COMMANDS.contains(m.name())) return;
+        try {   // only commands called by the user's program, not the library's own nested calls
+            if (me.thread().frameCount() > 1 && me.thread().frame(1).location().declaringType().name().equals("karel.Karel")) return;
+        } catch (IncompatibleThreadStateException e) { return; }
+        ReferenceType k = m.declaringType();
+        String map = karelMap(me.thread(), k, "state");
+        if (map == null) return;
+        if (m.name().equals("openWorld")) {
+            String goal = karelMap(me.thread(), k, "goal");
+            String name = "";
+            Field wf = k.fieldByName("worldName");
+            if (wf != null && k.getValue(wf) instanceof StringReference s) name = s.value();
+            event("KARELWORLD", name, goal == null ? "" : goal);
+        }
+        event("KAREL", m.name(), map);
     }
 
     static void resume() {
@@ -351,6 +398,8 @@ public class IdeaDebugger {
                             if (m instanceof StringReference s) msg += ": " + s.value();
                         } catch (Exception ex) { /* ignore */ }
                         suspended(ee.thread(), "exception", ee.location(), msg);
+                    } else if (e instanceof MethodExitEvent me) {
+                        karelEvent(me);
                     } else if (e instanceof VMDeathEvent || e instanceof VMDisconnectEvent) {
                         event("TERMINATED");
                         return;

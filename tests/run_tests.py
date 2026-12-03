@@ -160,6 +160,135 @@ int main(void) {
 '''
 
 
+RUST = '''fn square(n: i32) -> i32 {
+    let r = n * n;
+    r
+}
+
+fn main() {
+    let nums = [3, 1, 2];
+    let mut total = 0;
+    for x in nums {
+        total += square(x);
+    }
+    println!("total={} {}", total, nums[0]);
+}
+'''
+
+
+class LspApp:
+    def __init__(self, root):
+        from tidea.project import Project
+        self.project = Project(root)
+        self.buffers = []
+        self.diags = {}
+
+    def post(self, fn):
+        fn()
+
+    def lsp_diagnostics(self, lang, path, d):
+        self.diags[os.path.realpath(path)] = d
+
+
+def lsp_tests(tmp):
+    from tidea.lsp import LspManager, find_server
+    for lang, fn, text, word in (('cpp', 'm.cpp', 'int twice(int v) { return v * 2; }\nint main() { return twice(3) + missing; }\n', 'twice'),
+                                 ('python', 'm.py', 'def twice(v):\n    return v * 2\n\nprint(twice(3))\n', 'twice')):
+        if not find_server(lang):
+            print('  skip  %s language server not installed' % lang)
+            continue
+        root = os.path.join(tmp, 'lsp-' + lang)
+        os.makedirs(root)
+        path = os.path.join(root, fn)
+        open(path, 'w', encoding='utf-8').write(text)
+        app = LspApp(root)
+        m = LspManager(app)
+        c = m.client(lang, wait=60)
+        check('%s: %s starts' % (lang, find_server(lang)[0].split(os.sep)[-1]), c is not None)
+        if c is None:
+            continue
+        c.sync(path, text)
+        lines = text.split('\n')
+        r = next(i for i, l in enumerate(lines) if i > 0 and word in l)
+        col = lines[r].index(word) + 1
+        ok = False
+        for _ in range(30):
+            try:
+                locs = c.definition(path, r, col)
+            except Exception:  # noqa: BLE001
+                locs = []
+            if locs:
+                ok = locs[0][1] == 0
+                break
+            time.sleep(1)
+        check('%s: go to definition' % lang, ok, locs)
+        try:
+            refs = c.references(path, r, col)
+        except Exception as e:  # noqa: BLE001
+            refs = [e]
+        check('%s: find usages' % lang, len(refs) >= 2, refs)
+        try:
+            hov = c.hover(path, r, col)
+        except Exception as e:  # noqa: BLE001
+            hov = str(e)
+        check('%s: quick documentation' % lang, 'twice' in (hov or ''), hov)
+        try:
+            ed = c.rename(path, r, col, 'double_it')
+            from tidea.lsp import workspace_edit_changes, apply_text_edits
+            ch = workspace_edit_changes(ed)
+            new = apply_text_edits(list(lines), ch.get(os.path.realpath(path)) or ch.get(path) or [])
+            ok = sum(l.count('double_it') for l in new) >= 2 and 'twice' not in '\n'.join(new)
+        except Exception as e:  # noqa: BLE001
+            ok, new = False, e
+        check('%s: rename' % lang, ok, new)
+        if lang == 'cpp':
+            for _ in range(20):
+                if app.diags.get(os.path.realpath(path)):
+                    break
+                time.sleep(0.5)
+            check('cpp: diagnostics pushed', any('missing' in d.get('message', '') for d in app.diags.get(os.path.realpath(path), [])),
+                  app.diags)
+        m.stop()
+
+
+def git_tests(tmp):
+    from tidea.git import Git
+    from tidea.diffview import LocalHistory, diff_rows, diff_stats
+    lh = LocalHistory(os.path.join(tmp, 'cache'))
+    f = os.path.join(tmp, 'h.txt')
+    lh.record(f, 'one\ntwo', 'saved')
+    lh.record(f, 'one\nTWO\nthree', 'saved')
+    snaps = lh.list(f)
+    check('local history keeps snapshots', len(snaps) == 2 and lh.read(snaps[-1]) in ('one\ntwo', 'one\nTWO\nthree'), snaps)
+    check('diff stats', diff_stats(['a', 'b'], ['a', 'c', 'd']) == (2, 1), diff_stats(['a', 'b'], ['a', 'c', 'd']))
+    check('diff rows', any(r for r in diff_rows(['a', 'b'], ['a', 'c'])), diff_rows(['a', 'b'], ['a', 'c']))
+    if not shutil.which('git'):
+        print('  skip  git not installed')
+        return
+    g_root = os.path.join(tmp, 'gitrepo')
+    os.makedirs(g_root)
+    env = dict(os.environ, GIT_AUTHOR_NAME='t', GIT_AUTHOR_EMAIL='t@example.com', GIT_COMMITTER_NAME='t',
+               GIT_COMMITTER_EMAIL='t@example.com')
+    os.environ.update({k: v for k, v in env.items() if k.startswith('GIT_')})
+    subprocess.run(['git', 'init', '-q'], cwd=g_root)
+    p = os.path.join(g_root, 'a.txt')
+    open(p, 'w', encoding='utf-8').write('1\n2\n3\n')
+    g = Git(g_root)
+    check('git repository detected', g.available)
+    rc, out, err = g.commit([p], 'first')
+    check('git commit', rc == 0, err)
+    marks, dels = g.line_changes(p, ['1', 'two', '3', '4'])
+    check('git gutter marks', marks.get(1) == 'mod' and marks.get(3) == 'add', marks)
+    open(p, 'w', encoding='utf-8').write('1\n2\nthree\n')
+    header, items = g.status()
+    check('git status', any(x[1] == p for x in items), items)
+    rc, _, err = g.rollback(p)
+    check('git rollback', rc == 0 and open(p, encoding='utf-8').read() == '1\n2\n3\n', err)
+    check('git log', len(g.log(p)) == 1)
+    b = g.blame(p)
+    check('git blame', b and len(b) == 3 and b[0], b)
+
+
 def main():
     tmp = tempfile.mkdtemp(prefix='tidea-tests-')
     print('Languages')
@@ -211,6 +340,39 @@ def main():
         debug_scenario('c', GdbBackend, [exe], cd, os.path.join(cd, 'app.c'), 16)
     else:
         print('  skip  C debugger (gcc/gdb not installed)')
+
+    print('Rust')
+    from tidea.languages import rustc, cargo, rustc_build_command, parse_cargo_test
+    from tidea.debugger import parse_mi
+    toks, st = tokenize('let s = r#"a "q" b"#; println!("{}", s); \'a: loop {}', 0, 'rust')
+    kinds = {('let s = r#"a "q" b"#; println!("{}", s); \'a: loop {}')[a:b]: k for a, b, k in toks}
+    check('rust lexer', kinds.get('r#"a "q" b"#') == 'string' and kinds.get('println!') == 'builtin' and kinds.get("\'a") == 'constant', kinds)
+    check('rust main detected', has_main('fn main() {}\n', 'rust') and has_main('pub fn main() {', 'rust'))
+    check('gdb MI: UTF-8 octal escapes', parse_mi('^done,v="\\320\\270\\320\\274\\321\\217"')[3]['v'] == 'имя')
+    check('cargo test output', [r[2] for r in parse_cargo_test('test a::x ... ok\ntest a::y ... FAILED\n')] == ['passed', 'failed'])
+    if rustc():
+        from tidea.lint import lint_rustc_file
+        rd = os.path.join(tmp, 'rs')
+        os.makedirs(rd)
+        bad = os.path.join(rd, 'bad.rs')
+        open(bad, 'w', encoding='utf-8').write('fn main() {\n    let x: i32 = "t";\n}\n')
+        d = lint_rustc_file(bad, open(bad, encoding='utf-8').read(), {}, {})
+        check('rust type error', any(x.is_error and x.row == 1 for x in d), [(x.row, x.message) for x in d])
+        app_rs = os.path.join(rd, 'app.rs')
+        open(app_rs, 'w', encoding='utf-8').write(RUST)
+        exe = os.path.join(rd, 'app' + ('.exe' if os.name == 'nt' else ''))
+        r = subprocess.run(rustc_build_command(app_rs, exe, {}), capture_output=True, text=True, encoding='utf-8')
+        check('rustc build', r.returncode == 0, r.stderr)
+        if shutil.which('gdb') and os.name != 'nt':
+            debug_scenario('rust', GdbBackend, [exe], rd, app_rs, 10)
+    else:
+        print('  skip  rustc not installed')
+
+    print('Language servers')
+    lsp_tests(tmp)
+
+    print('Git & local history')
+    git_tests(tmp)
     shutil.rmtree(tmp, ignore_errors=True)
     print('\n%s' % ('ALL TESTS PASSED' if not FAILS else 'FAILED: %s' % ', '.join(FAILS)))
     return 1 if FAILS else 0

@@ -29,7 +29,7 @@ def count_tokens(text, lang, counter):
 def project_counts(project, open_texts, limit=1500):
     """name -> number of occurrences as an identifier in the project's sources."""
     counter = Counter()
-    exts = EXTS['java'] + EXTS['c'] + EXTS['cpp'] + EXTS['python']
+    exts = EXTS['java'] + EXTS['c'] + EXTS['cpp'] + EXTS['python'] + EXTS['rust']
     seen = set()
     for path, text in open_texts.items():
         lang = lang_of(path, project.config.get('lang'))
@@ -117,7 +117,7 @@ def unused_spans(buf, counts, diags):
                     spans.append((r, c, c + len(nm)))
     # compiler / pyflakes "unused" warnings
     for d in diags:
-        if not d.is_error and UNUSED_DIAG.search(d.message) and 0 <= d.row < len(lines):
+        if not d.is_error and (d.code == 'unnecessary' or UNUSED_DIAG.search(d.message)) and 0 <= d.row < len(lines):
             spans.append((d.row, d.col, d.col + max(1, d.length)))
     return spans
 

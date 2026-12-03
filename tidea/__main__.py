@@ -55,6 +55,9 @@ def main():
         # Windows: files and child processes must use UTF-8 (Cyrillic sources, javac/gcc output)
         import subprocess
         return subprocess.call([sys.executable, '-X', 'utf8', '-m', 'tidea'] + sys.argv[1:])
+    cargo_bin = os.path.join(os.path.expanduser('~'), '.cargo', 'bin')     # rustup toolchains (cargo, rust-analyzer)
+    if os.path.isdir(cargo_bin) and cargo_bin not in os.environ.get('PATH', '').split(os.pathsep):
+        os.environ['PATH'] = os.environ.get('PATH', '') + os.pathsep + cargo_bin
     parser = argparse.ArgumentParser(prog='tidea', description='Terminal IDEA - Java IDE for the terminal')
     parser.add_argument('path', nargs='?', help='project directory or a .java file (default: welcome screen)')
     parser.add_argument('--version', action='version', version='Terminal IDEA %s' % __version__)

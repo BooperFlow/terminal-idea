@@ -20,7 +20,7 @@ jobs:
         run: |
           apt-get update
           apt-get install -y --no-install-recommends git ca-certificates python3 dpkg-dev openjdk-25-jdk-headless tmux locales \
-            gcc g++ gdb libc6-dbg python3-pyflakes python3-jedi
+            gcc g++ gdb libc6-dbg python3-pyflakes python3-jedi rustc cargo clangd python3-pylsp
           sed -i 's/# ru_RU.UTF-8/ru_RU.UTF-8/' /etc/locale.gen && locale-gen
       - uses: actions/checkout@v7
       - name: Static checks

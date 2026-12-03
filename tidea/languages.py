@@ -1,19 +1,20 @@
-"""Supported languages: Java, C, C++, Python — detection, toolchains, templates, keywords."""
+"""Supported languages: Java, C, C++, Python, Rust — detection, toolchains, templates, keywords."""
 import os
 import re
 import shutil
 import subprocess
 
-LANGS = ('java', 'c', 'cpp', 'python')
-LANG_NAMES = {'java': 'Java', 'c': 'C', 'cpp': 'C++', 'python': 'Python'}
+LANGS = ('java', 'c', 'cpp', 'python', 'rust')
+LANG_NAMES = {'java': 'Java', 'c': 'C', 'cpp': 'C++', 'python': 'Python', 'rust': 'Rust'}
 EXTS = {
     'java': ('.java',),
     'c': ('.c', '.h'),
     'cpp': ('.cpp', '.cc', '.cxx', '.c++', '.hpp', '.hh', '.hxx', '.h++', '.ipp'),
     'python': ('.py', '.pyw'),
+    'rust': ('.rs',),
 }
-SOURCE_EXTS = {'java': ('.java',), 'c': ('.c',), 'cpp': ('.cpp', '.cc', '.cxx', '.c++'), 'python': ('.py',)}
-COMMENT = {'java': '//', 'c': '//', 'cpp': '//', 'python': '#'}
+SOURCE_EXTS = {'java': ('.java',), 'c': ('.c',), 'cpp': ('.cpp', '.cc', '.cxx', '.c++'), 'python': ('.py',), 'rust': ('.rs',)}
+COMMENT = {'java': '//', 'c': '//', 'cpp': '//', 'python': '#', 'rust': '//'}
 
 C_KEYWORDS = frozenset('''auto break case char const continue default do double else enum extern float for goto if
 inline int long register restrict return short signed sizeof static struct switch typedef union unsigned void
@@ -41,6 +42,15 @@ CPP_LIB = C_LIB + '''std::cout std::cin std::cerr std::endl std::string std::vec
 std::pair std::make_pair std::sort std::min std::max std::swap std::getline std::to_string std::stoi std::array
 std::unique_ptr std::make_unique std::shared_ptr std::move std::find std::reverse std::accumulate std::size_t'''.split()
 
+RUST_KEYWORDS = frozenset('''as async await break const continue crate dyn else enum extern false fn for if impl in let loop
+match mod move mut pub ref return self Self static struct super trait true type unsafe use where while union macro_rules
+i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize f32 f64 bool char str'''.split())
+RUST_LIB = '''println! print! eprintln! eprint! format! vec! panic! assert! assert_eq! assert_ne! debug_assert! todo!
+unimplemented! unreachable! write! writeln! matches! dbg! Vec String Option Some None Result Ok Err Box Rc Arc RefCell
+Cell HashMap HashSet BTreeMap BTreeSet VecDeque Default Clone Copy Debug Display PartialEq Eq PartialOrd Ord Hash Iterator
+IntoIterator From Into ToString std::io std::io::stdin std::collections std::fmt std::env::args read_line trim parse
+unwrap expect iter into_iter collect map filter len push pop insert remove contains clone to_string as_str'''.split()
+
 LIVE_TEMPLATES = {
     'c': {
         'main': ('main() function', 'int main(void) {\n    $END$\n    return 0;\n}'),
@@ -60,6 +70,20 @@ LIVE_TEMPLATES = {
         'iter': ('range-based for', 'for (auto& item : $END$) {\n    \n}'),
         'inc': ('#include <iostream>', '#include <iostream>\n$END$'),
         'cls': ('class', 'class Name {\npublic:\n    $END$\n};'),
+    },
+    'rust': {
+        'main': ('fn main()', 'fn main() {\n    $END$\n}'),
+        'pl': ('println!', 'println!("{}", $END$);'),
+        'pld': ('println! debug', 'println!("{:?}", $END$);'),
+        'fori': ('for i in 0..n', 'for i in 0..$END$ {\n    \n}'),
+        'iter': ('for item in …', 'for item in $END$ {\n    \n}'),
+        'fn': ('function', 'fn $END$() {\n    \n}'),
+        'st': ('struct', '#[derive(Debug, Clone)]\nstruct $END$ {\n    \n}'),
+        'impl': ('impl block', 'impl $END$ {\n    \n}'),
+        'match': ('match', 'match $END$ {\n    _ => {}\n}'),
+        'test': ('#[test] function', '#[test]\nfn $END$() {\n    \n}'),
+        'tmod': ('tests module', '#[cfg(test)]\nmod tests {\n    use super::*;\n\n    #[test]\n    fn $END$() {\n        \n    }\n}'),
+        'rl': ('read a line from stdin', 'let mut line = String::new();\nstd::io::stdin().read_line(&mut line).unwrap();\n$END$'),
     },
     'python': {
         'main': ('if __name__ == "__main__"', 'if __name__ == "__main__":\n    $END$'),
@@ -82,19 +106,23 @@ HELLO = {
                         '    for (int i = 1; i <= 5; i++) {\n        std::cout << "i = " << i << std::endl;\n    }\n    return 0;\n}\n'),
     'python': ('main.py', 'def main():\n    print("Hello and welcome!")\n\n    for i in range(1, 6):\n'
                           '        print(f"i = {i}")\n\n\nif __name__ == "__main__":\n    main()\n'),
+    'rust': ('main.rs', 'fn main() {\n    println!("Hello and welcome!");\n\n    for i in 1..=5 {\n'
+                        '        println!("i = {i}");\n    }\n}\n'),
 }
 if os.name == 'nt':
     INSTALL = {'c': 'winget install BrechtSanders.WinLibs.POSIX.UCRT  (gcc, g++, gdb)',
                'cpp': 'winget install BrechtSanders.WinLibs.POSIX.UCRT  (gcc, g++, gdb)',
                'python': 'winget install Python.Python.3.13', 'gdb': 'winget install BrechtSanders.WinLibs.POSIX.UCRT',
-               'java': 'winget install EclipseAdoptium.Temurin.25.JDK'}
+               'java': 'winget install EclipseAdoptium.Temurin.25.JDK', 'rust': 'winget install Rustlang.Rustup'}
 else:
     INSTALL = {'c': 'sudo apt install gcc gdb', 'cpp': 'sudo apt install g++ gdb', 'python': 'sudo apt install python3',
-               'gdb': 'sudo apt install gdb', 'java': 'sudo apt install openjdk-25-jdk-headless'}
+               'gdb': 'sudo apt install gdb', 'java': 'sudo apt install openjdk-25-jdk-headless',
+               'rust': 'sudo apt install rustc cargo'}
 MAIN_RE = {
     'c': re.compile(r'^\s*(?:int|void)\s+main\s*\(', re.M),
     'cpp': re.compile(r'^\s*(?:int|auto|void)\s+main\s*\(', re.M),
     'python': re.compile(r'^if\s+__name__\s*==\s*[\'"]__main__[\'"]\s*:', re.M),
+    'rust': re.compile(r'^\s*(?:pub\s+)?(?:async\s+)?fn\s+main\s*\(', re.M),
 }
 
 
@@ -130,7 +158,9 @@ def detect_project_language(root, limit=4000):
             break
     for marker, lang in (('pom.xml', 'java'), ('build.gradle', 'java'), ('build.gradle.kts', 'java'),
                          ('pyproject.toml', 'python'), ('requirements.txt', 'python'), ('setup.py', 'python'),
-                         ('CMakeLists.txt', 'cpp'), ('Makefile', None)):
+                         ('CMakeLists.txt', 'cpp'), ('Cargo.toml', 'rust'), ('Makefile', None)):
+        if lang == 'rust' and os.path.exists(os.path.join(root, marker)):
+            counts[lang] += 20
         if lang and os.path.exists(os.path.join(root, marker)):
             counts[lang] += 5
     best = max(LANGS, key=lambda l: counts[l])
@@ -237,3 +267,144 @@ def parse_gcc_output(text, path_map=None):
         path = (path_map or {}).get(path, path)
         out.append((os.path.realpath(path), row, col, 'ERROR' if 'error' in sev else 'WARNING', msg))
     return out
+
+
+# ------------------------------------------------------------------ Rust
+def rustc():
+    from .osdep import bin_path
+    p = shutil.which('rustc')
+    if not p:
+        cand = bin_path(os.path.join(os.path.expanduser('~'), '.cargo'), 'rustc')
+        p = cand if os.path.exists(cand) else None
+    return p
+
+
+def cargo():
+    from .osdep import bin_path
+    p = shutil.which('cargo')
+    if not p:
+        cand = bin_path(os.path.join(os.path.expanduser('~'), '.cargo'), 'cargo')
+        p = cand if os.path.exists(cand) else None
+    return p
+
+
+def cargo_root(path, stop=None):
+    """Folder with Cargo.toml that contains path (not above stop), or None."""
+    d = path if os.path.isdir(path) else os.path.dirname(path)
+    stop = os.path.realpath(stop) if stop else None
+    while True:
+        if os.path.exists(os.path.join(d, 'Cargo.toml')):
+            return d
+        if stop and os.path.realpath(d) == stop:
+            return None
+        nd = os.path.dirname(d)
+        if nd == d:
+            return None
+        d = nd
+
+
+def cargo_package_name(root):
+    try:
+        with open(os.path.join(root, 'Cargo.toml'), encoding='utf-8') as f:
+            text = f.read()
+    except OSError:
+        return None
+    sec = None
+    for line in text.splitlines():
+        s = line.strip()
+        if s.startswith('['):
+            sec = s
+        elif sec == '[package]':
+            m = re.match(r'name\s*=\s*"([^"]+)"', s)
+            if m:
+                return m.group(1)
+    return None
+
+
+def cargo_bin_for(root, main_file):
+    """Cargo binary target name for a main file (src/main.rs -> package, src/bin/x.rs -> x)."""
+    relp = os.path.relpath(main_file, root).replace(os.sep, '/')
+    if relp.startswith('src/bin/'):
+        rest = relp[len('src/bin/'):]
+        return rest.split('/')[0] if '/' in rest else os.path.splitext(rest)[0]
+    if relp.startswith('examples/'):
+        return None
+    return cargo_package_name(root)
+
+
+def rust_edition(config):
+    return config.get('rust_edition') or '2021'
+
+
+def rustc_build_command(main_file, out_exe, config, debug=True):
+    rc = rustc()
+    if not rc:
+        return None
+    return [rc, '--edition', rust_edition(config), '--error-format=short', '--color=never'] + \
+        (['-g', '-C', 'opt-level=0'] if debug else ['-O']) + config.get('rustflags', '').split() + ['-o', out_exe, main_file]
+
+
+_RS_DIAG = re.compile(r'^(.+?):(\d+):(\d+): (error|warning)(?:\[(\w+)\])?: (.*)$')
+
+
+def parse_rust_short(text, base_dir):
+    """rustc/cargo --error-format=short -> [(path, row, col_char, severity, message)]."""
+    out = []
+    for line in text.splitlines():
+        m = _RS_DIAG.match(line.strip())
+        if not m:
+            continue
+        path = m.group(1)
+        if not os.path.isabs(path):
+            path = os.path.join(base_dir, path)
+        msg = m.group(6) + (' [%s]' % m.group(5) if m.group(5) else '')
+        out.append((os.path.realpath(path), int(m.group(2)) - 1, int(m.group(3)) - 1,
+                    'ERROR' if m.group(4) == 'error' else 'WARNING', msg))
+    return out
+
+
+def parse_cargo_json(text, base_dir):
+    """cargo --message-format=json -> (diagnostics, executables)."""
+    import json as _json
+    diags, exes = [], []
+    for line in text.splitlines():
+        if not line.startswith('{'):
+            continue
+        try:
+            msg = _json.loads(line)
+        except ValueError:
+            continue
+        if msg.get('reason') == 'compiler-artifact' and msg.get('executable'):
+            exes.append((msg.get('target', {}).get('name', ''), msg['executable']))
+        if msg.get('reason') != 'compiler-message':
+            continue
+        m = msg.get('message', {})
+        lvl = m.get('level', '')
+        if lvl not in ('error', 'warning') or not m.get('spans'):
+            continue
+        span = next((s for s in m['spans'] if s.get('is_primary')), m['spans'][0])
+        path = span.get('file_name', '')
+        if not os.path.isabs(path):
+            path = os.path.join(base_dir, path)
+        code = (m.get('code') or {}).get('code') if m.get('code') else None
+        text_msg = m.get('message', '') + (' [%s]' % code if code else '')
+        unused = 'never used' in text_msg or text_msg.startswith('unused')
+        length = max(1, span.get('column_end', 0) - span.get('column_start', 0)) if span.get('line_start') == span.get('line_end') else 1
+        diags.append((os.path.realpath(path), span.get('line_start', 1) - 1, span.get('column_start', 1) - 1, length,
+                      'ERROR' if lvl == 'error' else 'WARNING', text_msg, 'unnecessary' if unused else ''))
+    return diags, exes
+
+
+def parse_cargo_test(text):
+    """`cargo test` text output -> [(suite, name, status, time, message, details, file)]."""
+    res, failures = [], {}
+    for m in re.finditer(r'^---- (\S+) stdout ----\n(.*?)(?=^---- |^failures:|\Z)', text, re.M | re.S):
+        failures[m.group(1)] = m.group(2).strip()
+    for m in re.finditer(r'^test (\S+) \.\.\. (ok|FAILED|ignored)', text, re.M):
+        full, st = m.group(1), m.group(2)
+        suite, _, name = full.rpartition('::')
+        status = {'ok': 'passed', 'FAILED': 'failed', 'ignored': 'skipped'}[st]
+        det = failures.get(full, '')
+        msg = next((l for l in det.splitlines() if 'panicked' in l or 'assert' in l), det.splitlines()[0] if det else '')
+        res.append((suite or 'crate', name, status, 0.0, msg, det, ''))
+    return res

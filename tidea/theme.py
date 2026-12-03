@@ -11,6 +11,8 @@ DARCULA = {
     'todo': '#A8C023', 'escape': '#CC7832', 'builtin': '#8888C6',
     'exec_bg': '#2D5070', 'bp_bg': '#4A2B2B', 'bp': '#E05555', 'inline_val': '#7A8A99',
     'usage_bg': '#344134', 'usage_mark': '#6E8E6E',
+    'diff_add_bg': '#294436', 'diff_del_bg': '#4D3434', 'vcs_add': '#5B8F5D', 'vcs_mod': '#4C7FAE', 'vcs_del': '#8A8F94',
+    'blame': '#7F8B95',
     'error': '#FF6B68', 'error_bg': '#5E3838', 'warning': '#BE9117', 'warning_bg': '#52503A',
     'brace_bg': '#3B514D', 'search_bg': '#32593D', 'search_cur_bg': '#155221',
     'accent': '#4A88C7', 'green': '#5FB760', 'red': '#E06C75', 'blue': '#589DF6', 'yellow': '#E5C07B',

@@ -239,7 +239,7 @@ class _LineChannel:
 
     def _read(self):
         for raw in self.proc.stdout:
-            line = raw.decode('utf-8', 'replace').rstrip('\n') if isinstance(raw, bytes) else raw.rstrip('\n')
+            line = raw.decode('utf-8', 'replace').rstrip('\r\n') if isinstance(raw, bytes) else raw.rstrip('\r\n')
             if line:
                 self.parse(self, line)
         for q in list(self.pending.values()):
@@ -352,6 +352,8 @@ class JavaBackend:
                         pass
                 try:
                     self._req('EXCBP', '1' if self.app.break_on_exceptions else '0')
+                    if getattr(self.app, 'karel_trace', False):
+                        self._req('KARELTRACE', '1')
                     self._req('RESUME')
                 except DebugError as e:
                     s.on_error(str(e))
@@ -363,6 +365,10 @@ class JavaBackend:
             path = self._bp_paths.get((f[1], f[2], int(f[3]))) if hasattr(self, '_bp_paths') else None
             if path:
                 s.on_bp_state(path, int(f[3]) - 1, f[4])
+        elif kind == 'KAREL':
+            self.app.post(lambda: self.app.karel_frame(f[1], f[2]))
+        elif kind == 'KARELWORLD':
+            self.app.post(lambda: self.app.karel_world(f[1], f[2]))
         elif kind == 'TERMINATED':
             pass   # the program's own exit is reported by its RunSession
         elif kind == 'ERR':
@@ -592,19 +598,27 @@ _MI_STR = re.compile(r'"((?:[^"\\]|\\.)*)"')
 
 def _mi_cstr(s, i):
     j = i + 1
-    out = []
+    out = bytearray()      # gdb escapes non-ASCII bytes as octal (\320\270 = UTF-8 of 'и')
     while j < len(s):
         c = s[j]
         if c == '\\' and j + 1 < len(s):
             n = s[j + 1]
-            out.append({'n': '\n', 't': '\t', '"': '"', '\\': '\\'}.get(n, '\\' + n))
+            if n in '01234567':
+                k = j + 1
+                while k < len(s) and k < j + 4 and s[k] in '01234567':
+                    k += 1
+                out.append(int(s[j + 1:k], 8) & 0xFF)
+                j = k
+                continue
+            esc = {'n': '\n', 't': '\t', 'r': '\r', '"': '"', '\\': '\\', 'e': '\x1b', 'a': '\a', 'b': '\b', 'f': '\f', 'v': '\v'}.get(n)
+            out += (esc if esc is not None else '\\' + n).encode('utf-8')
             j += 2
             continue
         if c == '"':
-            return ''.join(out), j + 1
-        out.append(c)
+            return out.decode('utf-8', 'replace'), j + 1
+        out += c.encode('utf-8')
         j += 1
-    return ''.join(out), j
+    return out.decode('utf-8', 'replace'), j
 
 
 def _mi_value(s, i):
@@ -751,6 +765,8 @@ class GdbBackend:
         gdb = shutil.which('gdb')
         if not gdb:
             raise DebugError('gdb is not installed: sudo apt install gdb')
+        if self.rc.get('lang') == 'rust' and shutil.which('rust-gdb') and not WINDOWS:
+            gdb = shutil.which('rust-gdb')       # gdb with Rust pretty-printers (Vec, String, Option, …)
         self.program = ConsoleProgram(self.app, console, on_exit) if WINDOWS else PtyProgram(self.app, console, on_exit)
         self.proc = subprocess.Popen([gdb, '--interpreter=mi3', '-q', '-nx', '--args'] + cmd, cwd=cwd, env=env,
                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -769,7 +785,7 @@ class GdbBackend:
                     self._req(c)
                 except DebugError:
                     pass
-            for (path, row), cond in self.app.all_breakpoints(('c', 'cpp')):
+            for (path, row), cond in self.app.all_breakpoints(('c', 'cpp', 'rust')):
                 try:
                     self.set_breakpoint(path, row, cond)
                 except DebugError:

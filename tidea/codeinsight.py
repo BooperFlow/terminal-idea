@@ -640,6 +640,8 @@ class Intel:
     # ---------------- completion ----------------
     def complete(self, buf, explicit=False):
         """Returns (start_col, items) or None."""
+        if buf.is_java and hasattr(self.app, 'lsp') and self.app.lsp and self.app.lsp.active('java'):
+            return self.complete_other(buf, explicit)
         if not buf.is_java:
             return self.complete_other(buf, explicit) if buf.lang else None
         line = buf.lines[buf.row]
@@ -912,7 +914,24 @@ class Intel:
         if not prefix and not explicit and not after_dot:
             return None
         items = []
-        if lang == 'python' and self.jedi():
+        client = self.app.lsp_for(buf) if hasattr(self.app, 'lsp_for') else None
+        if client is not None:
+            from .lsp import KIND
+            try:
+                for c in client.completion(buf.path, buf.row, col)[:500]:
+                    label = (c.get('filterText') or c.get('label') or '').strip()
+                    insert = c.get('insertText') or label
+                    te = c.get('textEdit')
+                    if te and isinstance(te, dict) and te.get('newText'):
+                        insert = te['newText']
+                    label = label.split('(')[0].strip() or label
+                    kind = KIND.get(c.get('kind'), 'var')
+                    it = Item(label, kind, '', (c.get('detail') or '')[:40], insert=insert.split('(')[0] if kind == 'method' else insert,
+                              params=1 if kind == 'method' else -1, prio=0)
+                    items.append(it)
+            except Exception:  # noqa: BLE001
+                items = []
+        if not items and lang == 'python' and self.jedi():
             try:
                 root = self.app.project.root if self.app.project else None
                 script = self.jedi().Script(code=buf.text(), path=buf.path,
@@ -932,8 +951,9 @@ class Intel:
             for t in texts:
                 words.update(re.findall(r'(?:[^\W\d]|\$)[\w$]{2,}', t))
             words.discard(prefix)
-            kws = {'python': PY_KEYWORDS, 'c': C_KEYWORDS, 'cpp': CPP_KEYWORDS}.get(lang, set())
-            libs = {'python': PY_BUILTINS, 'c': C_LIB, 'cpp': CPP_LIB}.get(lang, [])
+            from .languages import RUST_KEYWORDS, RUST_LIB
+            kws = {'python': PY_KEYWORDS, 'c': C_KEYWORDS, 'cpp': CPP_KEYWORDS, 'rust': RUST_KEYWORDS}.get(lang, set())
+            libs = {'python': PY_BUILTINS, 'c': C_LIB, 'cpp': CPP_LIB, 'rust': RUST_LIB}.get(lang, [])
             for w in words - set(kws):
                 items.append(Item(w, 'var', '', '', prio=1))
             if not after_dot:
@@ -980,6 +1000,12 @@ class Intel:
         if buf.lang == 'python':
             pats = [r'^\s*(?:async\s+)?def\s+%s\b' % re.escape(word), r'^\s*class\s+%s\b' % re.escape(word),
                     r'^\s*%s\s*(?::[^=]*)?=' % re.escape(word)]
+        elif buf.lang == 'rust':
+            w = re.escape(word)
+            pats = [r'^\s*(?:pub(?:\([^)]*\))?\s+)?(?:const\s+|async\s+|unsafe\s+)*fn\s+%s\b' % w,
+                    r'^\s*(?:pub(?:\([^)]*\))?\s+)?(?:struct|enum|trait|type|mod|union)\s+%s\b' % w,
+                    r'^\s*(?:pub(?:\([^)]*\))?\s+)?(?:const|static)\s+(?:mut\s+)?%s\b' % w,
+                    r'^\s*macro_rules!\s*%s\b' % w, r'\blet\s+(?:mut\s+)?%s\b' % w, r'^\s*%s\s*[,(]' % w]
         else:
             w = re.escape(word)
             pats = [r'^\s*#\s*define\s+%s\b' % w, r'^(?!\s*(?:return|else|if|while|for)\b)[\w\s\*&:<>,~]*\b%s\s*\([^;]*\)\s*(?:const\s*)?(?:\{|$)' % w,
