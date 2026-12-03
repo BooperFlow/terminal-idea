@@ -1,0 +1,921 @@
+"""Debugger: language-neutral session state + backends (Java/JDI, Python/bdb, C/C++/gdb MI)."""
+import codecs
+import json
+import os
+import queue
+import re
+import shutil
+import signal
+import subprocess
+import termios
+import threading
+import time
+
+from . import javaparse
+from .javatools import RunSession, java_bin, helper_dir, Console
+
+
+class Var:
+    __slots__ = ('ref', 'name', 'type', 'value', 'has_children', 'children', 'expanded', 'depth', 'error')
+
+    def __init__(self, ref, name, type_, value, has_children, depth=0, error=False):
+        self.ref, self.name, self.type, self.value = ref, name, type_, value
+        self.has_children, self.depth, self.error = bool(has_children), depth, error
+        self.children = None
+        self.expanded = False
+
+
+class Frame:
+    __slots__ = ('index', 'name', 'path', 'line')
+
+    def __init__(self, index, name, path, line):
+        self.index, self.name, self.path, self.line = index, name, path, line
+
+
+class DebugError(Exception):
+    pass
+
+
+# ====================================================================== session
+class DebugSession:
+    """UI-facing debugger state. Backend callbacks arrive on worker threads and are posted to the UI thread."""
+
+    def __init__(self, app, backend):
+        self.app = app
+        self.backend = backend
+        backend.session = self
+        self.state = 'starting'
+        self.thread = None
+        self.frames = []
+        self.frame_idx = 0
+        self.vars = []
+        self.watches = []
+        self.watch_vals = []
+        self.location = None
+        self.reason = ''
+        self.desc = ''
+        self.pane = 'vars'          # frames | vars | console
+        self.sel = {'frames': 0, 'vars': 0}
+        self.top = {'frames': 0, 'vars': 0}
+        self.bp_state = {}          # (path, row) -> verified | invalid | pending
+
+    @property
+    def active(self):
+        return self.state != 'terminated'
+
+    @property
+    def suspended(self):
+        return self.state == 'suspended'
+
+    # -------- called by backends (any thread)
+    def on_suspended(self, thread, path, line, reason, desc=''):
+        self.app.post(lambda: self._suspended(thread, path, line, reason, desc))
+
+    def on_terminated(self, code=None):
+        def done():
+            if self.state == 'terminated':
+                return
+            self.state = 'terminated'
+            self.frames, self.vars, self.location = [], [], None
+            self.app.debug_terminated(self, code)
+        self.app.post(done)
+
+    def on_bp_state(self, path, row, state):
+        def upd():
+            self.bp_state[(path, row)] = state
+        self.app.post(upd)
+
+    def on_error(self, msg):
+        self.app.post(lambda: self.app.status('Debugger: %s' % msg, error=True))
+
+    # -------- UI thread
+    def _suspended(self, thread, path, line, reason, desc):
+        if self.state == 'terminated':
+            return
+        self.state = 'suspended'
+        self.thread, self.reason, self.desc = thread, reason, desc
+        try:
+            self.frames = self.backend.frames(thread)
+        except DebugError as e:
+            self.frames = []
+            self.app.status('Debugger: %s' % e, error=True)
+        self.frame_idx = 0
+        self.sel['frames'] = 0
+        # stop in user code: skip frames without sources (e.g. inside the JDK) when the reason is an exception
+        if reason == 'exception':
+            for i, f in enumerate(self.frames):
+                if f.path and os.path.isfile(f.path):
+                    self.frame_idx = self.sel['frames'] = i
+                    break
+        self.load_frame()
+        self.app.debug_suspended(self)
+
+    def load_frame(self):
+        self.vars = []
+        self.sel['vars'] = 0
+        f = self.current_frame()
+        self.location = (f.path, f.line - 1) if f and f.path and f.line and f.line > 0 else None
+        if not self.frames:
+            return
+        try:
+            self.vars = [Var(*row) for row in self.backend.variables(self.thread, self.frame_idx)]
+        except DebugError as e:
+            self.vars = [Var('', 'error', '', str(e), False, error=True)]
+        self.eval_watches()
+
+    def current_frame(self):
+        return self.frames[self.frame_idx] if 0 <= self.frame_idx < len(self.frames) else None
+
+    def select_frame(self, i):
+        if 0 <= i < len(self.frames) and self.suspended:
+            self.frame_idx = i
+            self.sel['frames'] = i
+            self.load_frame()
+
+    def eval_watches(self):
+        self.watch_vals = []
+        for expr in self.watches:
+            self.watch_vals.append(self.evaluate(expr))
+
+    def evaluate(self, expr):
+        if not self.suspended:
+            return Var('', expr, '', 'not available while the program is running', False, error=True)
+        try:
+            row = self.backend.evaluate(self.thread, self.frame_idx, expr)
+            v = Var(*row)
+            v.name = expr
+            return v
+        except DebugError as e:
+            return Var('', expr, '', str(e), False, error=True)
+
+    def toggle(self, var):
+        if not var.has_children or not self.suspended:
+            return
+        if var.expanded:
+            var.expanded = False
+            return
+        if var.children is None:
+            try:
+                var.children = [Var(*row, depth=var.depth + 1) for row in self.backend.children(self.thread, var.ref)]
+            except DebugError as e:
+                var.children = [Var('', 'error', '', str(e), False, var.depth + 1, error=True)]
+        var.expanded = True
+
+    def flat_vars(self):
+        out = []
+
+        def walk(vs):
+            for v in vs:
+                out.append(v)
+                if v.expanded and v.children:
+                    walk(v.children)
+        for i, w in enumerate(self.watch_vals):
+            out.append(w)
+            if w.expanded and w.children:
+                walk(w.children)
+        walk(self.vars)
+        return out
+
+    def inline_values(self):
+        """name -> short value for the current frame (shown at the end of editor lines)."""
+        res = {}
+        for v in self.vars:
+            if v.name in ('this', 'self') or v.error:
+                continue
+            val = v.value if len(v.value) <= 40 else v.value[:39] + '…'
+            res[v.name] = val
+        return res
+
+    def _running(self):
+        self.state = 'running'
+        self.frames, self.vars, self.location = [], [], None
+
+    def resume(self):
+        if self.suspended:
+            self._running()
+            self._call(self.backend.resume)
+
+    def step(self, kind):
+        if self.suspended:
+            thread = self.thread
+            self._running()
+            self._call(lambda: self.backend.step(thread, kind))
+
+    def pause(self):
+        if self.state == 'running':
+            self._call(self.backend.pause)
+
+    def run_to(self, path, row):
+        if self.suspended:
+            self._running()
+            self._call(lambda: self.backend.run_to(path, row))
+
+    def stop(self):
+        self._call(self.backend.stop)
+
+    def set_breakpoint(self, path, row, cond):
+        self._call(lambda: self.backend.set_breakpoint(path, row, cond))
+
+    def remove_breakpoint(self, path, row):
+        self._call(lambda: self.backend.remove_breakpoint(path, row))
+
+    def _call(self, fn):
+        try:
+            fn()
+        except DebugError as e:
+            self.app.status('Debugger: %s' % e, error=True)
+
+
+# ====================================================================== Java (JDI)
+class _LineChannel:
+    """Request/response + async events over a line-based child process."""
+
+    def __init__(self, proc, on_event, parse):
+        self.proc, self.on_event, self.parse = proc, on_event, parse
+        self.pending = {}
+        self.lock = threading.Lock()
+        self.counter = 0
+        threading.Thread(target=self._read, daemon=True).start()
+
+    def _read(self):
+        for raw in self.proc.stdout:
+            line = raw.decode('utf-8', 'replace').rstrip('\n') if isinstance(raw, bytes) else raw.rstrip('\n')
+            if line:
+                self.parse(self, line)
+        for q in list(self.pending.values()):
+            q.put(None)
+        self.on_event(['TERMINATED'])
+
+    def deliver(self, rid, rows):
+        q = self.pending.pop(rid, None)
+        if q:
+            q.put(rows)
+
+
+def _esc(s):
+    return str(s).replace('\\', '\\\\').replace('\t', '\\t').replace('\n', '\\n')
+
+
+def _unesc(s):
+    out, i = [], 0
+    while i < len(s):
+        c = s[i]
+        if c == '\\' and i + 1 < len(s):
+            n = s[i + 1]
+            out.append('\t' if n == 't' else '\n' if n == 'n' else n)
+            i += 2
+        else:
+            out.append(c)
+            i += 1
+    return ''.join(out)
+
+
+class JavaBackend:
+    def __init__(self, app, rc):
+        self.app, self.rc = app, rc
+        self.session = None
+        self.proc = None
+        self.chan = None
+        self.rows = {}
+        self.port_found = False
+
+    # launch: program with a JDWP agent, then attach the JDI helper
+    def launch(self, cmd, cwd, console, env, on_exit):
+        def hook(text, kind):
+            if self.port_found or kind != 'out':
+                return
+            m = re.search(r'Listening for transport dt_socket at address:\s*(?:[\d.]+:)?(\d+)', text)
+            if m:
+                self.port_found = True
+                threading.Thread(target=self._attach, args=(m.group(1),), daemon=True).start()
+        self.program = RunSession(self.app, cmd, cwd, console, on_exit, env=env, on_text=hook)
+        self.program.start()
+        return self.program
+
+    def _attach(self, port):
+        jb = java_bin()
+        try:
+            hdir = helper_dir()
+            self.proc = subprocess.Popen([jb, '-XX:+UseSerialGC', '-cp', hdir, 'IdeaDebugger'], stdin=subprocess.PIPE,
+                                         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True)
+        except (OSError, RuntimeError) as e:
+            self.session.on_error('cannot start the Java debugger: %s' % e)
+            return
+        self.chan = _LineChannel(self.proc, self._event, self._parse)
+        try:
+            self._req('ATTACH', '127.0.0.1', port)
+        except DebugError as e:
+            self.session.on_error(str(e))
+
+    def _parse(self, chan, line):
+        f = [_unesc(x) for x in line.split('\t')]
+        if f[0] == 'E':
+            self._event(f[1:])
+        elif f[0] == 'R':
+            self.rows.setdefault(f[1], []).append(f[2:])
+        elif f[0] == 'END':
+            chan.deliver(f[1], self.rows.pop(f[1], []))
+
+    def _req(self, *args, timeout=20):
+        if not self.chan:
+            raise DebugError('debugger is not connected')
+        with self.chan.lock:
+            self.chan.counter += 1
+            rid = str(self.chan.counter)
+            q = queue.Queue()
+            self.chan.pending[rid] = q
+            try:
+                self.proc.stdin.write(('\t'.join(_esc(a) for a in (rid,) + args) + '\n').encode('utf-8'))
+                self.proc.stdin.flush()
+            except OSError:
+                raise DebugError('debugger process is gone')
+        try:
+            rows = q.get(timeout=timeout)
+        except queue.Empty:
+            raise DebugError('debugger did not answer')
+        if rows is None:
+            raise DebugError('debugger exited')
+        for r in rows:
+            if r[0] == 'X':
+                raise DebugError(r[1] if len(r) > 1 else 'error')
+        return rows
+
+    def _event(self, f):
+        kind = f[0]
+        s = self.session
+        if kind == 'STARTED':
+            def boot():   # not on the reader thread: requests need it to deliver the answers
+                for (path, row), cond in self.app.all_breakpoints('java'):
+                    try:
+                        self._bp(path, row, cond)
+                    except DebugError:
+                        pass
+                try:
+                    self._req('EXCBP', '1' if self.app.break_on_exceptions else '0')
+                    self._req('RESUME')
+                except DebugError as e:
+                    s.on_error(str(e))
+            threading.Thread(target=boot, daemon=True).start()
+        elif kind == 'SUSPENDED':
+            path = self.app.resolve_source(f[3]) if f[3] else None
+            s.on_suspended(f[1], path, int(f[4]) if f[4].lstrip('-').isdigit() else 0, f[2], f[7] if len(f) > 7 else '')
+        elif kind == 'BPSTATE':
+            path = self._bp_paths.get((f[1], f[2], int(f[3]))) if hasattr(self, '_bp_paths') else None
+            if path:
+                s.on_bp_state(path, int(f[3]) - 1, f[4])
+        elif kind == 'TERMINATED':
+            pass   # the program's own exit is reported by its RunSession
+        elif kind == 'ERR':
+            s.on_error(f[1])
+
+    def _bp_target(self, path):
+        try:
+            with open(path, encoding='utf-8', errors='replace') as fh:
+                info = javaparse.parse(fh.read())
+            pkg = info.package
+        except OSError:
+            pkg = ''
+        return os.path.basename(path), pkg
+
+    def _bp(self, path, row, cond):
+        name, pkg = self._bp_target(path)
+        if not hasattr(self, '_bp_paths'):
+            self._bp_paths = {}
+        self._bp_paths[(name, pkg, row + 1)] = path
+        self._req('BP', name, pkg, str(row + 1), cond or '')
+
+    def set_breakpoint(self, path, row, cond):
+        self._bp(path, row, cond)
+
+    def remove_breakpoint(self, path, row):
+        name, pkg = self._bp_target(path)
+        self._req('BPDEL', name, pkg, str(row + 1))
+
+    def resume(self):
+        self._req('RESUME')
+
+    def step(self, thread, kind):
+        self._req('STEP', thread, kind)
+
+    def pause(self):
+        self._req('PAUSE')
+
+    def run_to(self, path, row):
+        name, pkg = self._bp_target(path)
+        self._req('RUNTO', name, pkg, str(row + 1))
+
+    def stop(self):
+        try:
+            self._req('STOP', timeout=3)
+        except DebugError:
+            pass
+        if self.program:
+            self.program.stop()
+
+    def frames(self, thread):
+        res = []
+        for r in self._req('FRAMES', thread):
+            if r[0] != 'F':
+                continue
+            idx, cls, method, src, line = int(r[1]), r[2], r[3], r[4], int(r[5])
+            simple = cls.rsplit('.', 1)[-1]
+            pkg = cls.rsplit('.', 1)[0] if '.' in cls else ''
+            name = '%s:%d, %s%s' % (method, line, simple, (' (%s)' % pkg) if pkg else '')
+            res.append(Frame(idx, name, self.app.resolve_source(src) if src else None, line))
+        return res
+
+    def _vars(self, rows):
+        return [(r[1], r[2], r[3], r[4], r[5] == '1') for r in rows if r[0] == 'V']
+
+    def variables(self, thread, frame):
+        return self._vars(self._req('VARS', thread, str(frame)))
+
+    def children(self, thread, ref):
+        return self._vars(self._req('CHILDREN', thread, ref))
+
+    def evaluate(self, thread, frame, expr):
+        return self._vars(self._req('EVAL', thread, str(frame), expr))[0]
+
+    def close(self):
+        if self.proc and self.proc.poll() is None:
+            try:
+                self.proc.kill()
+            except OSError:
+                pass
+
+
+# ====================================================================== Python (bdb helper)
+class PythonBackend:
+    HELPER = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'pydebug_helper.py')
+
+    def __init__(self, app, rc):
+        self.app, self.rc = app, rc
+        self.session = None
+        self.program = None
+        self.pending = {}
+        self.counter = 0
+        self.lock = threading.Lock()
+        self.wfile = None
+
+    def launch(self, cmd, cwd, console, env, on_exit):
+        # cmd = [python, -u, *opts, script, *args] -> insert the helper with two control pipes
+        r1, w1 = os.pipe()      # IDE -> helper
+        r2, w2 = os.pipe()      # helper -> IDE
+        py, rest = cmd[0], cmd[1:]
+        opts = []
+        while rest and rest[0].startswith('-'):
+            opts.append(rest.pop(0))
+        full = [py] + opts + [self.HELPER, str(r1), str(w2)] + rest
+        self.program = RunSession(self.app, full, cwd, console, on_exit, env=env, pass_fds=(r1, w2))
+        try:
+            self.program.start()
+        finally:
+            os.close(r1)
+            os.close(w2)
+        self.wfile = os.fdopen(w1, 'w', encoding='utf-8')
+        rfile = os.fdopen(r2, 'r', encoding='utf-8')
+        threading.Thread(target=self._read, args=(rfile,), daemon=True).start()
+        return self.program
+
+    def _read(self, rfile):
+        for line in rfile:
+            try:
+                m = json.loads(line)
+            except ValueError:
+                continue
+            if 'event' in m:
+                self._event(m)
+            else:
+                q = self.pending.pop(m.get('id'), None)
+                if q:
+                    q.put(m)
+        for q in list(self.pending.values()):
+            q.put({'error': 'program exited'})
+
+    def _req(self, cmd, timeout=20, **kw):
+        with self.lock:
+            self.counter += 1
+            rid = self.counter
+            q = queue.Queue()
+            self.pending[rid] = q
+            kw.update(id=rid, cmd=cmd)
+            try:
+                self.wfile.write(json.dumps(kw, ensure_ascii=False) + '\n')
+                self.wfile.flush()
+            except (OSError, ValueError):
+                raise DebugError('program is not running')
+        try:
+            m = q.get(timeout=timeout)
+        except queue.Empty:
+            raise DebugError('debugger did not answer')
+        if 'error' in m:
+            raise DebugError(m['error'])
+        return m.get('rows', [])
+
+    def _event(self, m):
+        e = m['event']
+        s = self.session
+        if e == 'started':
+            def boot():
+                try:
+                    for (path, row), cond in self.app.all_breakpoints('python'):
+                        self._req('bp', path=path, line=row + 1, cond=cond or '')
+                    self._req('excbp', on=self.app.break_on_exceptions)
+                    self._req('run')
+                except DebugError as ex:
+                    s.on_error(str(ex))
+            threading.Thread(target=boot, daemon=True).start()
+        elif e == 'suspended':
+            s.on_suspended('main', m['path'], m['line'], m['reason'], m.get('desc', ''))
+        elif e == 'bpstate':
+            s.on_bp_state(os.path.realpath(m['path']), m['line'] - 1, m['state'])
+
+    def set_breakpoint(self, path, row, cond):
+        self._req('bp', path=path, line=row + 1, cond=cond or '')
+
+    def remove_breakpoint(self, path, row):
+        self._req('bpdel', path=path, line=row + 1)
+
+    def resume(self):
+        self._req('continue')
+
+    def step(self, thread, kind):
+        self._req('step', kind=kind)
+
+    def pause(self):
+        self._req('pause')
+
+    def run_to(self, path, row):
+        self._req('runto', path=path, line=row + 1)
+
+    def stop(self):
+        try:
+            self._req('stop', timeout=2)
+        except DebugError:
+            pass
+        if self.program:
+            self.program.stop()
+
+    def frames(self, thread):
+        return [Frame(r[0], '%s:%d, %s' % (r[1], r[3], os.path.basename(r[2])), os.path.realpath(r[2]), r[3])
+                for r in self._req('frames')]
+
+    def variables(self, thread, frame):
+        return [tuple(r) for r in self._req('vars', frame=frame)]
+
+    def children(self, thread, ref):
+        return [tuple(r) for r in self._req('children', ref=ref)]
+
+    def evaluate(self, thread, frame, expr):
+        return tuple(self._req('eval', frame=frame, expr=expr)[0])
+
+    def close(self):
+        pass
+
+
+# ====================================================================== C / C++ (gdb MI)
+_MI_STR = re.compile(r'"((?:[^"\\]|\\.)*)"')
+
+
+def _mi_cstr(s, i):
+    j = i + 1
+    out = []
+    while j < len(s):
+        c = s[j]
+        if c == '\\' and j + 1 < len(s):
+            n = s[j + 1]
+            out.append({'n': '\n', 't': '\t', '"': '"', '\\': '\\'}.get(n, '\\' + n))
+            j += 2
+            continue
+        if c == '"':
+            return ''.join(out), j + 1
+        out.append(c)
+        j += 1
+    return ''.join(out), j
+
+
+def _mi_value(s, i):
+    c = s[i]
+    if c == '"':
+        return _mi_cstr(s, i)
+    if c == '{':
+        res = {}
+        i += 1
+        while i < len(s) and s[i] != '}':
+            k, v, i = _mi_result(s, i)
+            res[k] = v
+            if i < len(s) and s[i] == ',':
+                i += 1
+        return res, i + 1
+    if c == '[':
+        res = []
+        i += 1
+        while i < len(s) and s[i] != ']':
+            if s[i] in '"{[':
+                v, i = _mi_value(s, i)
+            else:
+                _, v, i = _mi_result(s, i)
+            res.append(v)
+            if i < len(s) and s[i] == ',':
+                i += 1
+        return res, i + 1
+    raise ValueError('bad MI value at %d' % i)
+
+
+def _mi_result(s, i):
+    j = s.index('=', i)
+    key = s[i:j]
+    v, k = _mi_value(s, j + 1)
+    return key, v, k
+
+
+def parse_mi(line):
+    """'12^done,a="1",b={c="2"}' -> ('12', '^', 'done', {...})."""
+    m = re.match(r'^(\d*)([\^*+=~@&])(.*)$', line)
+    if not m:
+        return None
+    token, kind, rest = m.groups()
+    if kind in '~@&':
+        text, _ = _mi_cstr(rest, 0) if rest.startswith('"') else (rest, 0)
+        return token, kind, text, {}
+    cls, _, tail = rest.partition(',')
+    results = {}
+    i = 0
+    while tail and i < len(tail):
+        k, v, i = _mi_result(tail, i)
+        results[k] = v
+        if i < len(tail) and tail[i] == ',':
+            i += 1
+    return token, kind, cls, results
+
+
+class PtyProgram:
+    """The debugged program's terminal (gdb runs it on this pty): console output + stdin, like RunSession."""
+
+    def __init__(self, app, console, on_exit):
+        self.app, self.console, self.on_exit = app, console, on_exit
+        self.master, slave = os.openpty()
+        attrs = termios.tcgetattr(slave)
+        attrs[3] &= ~termios.ECHO       # the IDE echoes input itself
+        termios.tcsetattr(slave, termios.TCSANOW, attrs)
+        self.slave_name = os.ttyname(slave)
+        self.slave = slave
+        self.exit_code = None
+        self.gdb = None
+        threading.Thread(target=self._pump, daemon=True).start()
+
+    @property
+    def alive(self):
+        return self.exit_code is None
+
+    def _pump(self):
+        dec = codecs.getincrementaldecoder('utf-8')('replace')
+        while True:
+            try:
+                data = os.read(self.master, 8192)
+            except OSError:
+                break
+            if not data:
+                break
+            self.console.write(dec.decode(data).replace('\r\n', '\n'), 'out')
+            self.app.wake()
+
+    def finished(self, code):
+        if self.exit_code is not None:
+            return
+        self.exit_code = code
+        time.sleep(0.05)
+        if self.console.partial:
+            self.console.write('\n', 'out')
+        self.console.write('\nProcess finished with exit code %d\n' % code, 'sys')
+        self.app.post(lambda: self.on_exit and self.on_exit(self))
+
+    def send(self, text):
+        try:
+            os.write(self.master, text.encode('utf-8'))
+        except OSError:
+            pass
+
+    def close_stdin(self):
+        self.send('\x04')
+
+    def stop(self):
+        if self.gdb and self.gdb.poll() is None:
+            try:
+                os.killpg(self.gdb.pid, signal.SIGKILL)
+            except OSError:
+                pass
+        self.finished(137 if self.exit_code is None else self.exit_code)
+
+
+class GdbBackend:
+    def __init__(self, app, rc):
+        self.app, self.rc = app, rc
+        self.session = None
+        self.proc = None
+        self.pending = {}
+        self.counter = 0
+        self.lock = threading.Lock()
+        self.bp_numbers = {}
+        self.varobjs = []
+        self.program = None
+
+    def launch(self, cmd, cwd, console, env, on_exit):
+        gdb = shutil.which('gdb')
+        if not gdb:
+            raise DebugError('gdb is not installed: sudo apt install gdb')
+        self.program = PtyProgram(self.app, console, on_exit)
+        self.proc = subprocess.Popen([gdb, '--interpreter=mi3', '-q', '-nx', '--args'] + cmd, cwd=cwd, env=env,
+                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                     start_new_session=True)
+        self.program.gdb = self.proc
+        threading.Thread(target=self._read, daemon=True).start()
+        threading.Thread(target=self._boot, daemon=True).start()
+        return self.program
+
+    def _boot(self):
+        try:
+            for c in ('-gdb-set confirm off', '-gdb-set pagination off', '-gdb-set print pretty off',
+                      '-inferior-tty-set %s' % self.program.slave_name, '-enable-pretty-printing'):
+                try:
+                    self._req(c)
+                except DebugError:
+                    pass
+            for (path, row), cond in self.app.all_breakpoints(('c', 'cpp')):
+                try:
+                    self.set_breakpoint(path, row, cond)
+                except DebugError:
+                    self.session.on_bp_state(path, row, 'invalid')
+            self._req('-exec-run')
+        except DebugError as e:
+            self.session.on_error(str(e))
+            self.program.finished(1)
+
+    def _read(self):
+        for raw in self.proc.stdout:
+            line = raw.decode('utf-8', 'replace').rstrip('\r\n')
+            if not line or line.startswith('(gdb)'):
+                continue
+            try:
+                rec = parse_mi(line)
+            except (ValueError, IndexError):
+                rec = None
+            if not rec:
+                continue
+            token, kind, cls, res = rec
+            if kind == '^' and token in self.pending:
+                self.pending.pop(token).put((cls, res))
+            elif kind == '*' and cls == 'stopped':
+                self._stopped(res)
+        for q in list(self.pending.values()):
+            q.put(('error', {'msg': 'gdb exited'}))
+        if self.program:
+            self.program.finished(self.program.exit_code if self.program.exit_code is not None else 0)
+
+    def _stopped(self, res):
+        reason = res.get('reason', '')
+        if reason.startswith('exited'):
+            code = int(res.get('exit-code', '0'), 8) if res.get('exit-code') else 0
+            self.program.finished(code)
+            try:
+                self.proc.stdin.write(b'-gdb-exit\n')
+                self.proc.stdin.flush()
+            except OSError:
+                pass
+            return
+        frame = res.get('frame', {})
+        path = frame.get('fullname')
+        line = int(frame.get('line', 0) or 0)
+        thread = res.get('thread-id', '1')
+        kind = {'breakpoint-hit': 'breakpoint', 'end-stepping-range': 'step', 'function-finished': 'step',
+                'signal-received': 'exception', 'location-reached': 'step'}.get(reason, 'pause')
+        desc = ''
+        if reason == 'signal-received':
+            desc = '%s (%s)' % (res.get('signal-name', ''), res.get('signal-meaning', ''))
+        self.session.on_suspended(thread, os.path.realpath(path) if path else None, line, kind, desc)
+
+    def _req(self, cmd, timeout=20):
+        with self.lock:
+            self.counter += 1
+            token = str(self.counter)
+            q = queue.Queue()
+            self.pending[token] = q
+            try:
+                self.proc.stdin.write(('%s%s\n' % (token, cmd)).encode('utf-8'))
+                self.proc.stdin.flush()
+            except OSError:
+                raise DebugError('gdb is not running')
+        try:
+            cls, res = q.get(timeout=timeout)
+        except queue.Empty:
+            raise DebugError('gdb did not answer')
+        if cls == 'error':
+            raise DebugError(res.get('msg', 'gdb error'))
+        return res
+
+    @staticmethod
+    def _q(s):
+        return '"%s"' % s.replace('\\', '\\\\').replace('"', '\\"')
+
+    def set_breakpoint(self, path, row, cond):
+        old = self.bp_numbers.pop((path, row), None)
+        if old:
+            self._req('-break-delete %s' % old)
+        res = self._req('-break-insert -f %s%s' % ('-c %s ' % self._q(cond) if cond else '', self._q('%s:%d' % (path, row + 1))))
+        bk = res.get('bkpt', {})
+        self.bp_numbers[(path, row)] = bk.get('number')
+        self.session.on_bp_state(path, row, 'pending' if bk.get('pending') else 'verified')
+
+    def remove_breakpoint(self, path, row):
+        num = self.bp_numbers.pop((path, row), None)
+        if num:
+            self._req('-break-delete %s' % num)
+
+    def _clear_varobjs(self):
+        for v in self.varobjs:
+            try:
+                self._req('-var-delete %s' % v, timeout=5)
+            except DebugError:
+                pass
+        self.varobjs = []
+
+    def resume(self):
+        self._clear_varobjs()
+        self._req('-exec-continue')
+
+    def step(self, thread, kind):
+        self._clear_varobjs()
+        cmd = {'into': '-exec-step', 'out': '-exec-finish'}.get(kind, '-exec-next')
+        try:
+            self._req('%s --thread %s' % (cmd, thread))
+        except DebugError as e:
+            if kind == 'out':      # "finish" in the outermost frame: just continue
+                self._req('-exec-continue')
+            else:
+                raise e
+
+    def pause(self):
+        self._req('-exec-interrupt --all')
+
+    def run_to(self, path, row):
+        self._clear_varobjs()
+        self._req('-break-insert -t %s' % self._q('%s:%d' % (path, row + 1)))
+        self._req('-exec-continue')
+
+    def stop(self):
+        try:
+            self._req('-interpreter-exec console "kill"', timeout=3)
+        except DebugError:
+            pass
+        if self.program:
+            self.program.stop()
+
+    def frames(self, thread):
+        res = self._req('-stack-list-frames --thread %s' % thread)
+        out = []
+        for fr in res.get('stack', []):
+            line = int(fr.get('line', 0) or 0)
+            name = '%s:%d, %s' % (fr.get('func', '??'), line, os.path.basename(fr.get('file', fr.get('from', '?'))))
+            path = fr.get('fullname')
+            out.append(Frame(int(fr.get('level', len(out))), name, os.path.realpath(path) if path else None, line))
+        return out
+
+    def _varobj_rows(self, thread, frame, names):
+        rows = []
+        for name in names:
+            try:
+                r = self._req('-var-create --thread %s --frame %s - * %s' % (thread, frame, self._q(name)))
+            except DebugError as e:
+                rows.append(('', name, '', str(e), False))
+                continue
+            self.varobjs.append(r.get('name'))
+            numchild = int(r.get('numchild', '0') or 0)
+            rows.append((r.get('name') if numchild else '', name, r.get('type', ''), r.get('value', ''), numchild > 0))
+        return rows
+
+    def variables(self, thread, frame):
+        res = self._req('-stack-list-variables --thread %s --frame %s --no-values' % (thread, frame))
+        names = [v.get('name') for v in res.get('variables', []) if v.get('name')]
+        return self._varobj_rows(thread, frame, names)
+
+    def children(self, thread, ref):
+        res = self._req('-var-list-children --all-values %s 0 500' % ref)
+        rows = []
+        for ch in res.get('children', []):
+            numchild = int(ch.get('numchild', '0') or 0)
+            exp = ch.get('exp', '')
+            if exp in ('public', 'private', 'protected') and numchild:   # C++ access-specifier pseudo nodes
+                rows += self.children(thread, ch.get('name'))
+                continue
+            rows.append((ch.get('name') if numchild else '', exp, ch.get('type', ''), ch.get('value', ''), numchild > 0))
+        return rows
+
+    def evaluate(self, thread, frame, expr):
+        return self._varobj_rows(thread, frame, [expr])[0]
+
+    def close(self):
+        if self.proc and self.proc.poll() is None:
+            try:
+                os.killpg(self.proc.pid, signal.SIGKILL)
+            except OSError:
+                pass

@@ -349,6 +349,43 @@ class Project:
         self.save_config()
         return rc
 
+    def ensure_file_config(self, path, lang):
+        """Run configuration for a C/C++/Python file (Java uses main classes)."""
+        relp = os.path.relpath(path, self.root)
+        for rc in self.config['run_configs']:
+            if rc.get('file') == relp and rc.get('lang') == lang:
+                self.config['selected'] = rc['name']
+                self.save_config()
+                return rc
+        names = {rc['name'] for rc in self.config['run_configs']}
+        base = os.path.basename(path)
+        name, i = base, 2
+        while name in names:
+            name = '%s (%d)' % (base, i)
+            i += 1
+        rc = {'name': name, 'lang': lang, 'file': relp, 'args': '', 'vm': ''}
+        self.config['run_configs'].append(rc)
+        self.config['selected'] = name
+        self.save_config()
+        return rc
+
+    def runnable_files(self, limit=200):
+        """[(path, lang)] for C/C++ files with main() and Python files with a __main__ block."""
+        from .languages import SOURCE_EXTS, lang_of, has_main
+        res = []
+        exts = SOURCE_EXTS['c'] + SOURCE_EXTS['cpp'] + SOURCE_EXTS['python']
+        for f in self.walk_files(None, exts, limit=2000):
+            lang = lang_of(f, self.config.get('lang'))
+            try:
+                with open(f, encoding='utf-8', errors='replace') as fh:
+                    if has_main(fh.read(), lang):
+                        res.append((f, lang))
+            except OSError:
+                continue
+            if len(res) >= limit:
+                break
+        return res
+
     def save_config(self):
         save_json(os.path.join(self.cfg_dir, 'project.json'), self.config)
 

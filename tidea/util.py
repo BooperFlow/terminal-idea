@@ -18,6 +18,8 @@ def cw(ch):
 
 
 def swidth(s):
+    if s.isascii():
+        return len(s)
     return sum(cw(c) for c in s)
 
 
@@ -25,6 +27,8 @@ def clip(s, width):
     """Clip string to a display width."""
     if width <= 0:
         return ''
+    if s.isascii():
+        return s[:width]
     w = 0
     for i, c in enumerate(s):
         w += cw(c)

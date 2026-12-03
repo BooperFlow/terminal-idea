@@ -13,6 +13,7 @@ import time
 from .project import CACHE_HOME
 
 HELPER_SRC = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'java', 'IdeaHelper.java')
+DEBUGGER_SRC = os.path.join(os.path.dirname(HELPER_SRC), 'IdeaDebugger.java')
 HELPER_DIR = os.path.join(CACHE_HOME, 'helper-r17')
 # Read-only, prebuilt copy shipped inside the AppImage (compiled with --release 17).
 PREBUILT_DIR = os.path.join(os.path.dirname(HELPER_SRC), 'classes')
@@ -171,7 +172,8 @@ _helper_lock = threading.Lock()
 
 
 def helper_dir():
-    if os.path.exists(os.path.join(PREBUILT_DIR, 'IdeaHelper.class')):
+    if os.path.exists(os.path.join(PREBUILT_DIR, 'IdeaHelper.class')) and \
+            os.path.exists(os.path.join(PREBUILT_DIR, 'IdeaDebugger.class')):
         return PREBUILT_DIR
     ensure_helper()
     return HELPER_DIR
@@ -179,8 +181,9 @@ def helper_dir():
 
 def ensure_helper():
     with _helper_lock:
-        cls = os.path.join(HELPER_DIR, 'IdeaHelper.class')
-        if os.path.exists(cls) and os.path.getmtime(cls) >= os.path.getmtime(HELPER_SRC):
+        newest = max(os.path.getmtime(HELPER_SRC), os.path.getmtime(DEBUGGER_SRC))
+        if all(os.path.exists(os.path.join(HELPER_DIR, c)) and os.path.getmtime(os.path.join(HELPER_DIR, c)) >= newest
+               for c in ('IdeaHelper.class', 'IdeaDebugger.class')):
             return
         cmd = javac_cmd()
         if not cmd:
@@ -188,7 +191,8 @@ def ensure_helper():
         os.makedirs(CACHE_HOME, exist_ok=True)
         tmp = tempfile.mkdtemp(prefix='helper-', dir=CACHE_HOME)
         try:
-            r = subprocess.run(cmd + ['--release', '17', '-nowarn', '-d', tmp, HELPER_SRC], capture_output=True, text=True, timeout=180)
+            r = subprocess.run(cmd + ['--release', '17', '-nowarn', '-d', tmp, HELPER_SRC, DEBUGGER_SRC],
+                               capture_output=True, text=True, timeout=180)
             if r.returncode != 0:
                 raise RuntimeError('Cannot compile helper: ' + (r.stderr or r.stdout).strip()[:300])
             os.makedirs(HELPER_DIR, exist_ok=True)
@@ -429,8 +433,15 @@ class Analyzer(threading.Thread):
         for p in texts:
             if p not in files:
                 files.append(p)
+        others = []
+        try:
+            from .lint import lint_project
+            others = lint_project(project, self.app.open_source_texts())
+        except Exception as e:  # noqa: BLE001 - a missing compiler must not break Java analysis
+            self.error = str(e)
         if not files:
-            self.app.post(lambda: self.app.set_diagnostics([], 0))
+            if not self.stopped:
+                self.app.post(lambda: self.app.project is project and self.app.set_diagnostics(others, 0))
             return
         args = ['CHECK', project.compile_classpath(), '', project.compile_flags()]
         for f in files:
@@ -446,6 +457,7 @@ class Analyzer(threading.Thread):
         if err:
             raise RuntimeError(err)
         self.last_ms = ms
+        diags += others
         if not self.stopped:
             self.app.post(lambda: self.app.project is project and self.app.set_diagnostics(diags, ms))
 
@@ -557,9 +569,11 @@ class Console:
 
 
 class RunSession:
-    def __init__(self, app, cmd, cwd, console, on_exit=None, env=None):
+    def __init__(self, app, cmd, cwd, console, on_exit=None, env=None, on_text=None, pass_fds=()):
         self.app, self.cmd, self.cwd, self.console, self.on_exit = app, cmd, cwd, console, on_exit
         self.env = env
+        self.on_text = on_text
+        self.pass_fds = tuple(pass_fds)
         self.proc = None
         self.exit_code = None
         self.started = time.time()
@@ -570,7 +584,8 @@ class RunSession:
 
     def start(self):
         self.proc = subprocess.Popen(self.cmd, cwd=self.cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                     stderr=subprocess.PIPE, start_new_session=True, env=self.env)
+                                     stderr=subprocess.PIPE, start_new_session=True, env=self.env,
+                                     pass_fds=self.pass_fds)
         readers = [threading.Thread(target=self._pump, args=(self.proc.stdout, 'out'), daemon=True),
                    threading.Thread(target=self._pump, args=(self.proc.stderr, 'err'), daemon=True)]
         for t in readers:
@@ -587,7 +602,13 @@ class RunSession:
                 break
             if not data:
                 break
-            self.console.write(dec.decode(data), kind)
+            text = dec.decode(data)
+            if self.on_text:
+                try:
+                    self.on_text(text, kind)
+                except Exception:  # noqa: BLE001
+                    pass
+            self.console.write(text, kind)
             self.app.wake()
         tail = dec.decode(b'', final=True)
         if tail:

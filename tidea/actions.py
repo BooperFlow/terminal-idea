@@ -24,7 +24,7 @@ MAX_FILE = 8 * 1024 * 1024
 
 class ActionsMixin:
     # ================================================================ project
-    def open_project(self, path):
+    def open_project(self, path, lang=None):
         path = os.path.realpath(os.path.expanduser(path))
         if os.path.isfile(path):
             file_to_open = path
@@ -52,6 +52,13 @@ class ActionsMixin:
             self.save_workspace()
             self.stop_services()
         self.project = Project(path)
+        if lang:
+            self.project.config['lang'] = lang
+            self.project.save_config()
+        elif not self.project.config.get('lang'):
+            from .languages import detect_project_language
+            self.project.config['lang'] = detect_project_language(path)[0] or 'java'
+            self.project.save_config()
         self.buffers, self.cur = [], -1
         self.diagnostics = {}
         self.focus = 'editor'
@@ -62,9 +69,12 @@ class ActionsMixin:
         if file_to_open:
             self.open_file(file_to_open)
         elif not self.buffers:
-            files = self.project.java_files()
-            mains = [f for f in files if os.path.basename(f) == 'Main.java'] or \
-                [f for _, f, _ in self.project.main_classes()] or files
+            if self.project.config.get('lang', 'java') == 'java':
+                files = self.project.java_files()
+                mains = [f for f in files if os.path.basename(f) == 'Main.java'] or \
+                    [f for _, f, _ in self.project.main_classes()] or files
+            else:
+                mains = [f for f, lang in self.project.runnable_files(limit=5) if lang == self.project.config['lang']]
             if mains:
                 self.open_file(mains[0])
         self.status('Opened project %s' % shorten_home(self.project.root))
@@ -113,6 +123,53 @@ class ActionsMixin:
             how = ' Install it: sudo apt install openjdk-%d-jdk-headless openjdk-%d-jre' % (level, level) if shutil.which('apt') else ''
             self.status('Project needs Java %d but only Java %d was found.%s' % (level, chosen['major'], how), error=True)
 
+    def settings_dialog(self):
+        from .languages import LANG_NAMES, set_python, python_exe
+        p = self.project
+        if not p:
+            return
+        cfg = p.config
+        langs = ['Java', 'C', 'C++', 'Python']
+        cur_lang = LANG_NAMES.get(cfg.get('lang', 'java'), 'Java')
+        cstds, cxxstds = ['c17', 'c11', 'c99', 'c23', 'gnu17'], ['c++20', 'c++17', 'c++23', 'c++14', 'gnu++20']
+        modes = ['ask', 'auto', 'off']
+        st = updater.settings()
+        fields = [Field('Project language:', choices=langs), Field('C standard:', choices=cstds),
+                  Field('C++ standard:', choices=cxxstds),
+                  Field('Python interpreter (empty = system python3):', cfg.get('python', '')),
+                  Field('Extra C/C++ compiler flags:', cfg.get('cflags', '')),
+                  Field('Java preview features (--enable-preview):', choices=['on', 'off']),
+                  Field('Updates:', choices=['ask before installing', 'install automatically', 'do not check'])]
+        fields[0].choice = langs.index(cur_lang)
+        fields[1].choice = cstds.index(cfg['cstd']) if cfg.get('cstd') in cstds else 0
+        fields[2].choice = cxxstds.index(cfg['cxxstd']) if cfg.get('cxxstd') in cxxstds else 0
+        fields[5].choice = 0 if p.preview else 1
+        fields[6].choice = modes.index(st['update_mode'])
+
+        def ok(vals):
+            lang, cstd, cxxstd, py, cflags, preview, upd = vals
+            if py.strip() and not os.path.isfile(os.path.expanduser(py.strip())):
+                return 'Python interpreter not found: %s' % py
+            old = (cfg.get('lang'), cfg.get('preview', True))
+            cfg['lang'] = {'Java': 'java', 'C': 'c', 'C++': 'cpp', 'Python': 'python'}[lang]
+            cfg['cstd'], cfg['cxxstd'] = cstd, cxxstd
+            cfg['python'] = os.path.expanduser(py.strip())
+            cfg['cflags'] = cflags.strip()
+            cfg['preview'] = preview == 'on'
+            p.save_config()
+            set_python(cfg['python'])
+            s2 = updater.settings()
+            s2['update_mode'] = modes[['ask before installing', 'install automatically', 'do not check'].index(upd)]
+            updater.save_settings(s2)
+            if old != (cfg['lang'], cfg['preview']):
+                self.restart_services()
+            elif self.analyzer:
+                self.analyzer.schedule(0.2)
+            self.status('Settings saved: %s project%s' % (lang, ', Python: ' + (python_exe() or '?') if cfg['lang'] == 'python' else ''))
+        self.popups.append(InputDialog('Settings — %s' % p.name, fields, ok, width=72,
+                                       buttons=[('Java SDK… Ctrl+J', 'C-j', lambda d: self.project_sdk_popup())],
+                                       hint='Language decides templates, build and the default run target; files keep their own syntax.'))
+
     def project_sdk_popup(self):
         from . import javatools
         jdks = javatools.find_jdks()
@@ -156,6 +213,8 @@ class ActionsMixin:
         self.start_services()
 
     def start_services(self):
+        from .languages import set_python
+        set_python(self.project.config.get('python'))
         self.select_jdk()
         self.intel = Intel(self)
         self.intel.start()
@@ -168,6 +227,13 @@ class ActionsMixin:
             self.status('Java not found: install a JDK (sudo apt install openjdk-25-jdk) or pick one in File > Project SDK…', error=True)
 
     def stop_services(self):
+        if self.debug and self.debug.active:
+            try:
+                self.debug.stop()
+                self.debug.backend.close()
+            except Exception:  # noqa: BLE001
+                pass
+        self.debug = None
         if self.run_session and self.run_session.alive:
             self.run_session.stop()
         if self.analyzer:
@@ -193,7 +259,10 @@ class ActionsMixin:
                 files.append({'path': rel(b.path, self.project.root), 'row': b.row, 'col': b.col, 'top': b.top})
         data = {'files': files, 'active': self.cur, 'show_project': self.show_project, 'project_w': self.project_w,
                 'bottom_visible': self.bottom_visible, 'bottom_tab': self.bottom_tab, 'bottom_h': self.bottom_h,
-                'recent': [rel(p, self.project.root) for p in self.recent_files[:30]]}
+                'recent': [rel(p, self.project.root) for p in self.recent_files[:30]],
+                'breakpoints': [{'path': rel(p, self.project.root), 'line': r, 'cond': c}
+                                for p, rows in self.breakpoints.items() for r, c in sorted(rows.items())],
+                'break_on_exceptions': self.break_on_exceptions}
         try:
             self.project.save_workspace(data)
         except OSError:
@@ -207,6 +276,12 @@ class ActionsMixin:
         self.bottom_tab = ws.get('bottom_tab', 'Run') if ws.get('bottom_tab') != 'Terminal' else 'Run'
         self.bottom_h = ws.get('bottom_h', 12)
         self.recent_files = [os.path.join(self.project.root, p) for p in ws.get('recent', [])]
+        self.breakpoints = {}
+        for bp in ws.get('breakpoints', []):
+            p = os.path.realpath(os.path.join(self.project.root, bp.get('path', '')))
+            if os.path.isfile(p):
+                self.breakpoints.setdefault(p, {})[int(bp.get('line', 0))] = bp.get('cond', '')
+        self.break_on_exceptions = ws.get('break_on_exceptions', True)
         for f in ws.get('files', []):
             p = os.path.join(self.project.root, f['path'])
             if os.path.isfile(p):
@@ -262,6 +337,35 @@ class ActionsMixin:
     def builtin_browse(self, start, on_pick, files=True, title='Open Project'):
         self.popups.append(FileBrowser(title, start, on_pick, files=files))
 
+    LANG_CHOICES = ['Auto-detect', 'Java', 'C', 'C++', 'Python']
+    LANG_KEYS = {'Java': 'java', 'C': 'c', 'C++': 'cpp', 'Python': 'python'}
+
+    def open_with_language(self, path, choice='Auto-detect'):
+        """Open a folder/file; detect the language (or use the chosen one) and ask when it is ambiguous."""
+        from .languages import detect_project_language, LANG_NAMES
+        path = os.path.realpath(os.path.expanduser(path))
+        root = path if os.path.isdir(path) else os.path.dirname(path)
+        if choice != 'Auto-detect':
+            self.open_project(path, lang=self.LANG_KEYS[choice])
+            return
+        from .project import load_json
+        saved = load_json(os.path.join(root, '.tidea', 'project.json'), {}).get('lang')
+        if saved:
+            self.open_project(path)
+            return
+        best, counts = detect_project_language(root)
+        present = [l for l in sorted(counts, key=lambda l: -counts[l]) if counts[l]]
+        if len(present) <= 1:
+            self.open_project(path, lang=best or 'java')
+            if best:
+                self.status('Detected a %s project (%d source files) — change it in File > Settings' % (LANG_NAMES[best], counts[best]))
+            return
+        items = [ListItem(LANG_NAMES[l], '%d file%s%s' % (counts[l], '' if counts[l] == 1 else 's', '  ← detected' if l == best else ''),
+                          l, 'run' if l == best else 'action') for l in present]
+        items += [ListItem(LANG_NAMES[l], 'no files yet', l, 'action') for l in LANG_NAMES if l not in present]
+        self.popups.append(ListPopup('Open %s as…' % os.path.basename(root), items,
+                                     lambda it: self.open_project(path, lang=it.value), filterable=False, width=60))
+
     def open_project_dialog(self):
         start = shorten_home(self.project.root if self.project else os.getcwd()) + '/'
 
@@ -269,20 +373,21 @@ class ActionsMixin:
             p = os.path.expanduser(vals[0].strip())
             if not os.path.exists(p):
                 return 'No such folder or file'
-            self.open_project(p)
+            self.post(lambda: self.open_with_language(p, vals[1]))
 
         def picked(dialog):
             def cb(path):
                 dialog.done = True
                 self.popups = [p for p in self.popups if p is not dialog]
-                self.open_project(path)
+                self.open_with_language(path, dialog.fields[1].value)
             return cb
         buttons = []
         if self.gui_picker():
             buttons += [('Folder… Ctrl+O', 'C-o', lambda d: self.system_pick('dir', d.fields[0].value, picked(d))),
                         ('File… Ctrl+F', 'C-f', lambda d: self.system_pick('file', d.fields[0].value, picked(d), 'Open File'))]
         buttons.append(('Browse here… Ctrl+B', 'C-b', lambda d: self.builtin_browse(d.fields[0].value, picked(d))))
-        self.popups.append(InputDialog('Open Project', [Field('Folder or .java file (Tab completes):', start, path=True)], ok,
+        self.popups.append(InputDialog('Open Project', [Field('Folder or source file (Tab completes):', start, path=True),
+                                                        Field('Language:', choices=self.LANG_CHOICES)], ok,
                                        width=72, buttons=buttons,
                                        hint='Any folder works; sources are taken from src/ (or src/main/java).'))
 
@@ -294,8 +399,19 @@ class ActionsMixin:
             root = os.path.join(os.path.expanduser(loc), name)
             if os.path.exists(root) and os.listdir(root):
                 return 'Directory %s already exists and is not empty' % shorten_home(root)
-            root = create_project(loc, name, sample=(tmpl != 'Empty'))
-            if tmpl == 'Karel (Stanford)':
+            from .languages import HELLO
+            lang = {'C': 'c', 'C++': 'cpp', 'Python': 'python'}.get(tmpl.split(':')[0], 'java')
+            root = create_project(loc, name, sample=(lang == 'java' and tmpl != 'Empty'))
+            if lang != 'java':
+                fn, text = HELLO[lang]
+                with open(os.path.join(root, 'src', fn), 'w', encoding='utf-8') as f:
+                    f.write(text)
+            from .project import load_json, save_json
+            cfgp = os.path.join(root, '.tidea', 'project.json')
+            cfg = load_json(cfgp, {})
+            cfg['lang'] = lang
+            save_json(cfgp, cfg)
+            if tmpl == 'Java: Karel (Stanford)':
                 os.makedirs(os.path.join(root, 'lib'), exist_ok=True)
                 os.makedirs(os.path.join(root, 'worlds'), exist_ok=True)
                 os.remove(os.path.join(root, 'src', 'Main.java'))
@@ -304,7 +420,7 @@ class ActionsMixin:
                         '    public void run() {\n        \n',
                         '    public void run() {\n        move();\n        turnLeft();\n'))
             self.open_project(root)
-            if tmpl == 'Karel (Stanford)':
+            if tmpl == 'Java: Karel (Stanford)':
                 self.status('Put karel.jar into %s/lib (and world files into worlds/)' % shorten_home(root))
         def set_location(dialog):
             def cb(path):
@@ -317,7 +433,8 @@ class ActionsMixin:
             else (lambda d: self.builtin_browse(d.fields[1].value, set_location(d), files=False, title='Project Location'))
         self.popups.append(InputDialog('New Project', [
             Field('Name:', 'untitled'), Field('Location (Tab completes):', '~/IdeaProjects', path=True),
-            Field('Template:', choices=['Hello World (Main.java)', 'Karel (Stanford)', 'Empty'])], ok, width=64,
+            Field('Template:', choices=['Java: Hello World', 'Java: Karel (Stanford)', 'C: Hello World', 'C++: Hello World',
+                                        'Python: Hello World', 'Empty'])], ok, width=64,
             buttons=[('Browse location… Ctrl+O', 'C-o', pick)]))
 
     # ================================================================ buffers
@@ -338,7 +455,9 @@ class ActionsMixin:
         text, enc = decode_bytes(data)
         if enc != 'utf-8':
             self.status('%s is %s; it will be converted to UTF-8 when saved' % (os.path.basename(path), enc), error=True)
-        return Buffer(path, text, enc)
+        b = Buffer(path, text, enc)
+        b.line_shift_hook = lambda row, delta, b=b: self.shift_breakpoints(b.path, row, delta)
+        return b
 
     def open_file(self, path, row=None, col=None, focus=True, push=True):
         path = os.path.realpath(path)
@@ -518,7 +637,8 @@ class ActionsMixin:
             ('File', [('New Project…', '', self.new_project_dialog), ('New Java Class…', 'Alt+Insert', self.new_class_dialog),
                       ('New File…', '', self.new_file_dialog), ('New Package / Directory…', '', self.new_dir_dialog), None,
                       ('Open Project…', '', self.open_project_dialog), ('Recent Projects…', '', self.recent_projects_popup), None,
-                      ('Project SDK (Java version)…', 'Ctrl+Alt+S', self.project_sdk_popup), None,
+                      ('Settings…', 'Ctrl+Alt+S', self.settings_dialog),
+                      ('Project SDK (Java version)…', '', self.project_sdk_popup), None,
                       ('Save All', 'Ctrl+S', self.save_all), ('Reload from Disk', '', self.reload_from_disk),
                       ('Close Tab', 'Ctrl+F4', lambda: self.close_tab(self.cur)), None, ('Exit', 'Ctrl+Q', self.action_exit)]),
             ('Edit', [('Undo', 'Ctrl+Z', lambda: self.edit('undo')), ('Redo', 'Alt+Shift+Z', lambda: self.edit('redo')), None,
@@ -535,6 +655,7 @@ class ActionsMixin:
                       ('Problems', 'Alt+6', lambda: self.toggle_bottom('Problems')), ('Build', 'Alt+0', lambda: self.toggle_bottom('Build')),
                       ('Find', 'Alt+3', lambda: self.toggle_bottom('Find')), ('TODO', 'Alt+2', lambda: self.toggle_bottom('TODO')),
                       ('Terminal', 'Alt+F12 / Alt+T', lambda: self.toggle_bottom('Terminal')),
+                      ('Debug', 'Alt+5', lambda: self.toggle_bottom('Debug')),
                       ('Claude', 'Alt+A', lambda: self.toggle_bottom('Claude')), None,
                       ('Hide Active Tool Window', 'Shift+Esc', self.hide_active_tool),
                       ('Wider Project View', '', lambda: setattr(self, 'project_w', min(self.W - 30, self.project_w + 4))),
@@ -563,7 +684,17 @@ class ActionsMixin:
             ('Build', [('Build Project', 'Ctrl+F9', self.action_build), ('Rebuild Project', '', self.action_build),
                        ('Clean (delete out/)', '', self.action_clean)]),
             ('Run', [('Run', 'Shift+F10 / F5', self.action_run), ('Run…', 'Alt+Shift+F10 / F6', self.choose_run_config),
+                     ('Debug', 'Shift+F9', self.action_debug), ('Debug…', 'Alt+Shift+F9', lambda: self.choose_run_config(debug=True)),
                      ('Rerun', 'Ctrl+F5', self.action_rerun), ('Stop', 'Ctrl+F2', self.action_stop), None,
+                     ('Resume Program', 'F9', lambda: self.debug_command('resume')),
+                     ('Pause Program', '', lambda: self.debug_command('pause')),
+                     ('Step Over', 'F8', lambda: self.debug_command('over')), ('Step Into', 'F7', lambda: self.debug_command('into')),
+                     ('Step Out', 'Shift+F8', lambda: self.debug_command('out')),
+                     ('Run to Cursor', 'Alt+F9', lambda: self.debug_command('cursor')),
+                     ('Evaluate Expression…', 'Alt+F8', self.evaluate_dialog), None,
+                     ('Toggle Breakpoint', 'Ctrl+F8', self.toggle_breakpoint),
+                     ('Breakpoint Condition…', '', self.edit_breakpoint_condition),
+                     ('View Breakpoints…', '', self.view_breakpoints), None,
                      ('Edit Configurations…', '', self.edit_configurations)]),
             ('Help', [('Keymap Reference', 'F1', self.show_keymap), ('Live Templates', '', self.show_templates_help), None,
                       ('Check for Updates…', '', lambda: self.check_updates(manual=True)),
@@ -678,6 +809,15 @@ class ActionsMixin:
 
     def tab_key(self):
         b = self.buf
+        if b.sel() is None and b.lang and not b.is_java:
+            from .languages import LIVE_TEMPLATES as LT
+            line = b.lines[b.row]
+            m = re.search(r'([\w$]+)$', line[:b.col])
+            if m and m.group(1) in LT.get(b.lang, {}):
+                s = b.col - len(m.group(1))
+                if s == 0 or not is_ident_char(line[s - 1]):
+                    codegen.insert_snippet(b, b.row, s, b.col, LT[b.lang][m.group(1)][1])
+                    return
         if b.sel() is None and b.is_java:
             line = b.lines[b.row]
             m = re.search(r'([\w$]+)$', line[:b.col])
@@ -695,7 +835,7 @@ class ActionsMixin:
     # ================================================================ completion
     def after_typing(self, ch):
         b = self.buf
-        if not b.is_java or not self.intel:
+        if not b.lang or not self.intel:
             self.completion = None
             return
         if is_ident_char(ch) or ch == '.':
@@ -765,7 +905,10 @@ class ActionsMixin:
         if item.kind == 'template':
             b.snapshot('edit')
             b.delete_range((row, start), (row, end))
-            self.expand_template(item.label, start, snapshot=False)
+            if b.is_java:
+                self.expand_template(item.label, start, snapshot=False)
+            else:
+                codegen.insert_snippet(b, row, start, start, item.template, snapshot=False)
             return
         text = item.insert
         after = line[end:]
@@ -1105,8 +1248,11 @@ class ActionsMixin:
 
     def file_structure(self):
         b = self.buf
+        if b and b.lang in ('c', 'cpp', 'python'):
+            self.file_structure_other(b)
+            return
         if not b or not b.is_java:
-            self.status('File structure is available for Java files')
+            self.status('File structure is available for source files')
             return
         info = javaparse.parse(b.text(), class_name(b.path))
         items = []
@@ -1122,6 +1268,44 @@ class ActionsMixin:
                 walk(nt, depth + 1)
         for t in info.types:
             walk(t, 0)
+        if not items:
+            self.status('No declarations found')
+            return
+
+        def pick(it):
+            self.nav_push()
+            b.move_to(*it.value)
+            b.top = max(0, b.row - 5)
+        self.popups.append(ListPopup('File Structure — %s' % b.name, items, pick, width=70))
+
+    def file_structure_other(self, b):
+        items = []
+        if b.lang == 'python':
+            rx = re.compile(r'^(\s*)(?:async\s+)?(def|class)\s+(\w+)\s*(\([^)]*\))?')
+            for i, l in enumerate(b.lines):
+                m = rx.match(l)
+                if m:
+                    depth = len(m.group(1)) // 4
+                    kind = 'class' if m.group(2) == 'class' else 'method'
+                    items.append(ListItem('  ' * depth + m.group(3) + (m.group(4) or '' if kind == 'method' else ''), '', (i, len(m.group(1))), kind))
+        else:
+            rx_fn = re.compile(r'^(?!\s*(?:return|else|if|while|for|switch)\b)([\w\s\*&:<>,~]*?)\b([\w:~]+)\s*\(([^;]*)\)\s*(?:const\s*)?(?:\{|$)')
+            rx_ty = re.compile(r'^\s*(?:typedef\s+)?(struct|class|union|enum)\s+(\w+)')
+            rx_def = re.compile(r'^\s*#\s*define\s+(\w+)')
+            for i, l in enumerate(b.lines):
+                if l.startswith((' ', '\t')) and not rx_ty.match(l):
+                    continue
+                m = rx_ty.match(l)
+                if m:
+                    items.append(ListItem(m.group(2), m.group(1), (i, l.find(m.group(2))), 'class'))
+                    continue
+                m = rx_def.match(l)
+                if m:
+                    items.append(ListItem(m.group(1), '#define', (i, l.find(m.group(1))), 'const'))
+                    continue
+                m = rx_fn.match(l)
+                if m and m.group(1).strip():
+                    items.append(ListItem('%s(%s)' % (m.group(2), ' '.join(m.group(3).split())), m.group(1).strip(), (i, l.find(m.group(2))), 'method'))
         if not items:
             self.status('No declarations found')
             return
@@ -1151,7 +1335,7 @@ class ActionsMixin:
 
     def goto_declaration(self):
         b = self.buf
-        if not b or not b.is_java or not self.intel:
+        if not b or not b.lang or not self.intel:
             return
         self.refresh_index(force=True)
         try:
@@ -1307,9 +1491,16 @@ class ActionsMixin:
         return self.project.main_source_roots()[0]
 
     def new_popup(self):
-        items = [ListItem('Java Class', '', 'class', 'class'), ListItem('File', '', 'file', 'file'),
+        lang = self.project.config.get('lang', 'java') if self.project else 'java'
+        items = [ListItem('Java Class', '', 'class', 'class'), ListItem('Python File', '.py', 'py', 'file'),
+                 ListItem('C Source File', '.c', 'c', 'file'), ListItem('C++ Source File', '.cpp', 'cpp', 'file'),
+                 ListItem('Header File', '.h', 'h', 'file'), ListItem('File', '', 'file', 'file'),
                  ListItem('Package / Directory', '', 'dir', 'dir')]
-        acts = {'class': self.new_class_dialog, 'file': self.new_file_dialog, 'dir': self.new_dir_dialog}
+        first = {'java': 'class', 'python': 'py', 'c': 'c', 'cpp': 'cpp'}.get(lang, 'class')
+        items.sort(key=lambda it: it.value != first)
+        acts = {'class': self.new_class_dialog, 'file': self.new_file_dialog, 'dir': self.new_dir_dialog,
+                'py': lambda: self.new_file_dialog('.py'), 'c': lambda: self.new_file_dialog('.c'),
+                'cpp': lambda: self.new_file_dialog('.cpp'), 'h': lambda: self.new_file_dialog('.h')}
         self.popups.append(ListPopup('New', items, lambda it: acts[it.value](), filterable=False, width=36))
 
     def new_class_dialog(self):
@@ -1357,22 +1548,30 @@ class ActionsMixin:
         where = pkg or rel(d, self.project.root)
         self.popups.append(InputDialog('New Java Class in %s' % where, [Field('Name (com.example.Foo allowed):', ''), Field('Kind:', choices=kinds)], ok, width=56))
 
-    def new_file_dialog(self):
+    def new_file_dialog(self, ext=''):
         d = self.selected_dir()
 
         def ok(vals):
             name = vals[0].strip()
             if not name or name.startswith('/') or '..' in name.split('/'):
                 return 'Enter a file name'
+            if ext and not name.endswith(ext):
+                name += ext
             path = os.path.join(d, name)
             if os.path.exists(path):
                 return 'Already exists'
             os.makedirs(os.path.dirname(path), exist_ok=True)
-            open(path, 'w', encoding='utf-8').close()
+            stem = os.path.splitext(os.path.basename(path))[0]
+            starter = {'.py': '', '.c': '#include <stdio.h>\n\n', '.cpp': '#include <iostream>\n\n',
+                       '.h': '#ifndef %s_H\n#define %s_H\n\n\n\n#endif\n' % (stem.upper(), stem.upper())}.get(
+                os.path.splitext(path)[1], '')
+            with open(path, 'w', encoding='utf-8') as f:
+                f.write(starter)
             self.project.invalidate_tree()
             self.project.reveal(path)
             self.open_file(path)
-        self.popups.append(InputDialog('New File in %s' % (rel(d, self.project.root)), [Field('File name:', '')], ok, width=56))
+        title = {'.py': 'New Python File', '.c': 'New C Source File', '.cpp': 'New C++ Source File', '.h': 'New Header File'}.get(ext, 'New File')
+        self.popups.append(InputDialog('%s in %s' % (title, rel(d, self.project.root)), [Field('File name:', '')], ok, width=56))
 
     def new_dir_dialog(self):
         d = self.selected_dir()
@@ -1467,6 +1666,9 @@ class ActionsMixin:
         if tab == 'Claude':
             self.claude_key(k)
             return
+        if tab == 'Debug':
+            self.debug_key(k)
+            return
         items = self.lists.get(tab, [])
         page = max(1, self.r_bottom[2] - 2)
         sel = self.list_sel.get(tab, 0)
@@ -1540,6 +1742,11 @@ class ActionsMixin:
             self.run_history.append(text)
 
     # ================================================================ diagnostics
+    def open_source_texts(self):
+        """Current text of every open C/C++/Python buffer (for on-the-fly checks)."""
+        return {b.path: '\n'.join(list(b.lines)) for b in list(self.buffers)
+                if b.path and b.lang in ('c', 'cpp', 'python')}
+
     def unsaved_java_texts(self):
         return {b.path: '\n'.join(list(b.lines)) for b in list(self.buffers) if b.is_java and b.modified and b.path}
 
@@ -1549,7 +1756,8 @@ class ActionsMixin:
             by.setdefault(d.path, []).append(d)
         self.diagnostics = by
         self.analysis_ms = ms
-        self._analyzed = set(self.project.java_files()) if self.project else set()
+        self._analyzed = (set(self.project.java_files()) if self.project else set()) | \
+            {b.path for b in self.buffers if b.lang}
         for b in self.buffers:
             b.diags = by.get(b.path, [])
         self.rebuild_problems()
@@ -1665,8 +1873,13 @@ class ActionsMixin:
         t = cands[0]
         return (info.package + '.' if info.package else '') + t.binary
 
-    def action_run(self):
+    def action_run(self, debug=False):
         if not self.project:
+            return
+        from .languages import has_main
+        b = self.buf
+        if b and b.path and b.lang in ('c', 'cpp', 'python') and (b.lang == 'python' or has_main(b.text(), b.lang)):
+            self.run_config_now(self.project.ensure_file_config(b.path, b.lang), debug=debug)
             return
         self.refresh_index(force=True)
         main = self.current_file_main()
@@ -1679,13 +1892,13 @@ class ActionsMixin:
                 mains = self.project.main_classes()
                 if len(mains) == 1:
                     rc = self.project.ensure_run_config(mains[0][0])
-                elif mains:
-                    self.choose_run_config()
+                elif mains or self.project.runnable_files(limit=1):
+                    self.choose_run_config(debug=debug)
                     return
                 else:
-                    self.status('No runnable class found (needs main() or extends SuperKarel)', error=True)
+                    self.status('Nothing to run: open a file with main() (Java/C/C++) or a Python script', error=True)
                     return
-        self.run_config_now(rc)
+        self.run_config_now(rc, debug=debug)
 
     def run_type_from_gutter(self, tp):
         b = self.buf
@@ -1693,16 +1906,21 @@ class ActionsMixin:
         main = (info.package + '.' if info.package else '') + tp.binary
         self.run_config_now(self.project.ensure_run_config(main))
 
-    def choose_run_config(self):
+    def choose_run_config(self, debug=False):
+        from .languages import LANG_NAMES
         self.refresh_index(force=True)
         items = []
         names = set()
         for rc in self.project.config['run_configs']:
-            names.add(rc['main'])
-            items.append(ListItem(rc['name'], rc['main'], ('rc', rc['name']), 'run'))
+            target = rc.get('main') or rc.get('file', '')
+            names.add(target)
+            items.append(ListItem(rc['name'], '%s · %s' % (LANG_NAMES.get(rc.get('lang', 'java')), target), ('rc', rc['name']), 'run'))
         for binary, f, t in self.project.main_classes():
             if binary not in names:
-                items.append(ListItem(binary.rsplit('.', 1)[-1], binary, ('main', binary), 'run'))
+                items.append(ListItem(binary.rsplit('.', 1)[-1], 'Java · ' + binary, ('main', binary), 'run'))
+        for f, lang in self.project.runnable_files():
+            if rel(f, self.project.root) not in names:
+                items.append(ListItem(os.path.basename(f), '%s · %s' % (LANG_NAMES[lang], rel(f, self.project.root)), ('file', (f, lang)), 'run'))
         items.append(ListItem('Edit Configurations…', '', ('edit', None), 'action'))
 
         def pick(it):
@@ -1710,11 +1928,16 @@ class ActionsMixin:
             if kind == 'edit':
                 self.edit_configurations()
                 return
-            rc = self.project.run_config(v) if kind == 'rc' else self.project.ensure_run_config(v)
+            if kind == 'rc':
+                rc = self.project.run_config(v)
+            elif kind == 'file':
+                rc = self.project.ensure_file_config(*v)
+            else:
+                rc = self.project.ensure_run_config(v)
             self.project.config['selected'] = rc['name']
             self.project.save_config()
-            self.run_config_now(rc)
-        self.popups.append(ListPopup('Run', items, pick, width=70))
+            self.run_config_now(rc, debug=debug)
+        self.popups.append(ListPopup('Debug' if debug else 'Run', items, pick, width=80))
 
     def edit_configurations(self):
         rc = self.project.run_config()
@@ -1743,13 +1966,137 @@ class ActionsMixin:
             Field('Program arguments:', rc.get('args', '')), Field('VM options:', rc.get('vm', ''))], ok, width=70,
             hint='Working directory: project root. Classpath: out/production, resources, *.jar in project root and lib/'))
 
-    def run_config_now(self, rc):
+    def run_config_now(self, rc, debug=False):
         if self.run_session and self.run_session.alive:
             self.run_session.stop()
+        if getattr(self, 'debug', None) and self.debug.active:
+            self.debug.stop()
         self.last_run_config = rc['name']
-        self.action_build(then=lambda: self.start_run(rc))
+        lang = rc.get('lang', 'java')
+        then = (lambda: self.start_debug(rc)) if debug else (lambda: self.start_run(rc))
+        if lang == 'java':
+            self.action_build(then=then)
+        elif lang in ('c', 'cpp'):
+            self.build_c(rc, then)
+        else:
+            self.save_all(quiet=True)
+            then()
+
+    def rc_file(self, rc):
+        return os.path.join(self.project.root, rc['file'])
+
+    def c_exe_path(self, rc):
+        stem = os.path.splitext(os.path.basename(rc['file']))[0]
+        return os.path.join(self.project.root, 'out', 'build', stem)
+
+    def build_c(self, rc, then=None):
+        """Compile a C/C++ program (main file + helper sources from its folder) with debug info."""
+        from .languages import c_build_command, parse_gcc_output, INSTALL, LANG_NAMES
+        import threading
+        lang = rc['lang']
+        src = self.rc_file(rc)
+        exe = self.c_exe_path(rc)
+        cmd = c_build_command(src, lang, exe, self.project.config)
+        if cmd is None:
+            self.status('No %s compiler found. Install it: %s' % (LANG_NAMES[lang], INSTALL[lang]), error=True)
+            return
+        if self.build_running:
+            return
+        self.save_all(quiet=True)
+        self.build_running = True
+        os.makedirs(os.path.dirname(exe), exist_ok=True)
+        self.status('Compiling %s…' % os.path.basename(src))
+        project = self.project
+
+        def work():
+            import time as _t
+            t0 = _t.time()
+            try:
+                r = subprocess.run(cmd, capture_output=True, text=True, cwd=os.path.dirname(src), timeout=300)
+                out, ok = r.stderr + r.stdout, r.returncode == 0
+            except (OSError, subprocess.TimeoutExpired) as e:
+                out, ok = str(e), False
+            ms = int((_t.time() - t0) * 1000)
+            self.post(lambda: project is self.project and self.c_build_done(ok, out, ms, cmd, then))
+        threading.Thread(target=work, daemon=True).start()
+
+    def c_build_done(self, ok, output, ms, cmd, then):
+        from .languages import parse_gcc_output
+        from .javatools import Diagnostic
+        self.build_running = False
+        root = self.project.root
+        diags = [Diagnostic(sev, p, row, col, 1, msg) for p, row, col, sev, msg in parse_gcc_output(output)]
+        nerr = sum(1 for d in diags if d.is_error)
+        items = [([('$ ', 'dim', ''), (' '.join(shlex.quote(c) for c in cmd), 'dim', '')], None)]
+        if ok:
+            items.append(([('✓ ', 'green', 'b'), ('Compiled in %.1f s' % (ms / 1000.0), 'fg', ''),
+                           ('  (%d warning%s)' % (len(diags), '' if len(diags) == 1 else 's') if diags else '', 'warning', '')], None))
+        else:
+            items.append(([('✖ ', 'red', 'b'), ('Compilation failed: %d error%s' % (nerr, '' if nerr == 1 else 's'), 'red', '')], None))
+        for d in diags:
+            items.append(([('  %s ' % ('●' if d.is_error else '▲'), 'red' if d.is_error else 'warning', ''),
+                           ('%s:%d:%d  ' % (rel(d.path, root), d.row + 1, d.col + 1), 'link', 'u'), (d.message, 'fg', '')],
+                          (d.path, d.row, d.col)))
+        if not ok and not diags:
+            for line in output.strip().splitlines()[-12:]:
+                items.append(([('  ' + line, 'red', '')], None))
+        self.lists['Build'] = items
+        self.project.invalidate_tree()
+        if ok:
+            self.status('Compiled in %.1f s' % (ms / 1000.0))
+            if then:
+                then()
+        else:
+            self.status('Compilation failed: %d error(s)' % nerr, error=True)
+            self.list_sel['Build'] = 2 if len(items) > 2 else 0
+            self.show_bottom('Build', focus=False)
+
+    def program_command(self, rc):
+        """(argv, cwd, env) to run a C/C++/Python configuration."""
+        from .languages import python_exe, INSTALL
+        args = shlex.split(rc.get('args', ''))
+        vm = shlex.split(rc.get('vm', ''))
+        src = self.rc_file(rc)
+        env = dict(os.environ)
+        if rc['lang'] == 'python':
+            py = python_exe()
+            if not py:
+                raise RuntimeError('python3 not found: ' + INSTALL['python'])
+            env['PYTHONUNBUFFERED'] = '1'
+            env['PYTHONIOENCODING'] = 'utf-8'
+            paths = [self.project.root] + [r for r in self.project.source_roots() if r != self.project.root]
+            env['PYTHONPATH'] = os.pathsep.join(paths + ([env['PYTHONPATH']] if env.get('PYTHONPATH') else []))
+            return [py, '-u'] + vm + [src] + args, os.path.dirname(src), env
+        return [self.c_exe_path(rc)] + args, os.path.dirname(src), env
 
     def start_run(self, rc):
+        if self.debug and not self.debug.active:
+            self.debug = None
+        if rc.get('lang', 'java') != 'java':
+            try:
+                cmd, cwd, env = self.program_command(rc)
+                vm = []
+            except (RuntimeError, ValueError) as e:
+                self.status(str(e), error=True)
+                return
+            from .javatools import Console
+            self.run_console = Console()
+            self.run_console.write(' '.join(shlex.quote(c) for c in cmd) + '\n', 'sys')
+            self.run_input = ''
+            self.run_scroll = 0
+
+            def exited_other(sess):
+                if sess is self.run_session:
+                    self.status('Process finished with exit code %d' % sess.exit_code, error=sess.exit_code != 0)
+            self.run_session = RunSession(self, cmd, cwd, self.run_console, exited_other, env=env)
+            try:
+                self.run_session.start()
+            except OSError as e:
+                self.run_console.write('Cannot start: %s\n' % e, 'err')
+                return
+            self.show_bottom('Run', focus=True)
+            self.status('Running %s' % rc['name'])
+            return
         jb = java_bin()
         if not jb:
             self.status('java executable not found', error=True)
@@ -1782,12 +2129,321 @@ class ActionsMixin:
         self.show_bottom('Run', focus=True)
         self.status('Running %s' % rc['name'])
 
+    def java_command(self, rc, debug=False):
+        jb = java_bin()
+        if not jb:
+            raise RuntimeError('java executable not found')
+        vm = shlex.split(rc.get('vm', ''))
+        args = shlex.split(rc.get('args', ''))
+        agent = ['-agentlib:jdwp=transport=dt_socket,server=y,suspend=y,address=127.0.0.1:0'] if debug else []
+        cmd = [jb] + agent + vm + (['--enable-preview'] if self.project.preview else []) + \
+            ['-Dfile.encoding=UTF-8', '-Dstdout.encoding=UTF-8', '-Dstderr.encoding=UTF-8',
+             '-cp', self.project.run_classpath(), rc['main']] + args
+        return cmd, self.project.root, None
+
     def action_stop(self):
-        if self.run_session and self.run_session.alive:
+        if self.debug and self.debug.active:
+            self.debug.stop()
+            self.status('Stopping the debugged program…')
+        elif self.run_session and self.run_session.alive:
             self.run_session.stop()
             self.status('Stopping…')
         else:
             self.status('Nothing is running')
+
+    # ================================================================ debugger
+    def action_debug(self):
+        self.action_run(debug=True)
+
+    def start_debug(self, rc):
+        from .debugger import DebugSession, JavaBackend, PythonBackend, GdbBackend, DebugError
+        from .languages import INSTALL
+        lang = rc.get('lang', 'java')
+        try:
+            if lang == 'java':
+                cmd, cwd, env = self.java_command(rc, debug=True)
+                backend = JavaBackend(self, rc)
+            elif lang == 'python':
+                cmd, cwd, env = self.program_command(rc)
+                backend = PythonBackend(self, rc)
+            else:
+                if not shutil.which('gdb'):
+                    self.status('C/C++ debugging needs gdb: %s' % INSTALL['gdb'], error=True)
+                    return
+                cmd, cwd, env = self.program_command(rc)
+                backend = GdbBackend(self, rc)
+        except (RuntimeError, ValueError) as e:
+            self.status(str(e), error=True)
+            return
+        from .javatools import Console
+        console = Console()
+        self.run_console = console
+        self.run_input = ''
+        self.run_scroll = 0
+        console.write('Debugging: ' + ' '.join(shlex.quote(c) for c in cmd) + '\n', 'sys')
+        session = DebugSession(self, backend)
+        self.debug = session
+        session.pane = 'console'
+
+        def exited(prog):
+            if self.debug is session:
+                session.on_terminated(prog.exit_code)
+        try:
+            self.run_session = backend.launch(cmd, cwd, console, env, exited)
+        except (DebugError, OSError) as e:
+            self.debug = None
+            self.status('Cannot start the debugger: %s' % e, error=True)
+            return
+        self.show_bottom('Debug', focus=False)
+        self.status('Debugging %s — F8 step over, F7 step into, F9 resume, Ctrl+F2 stop' % rc['name'])
+
+    def debug_suspended(self, s):
+        if s is not self.debug:
+            return
+        if s.pane == 'console':
+            s.pane = 'vars'
+        loc = s.location
+        if loc and os.path.isfile(loc[0]):
+            keep = self.focus
+            b = self.open_file(loc[0], focus=False, push=False)
+            self.focus = keep
+            if b:
+                th = self.text_rect[2] or 20
+                if not (b.top <= loc[1] < b.top + th):
+                    b.top = max(0, loc[1] - th // 3)
+                if self.focus != 'bottom':
+                    b.move_to(loc[1], len(b.lines[loc[1]]) - len(b.lines[loc[1]].lstrip()) if loc[1] < len(b.lines) else 0)
+                self.follow_caret = False
+        where = '%s:%d' % (os.path.basename(loc[0]), loc[1] + 1) if loc else 'a location without sources'
+        what = {'breakpoint': 'Breakpoint hit', 'step': 'Stepped', 'exception': 'Exception',
+                'pause': 'Paused'}.get(s.reason, 'Paused')
+        self.status('⏸ %s at %s%s' % (what, where, (' — ' + s.desc) if s.desc else ''), error=s.reason == 'exception')
+        self.show_bottom('Debug', focus=self.focus == 'bottom')
+
+    def debug_terminated(self, s, code):
+        if code is not None:
+            self.status('Debugger: process finished with exit code %s' % code, error=bool(code))
+        self.dirty = True
+
+    def debug_command(self, cmd):
+        s = self.debug
+        if not s or not s.active:
+            self.status('No debug session — start one with Shift+F9')
+            return
+        if cmd == 'resume':
+            s.resume()
+        elif cmd in ('over', 'into', 'out'):
+            if not s.suspended:
+                self.status('The program is running — pause it or wait for a breakpoint')
+                return
+            s.step(cmd)
+        elif cmd == 'pause':
+            s.pause()
+        elif cmd == 'cursor':
+            b = self.buf
+            if b and b.path:
+                s.run_to(b.path, b.row)
+
+    def key_f9(self):
+        if self.debug and self.debug.active:
+            self.debug_command('resume')
+        else:
+            self.action_build()
+
+    # ---------------------------------------------------------------- breakpoints
+    def all_breakpoints(self, langs):
+        from .languages import lang_of
+        if isinstance(langs, str):
+            langs = (langs,)
+        res = []
+        for path, rows in self.breakpoints.items():
+            if lang_of(path, self.project.config.get('lang') if self.project else None) in langs:
+                res += [((path, row), cond) for row, cond in sorted(rows.items())]
+        return res
+
+    def toggle_breakpoint(self, row=None, b=None):
+        b = b or self.buf
+        if not b or not b.path or not b.lang:
+            self.status('Breakpoints can be set in Java, C, C++ and Python files')
+            return
+        row = b.row if row is None else row
+        bps = self.breakpoints.setdefault(b.path, {})
+        live = self.debug and self.debug.active
+        if row in bps:
+            del bps[row]
+            if live:
+                self.debug.remove_breakpoint(b.path, row)
+        else:
+            bps[row] = ''
+            if live:
+                self.debug.set_breakpoint(b.path, row, '')
+        if not bps:
+            self.breakpoints.pop(b.path, None)
+
+    def edit_breakpoint_condition(self):
+        b = self.buf
+        if not b or not b.path or not b.lang:
+            return
+        row = b.row
+        cur = self.breakpoints.get(b.path, {}).get(row, '')
+
+        def ok(vals):
+            cond = vals[0].strip()
+            self.breakpoints.setdefault(b.path, {})[row] = cond
+            if self.debug and self.debug.active:
+                self.debug.set_breakpoint(b.path, row, cond)
+            self.status('Breakpoint at line %d%s' % (row + 1, (' when ' + cond) if cond else ''))
+        self.popups.append(InputDialog('Breakpoint condition — %s:%d' % (b.name, row + 1),
+                                       [Field('Suspend only when this expression is true (empty = always):', cur)], ok, width=70,
+                                       hint='Examples: i == 5   ·   name.equals("Bob")   ·   x > 10 && y < 0'))
+
+    def view_breakpoints(self):
+        items = []
+        root = self.project.root if self.project else ''
+        for (path, row), cond in self.all_breakpoints(('java', 'c', 'cpp', 'python')):
+            try:
+                with open(path, encoding='utf-8', errors='replace') as f:
+                    text = f.read().split('\n')[row].strip()
+            except (OSError, IndexError):
+                text = ''
+            items.append(ListItem('%s:%d' % (rel(path, root), row + 1), (('if ' + cond + '  ') if cond else '') + text[:60],
+                                  ('go', path, row), 'error'))
+        if not items:
+            self.status('No breakpoints. Toggle one with Ctrl+F8 or by clicking the gutter left of the line number.')
+            return
+        items.append(ListItem('Remove all breakpoints', '', ('clear', None, None), 'action'))
+        items.append(ListItem('Break on uncaught exceptions: %s' % ('ON' if self.break_on_exceptions else 'off'), '',
+                              ('exc', None, None), 'action'))
+
+        def pick(it):
+            kind, path, row = it.value
+            if kind == 'go':
+                self.open_file(path, row, 0)
+            elif kind == 'clear':
+                if self.debug and self.debug.active:
+                    for (p, r), _ in self.all_breakpoints(('java', 'c', 'cpp', 'python')):
+                        self.debug.remove_breakpoint(p, r)
+                self.breakpoints.clear()
+            else:
+                self.break_on_exceptions = not self.break_on_exceptions
+        self.popups.append(ListPopup('Breakpoints', items, pick, width=90))
+
+    def shift_breakpoints(self, path, row, delta):
+        bps = self.breakpoints.get(path)
+        if not bps or not delta:
+            return
+        new = {}
+        for r, cond in bps.items():
+            if r > row:
+                nr = r + delta
+                if nr <= row:
+                    nr = row
+                new[nr] = cond
+            else:
+                new[r] = cond
+        self.breakpoints[path] = new
+
+    def resolve_source(self, src):
+        """Debugger source path (e.g. com/example/Main.java) -> absolute file in the project."""
+        if not src:
+            return None
+        if os.path.isabs(src) and os.path.isfile(src):
+            return os.path.realpath(src)
+        if self.project:
+            for r in self.project.source_roots():
+                p = os.path.join(r, src)
+                if os.path.isfile(p):
+                    return os.path.realpath(p)
+            base = os.path.basename(src)
+            for f in self.project.java_files():
+                if f.endswith(os.sep + src) or os.path.basename(f) == base:
+                    return f
+        return None
+
+    def evaluate_dialog(self):
+        s = self.debug
+        if not s or not s.suspended:
+            self.status('Evaluate Expression works while the program is paused (breakpoint or step)')
+            return
+        b = self.buf
+        init = b.sel_text() if b and b.sel() and '\n' not in b.sel_text() else ''
+        if not init and b:
+            ws, we = word_bounds(b.lines[b.row], b.col)
+            init = b.lines[b.row][ws:we]
+
+        def ok(vals):
+            expr = vals[0].strip()
+            if not expr:
+                return 'Enter an expression'
+            v = s.evaluate(expr)
+
+            def watch():
+                s.watches.append(expr)
+                s.eval_watches()
+                s.pane = 'vars'
+                self.show_bottom('Debug')
+            msg = ('%s\n= %s' % (expr, v.value)) + (('   (%s)' % v.type) if v.type and not v.error else '')
+            self.popups.append(ConfirmDialog('Evaluate' if not v.error else 'Cannot evaluate', msg,
+                                             [('Add to Watches', watch), ('Close', None)], default=1 if v.error else 0))
+        self.popups.append(InputDialog('Evaluate Expression', [Field('Expression (in the selected frame):', init)], ok, width=70,
+                                       hint='Variables, fields, method calls, arithmetic, comparisons: list.size() > 2 && x != 0'))
+
+    def debug_key(self, k):
+        s = self.debug
+        if s is None:
+            if k == 'Enter':
+                self.action_debug()
+            return
+        if k == 'Tab':
+            s.pane = {'frames': 'vars', 'vars': 'console', 'console': 'frames'}[s.pane]
+            return
+        if s.pane == 'console':
+            self.console_key(k)
+            return
+        if s.pane == 'frames':
+            n = len(s.frames)
+            if k == 'Up':
+                s.sel['frames'] = max(0, s.sel['frames'] - 1)
+            elif k == 'Down':
+                s.sel['frames'] = min(n - 1, s.sel['frames'] + 1)
+            elif k in ('Enter', 'Right', ' '):
+                s.select_frame(s.sel['frames'])
+                f = s.current_frame()
+                if f and f.path and os.path.isfile(f.path):
+                    keep = self.focus
+                    self.open_file(f.path, max(0, f.line - 1), 0, focus=False, push=False)
+                    self.focus = keep
+            return
+        rows = s.flat_vars()
+        i = s.sel['vars']
+        if k == 'Up':
+            s.sel['vars'] = max(0, i - 1)
+        elif k == 'Down':
+            s.sel['vars'] = min(len(rows) - 1, i + 1)
+        elif k == 'PgUp':
+            s.sel['vars'] = max(0, i - 10)
+        elif k == 'PgDn':
+            s.sel['vars'] = min(len(rows) - 1, i + 10)
+        elif rows and 0 <= i < len(rows):
+            v = rows[i]
+            if k in ('Enter', 'Right', ' '):
+                if v.has_children and not v.expanded or k == 'Enter':
+                    s.toggle(v)
+            elif k == 'Left':
+                if v.expanded:
+                    v.expanded = False
+                else:
+                    for j in range(i - 1, -1, -1):
+                        if rows[j].depth < v.depth:
+                            s.sel['vars'] = j
+                            break
+            elif k == 'Del' and v in s.watch_vals:
+                idx = s.watch_vals.index(v)
+                del s.watches[idx]
+                del s.watch_vals[idx]
+            elif k == 'C-c':
+                self.clipboard.set(v.value)
+                self.status('Copied value of %s' % v.name)
 
     def action_rerun(self):
         rc = self.project.run_config(self.last_run_config) if self.last_run_config else None
@@ -1799,6 +2455,23 @@ class ActionsMixin:
     # ================================================================ code actions
     def quick_fix(self):
         b = self.buf
+        if b and b.lang in ('c', 'cpp', 'python'):
+            acts = []
+            here = sorted([d for d in b.diags if d.row == b.row], key=lambda d: (not d.is_error, abs(d.col - b.col)))
+            if here:
+                d0 = here[0]
+                acts.append(ListItem('✦ Ask Claude: explain this %s and how to fix it' % ('error' if d0.is_error else 'warning'), '',
+                                     lambda: self.ask_claude('Explain this %s and how to fix it: %s' % (
+                                         'error' if d0.is_error else 'warning', d0.message)), 'bulb'))
+                acts.append(ListItem('✦ Ask Claude to fix it in the code', '',
+                                     lambda: self.ask_claude('Fix this problem in the file: %s' % d0.message), 'bulb'))
+            if b.sel():
+                acts.append(ListItem('✦ Ask Claude about the selected code', '', lambda: self.ask_claude(), 'bulb'))
+            if not acts:
+                self.status('No intentions available here')
+                return
+            self.popups.append(ListPopup('Intention actions', acts, lambda it: it.value(), anchor=self.caret_anchor(), width=60))
+            return
         if not b or not b.is_java:
             return
         self.refresh_index(force=True)
@@ -2093,7 +2766,10 @@ class ActionsMixin:
 
     def reformat_code(self):
         b = self.buf
-        if not b or not b.is_java:
+        if b and b.lang == 'python':
+            self.status('Reformat is not available for Python (indentation is the syntax); use Tab / Shift+Tab')
+            return
+        if not b or b.lang not in ('java', 'c', 'cpp'):
             return
         s = b.sel()
         if s:
@@ -2124,7 +2800,7 @@ class ActionsMixin:
             self.status('Cannot rename a keyword')
             return
         self.refresh_index(force=True)
-        is_class = old[:1].isupper() and old in self.project.index
+        is_class = b.is_java and old[:1].isupper() and old in self.project.index
 
         def ok(vals):
             new = vals[0].strip()
@@ -2142,7 +2818,7 @@ class ActionsMixin:
                                        hint='Classes are renamed in the whole project; other symbols in this file.'))
 
     def _rename_in_buffer(self, b, old, new):
-        new_lines, n = rename_tokens(b.lines, old, new)
+        new_lines, n = rename_tokens(b.lines, old, new, b.lang or 'java')
         if n:
             b.snapshot('edit')
             line_before = b.lines[b.row]
@@ -2203,17 +2879,25 @@ class ActionsMixin:
         bufs = {x.path: x for x in self.buffers}
         items = []
         root = self.project.root
-        files = self.project.java_files()
+        lang = b.lang or 'java'
+        if lang == 'java':
+            files = self.project.java_files()
+        else:
+            from .languages import EXTS
+            exts = EXTS['c'] + EXTS['cpp'] if lang in ('c', 'cpp') else EXTS[lang]
+            files = self.project.walk_files(None, exts, limit=2000)
         if b.path and b.path not in files:
             files.append(b.path)
+        from .languages import lang_of
         for f in files:
             lines = bufs[f].lines if f in bufs else read_lines(f)
             state = NORMAL
+            flang = lang_of(f) or lang
             for i, line in enumerate(lines):
-                toks, st2 = tokenize(line, state)
+                toks, st2 = tokenize(line, state, flang)
                 state = st2
                 for ts, te, k in toks:
-                    if k in ('ident', 'call', 'method_decl', 'constant', 'field') and line[ts:te] == word:
+                    if k in ('ident', 'call', 'method_decl', 'constant', 'field', 'self', 'builtin') and line[ts:te] == word:
                         items.append(([('%s:%d  ' % (rel(f, root), i + 1), 'link', ''), (line[:ts].lstrip(), 'fg', ''),
                                        (word, 'match', 'b'), (line[te:].rstrip()[:200], 'fg', '')], (f, i, ts)))
         self.lists['Find'] = items
@@ -2307,7 +2991,18 @@ class ActionsMixin:
             parts.append('Compiler messages:\n' + '\n'.join('- line %d: %s: %s' % (d.row + 1, d.severity.lower(), d.message.replace('\n', ' ')) for d in here[:8]))
         if b.modified:
             parts.append('(The file has unsaved changes; the code above is the current editor content.)')
-        if self.project:
+        if self.project and b.lang in ('c', 'cpp', 'python'):
+            from .languages import c_build_command, python_exe, has_main
+            p = self.project
+            if b.lang == 'python':
+                parts.append('Run: %s -u %s   (working directory: the script folder)' % (python_exe() or 'python3', rel(b.path, p.root)))
+            elif has_main(b.text(), b.lang):
+                exe = os.path.join(p.root, 'out', 'build', os.path.splitext(b.name)[0])
+                cmd = c_build_command(b.path, b.lang, exe, p.config)
+                if cmd:
+                    parts.append('Build: ' + ' '.join(shlex.quote(rel(c, p.root) if c.startswith(p.root) else c) for c in cmd))
+                    parts.append('Run: ' + rel(exe, p.root))
+        elif self.project:
             p = self.project
             cp = p.compile_classpath()
             if getattr(self, 'jdk', None):
@@ -2634,10 +3329,19 @@ class ActionsMixin:
             'Alt+Left/Right\tPrevious / next editor tab',
             'Ctrl+F4\tClose tab',
             '',
+            '# Debugger (Java, C, C++, Python)',
+            'Shift+F9\tDebug current file / configuration',
+            'Ctrl+F8, gutter click\tToggle breakpoint (Run > Breakpoint Condition… for conditions)',
+            'F8 / F7 / Shift+F8\tStep over / into / out',
+            'F9\tResume (builds when not debugging)',
+            'Alt+F9\tRun to cursor',
+            'Alt+F8\tEvaluate expression (add to watches)',
+            'Alt+5\tDebug window: Tab switches Frames / Variables / Console',
+            '',
             '# Build & run',
             'Shift+F10 or F5\tRun current file (main or Karel program)',
             'Alt+Shift+F10 or F6\tChoose what to run',
-            'Ctrl+F9 or F9\tBuild project',
+            'Ctrl+F9\tBuild project',
             'Ctrl+F5\tRerun',
             'Ctrl+F2\tStop',
             '',
@@ -2685,14 +3389,14 @@ def read_lines(path):
         return []
 
 
-def rename_tokens(lines, old, new):
+def rename_tokens(lines, old, new, lang='java'):
     out = []
     n = 0
     state = NORMAL
     for line in lines:
-        toks, st2 = tokenize(line, state)
+        toks, st2 = tokenize(line, state, lang)
         state = st2
-        hits = [(s, e) for s, e, k in toks if k in ('ident', 'call', 'method_decl', 'constant', 'field') and line[s:e] == old]
+        hits = [(s, e) for s, e, k in toks if k in ('ident', 'call', 'method_decl', 'constant', 'field', 'self') and line[s:e] == old]
         if hits:
             parts = []
             last = 0

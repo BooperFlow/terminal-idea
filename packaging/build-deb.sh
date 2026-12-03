@@ -15,7 +15,7 @@ rm -rf "$PKG" && mkdir -p "$PKG/DEBIAN" "$PKG/usr/bin" "$PKG/usr/share/terminal-
 
 cp -r "$ROOT/tidea" "$PKG/usr/share/terminal-idea/"
 find "$PKG" -name '__pycache__' -prune -exec rm -rf {} +
-"${JAVAC[@]}" --release 17 -nowarn -d "$PKG/usr/share/terminal-idea/tidea/java/classes" "$ROOT/tidea/java/IdeaHelper.java"
+"${JAVAC[@]}" --release 17 -nowarn -d "$PKG/usr/share/terminal-idea/tidea/java/classes" "$ROOT/tidea/java/IdeaHelper.java" "$ROOT/tidea/java/IdeaDebugger.java"
 install -m 755 "$ROOT/packaging/deb/tidea" "$PKG/usr/bin/tidea"
 install -m 644 "$ROOT/packaging/terminal-idea.desktop" "$PKG/usr/share/applications/terminal-idea.desktop"
 install -m 644 "$ROOT/packaging/terminal-idea.svg" "$PKG/usr/share/icons/hicolor/scalable/apps/terminal-idea.svg"
@@ -37,17 +37,18 @@ Section: devel
 Priority: optional
 Architecture: all
 Depends: python3 (>= 3.8), openjdk-25-jdk-headless | java-sdk-headless
-Recommends: openjdk-25-jdk-headless, openjdk-25-jre, zenity | kdialog, xclip | wl-clipboard
-Suggests: git
+Recommends: openjdk-25-jdk-headless, openjdk-25-jre, gdb, python3-pyflakes, python3-jedi, zenity | kdialog, xclip | wl-clipboard
+Suggests: gcc, g++, git
 Installed-Size: $(du -sk "$PKG" | cut -f1)
 Maintainer: BooperFlow <357369894+BooperFlow@users.noreply.github.com>
 Homepage: https://github.com/BooperFlow/terminal-idea
-Description: IntelliJ-style Java IDE that runs in the terminal
+Description: IntelliJ-style IDE for Java, C, C++ and Python in the terminal
  Project view, tabs, Darcula highlighting, on-the-fly javac error analysis,
  type-aware completion with auto-import, live/postfix templates, quick fixes,
- Generate, Rename, Reformat, run with console input, built-in terminal,
- Java 25 compact source files and Karel support. Uses the system python3
- (curses) and the system JDK.
+ Generate, Rename, Reformat, run with console input, a debugger (JDI, gdb,
+ Python bdb) with breakpoints, stepping, variables and watches, built-in
+ terminal, Claude integration, Java 25 compact source files and Karel.
+ Uses the system python3 (curses), JDK, gcc/g++ and gdb.
 CONTROL
 
 dpkg-deb --root-owner-group --build "$PKG" "$OUT" >/dev/null

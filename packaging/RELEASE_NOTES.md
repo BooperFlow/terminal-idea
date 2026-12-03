@@ -1,4 +1,4 @@
-Terminal IDEA — IntelliJ-style Java IDE that runs in a terminal.
+Terminal IDEA — IntelliJ-style IDE for Java, C, C++ and Python that runs in a terminal.
 
 ## Debian / Ubuntu (recommended, ~100 KB)
 
@@ -16,6 +16,15 @@ repository, so later versions arrive with `sudo apt upgrade`.
 chmod +x Terminal_IDEA-x86_64.AppImage && ./Terminal_IDEA-x86_64.AppImage --install
 ```
 Bundles Python and Java 25 but prefers a system JDK when one is installed; updates itself from these releases.
+
+### 1.4.0
+- **Debugger** for Java (JDI), C/C++ (gdb) and Python: breakpoints with conditions (Ctrl+F8 / gutter click),
+  step over/into/out (F8/F7/Shift+F8), resume (F9), run to cursor, evaluate expressions and watches (Alt+F8),
+  call stack and variables tree, inline values in the editor, stop on uncaught exceptions / signals. Shift+F9 starts.
+- **C, C++ and Python**: highlighting, on-the-fly errors (gcc/g++, Python syntax + pyflakes), completion
+  (jedi for Python), templates, run with F5, file structure, find usages, rename.
+- Project language is detected automatically (asks for mixed folders); choose it in Open Project or File > Settings.
+- Smoother scrolling: no black flashes (themed background, synchronized frame output), coalesced input.
 
 ### 1.3.2
 - Same as 1.3.1 (menu-launch fix); republished because the APT repository deployment of 1.3.1 failed.

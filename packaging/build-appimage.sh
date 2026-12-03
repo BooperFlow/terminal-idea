@@ -82,7 +82,7 @@ log "Adding Terminal IDEA $VERSION"
 cp -r "$ROOT/tidea" "$APPDIR/usr/lib/tidea/"
 find "$APPDIR/usr/lib/tidea" -name '__pycache__' -prune -exec rm -rf {} +
 rm -rf "$APPDIR/usr/lib/tidea/tidea/java/classes"
-"$BUILD/jdk/bin/javac" --release 17 -nowarn -d "$APPDIR/usr/lib/tidea/tidea/java/classes" "$ROOT/tidea/java/IdeaHelper.java"
+"$BUILD/jdk/bin/javac" --release 17 -nowarn -d "$APPDIR/usr/lib/tidea/tidea/java/classes" "$ROOT/tidea/java/IdeaHelper.java" "$ROOT/tidea/java/IdeaDebugger.java"
 "$APPDIR/usr/python/bin/python3" -m compileall -q -j0 "$APPDIR/usr/lib/tidea" "$PYLIB" >/dev/null || true
 
 log "Bundling fallback terminfo entries"

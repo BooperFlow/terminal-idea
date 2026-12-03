@@ -19,7 +19,8 @@ jobs:
       - name: Install tools
         run: |
           apt-get update
-          apt-get install -y --no-install-recommends git ca-certificates python3 dpkg-dev openjdk-25-jdk-headless tmux locales
+          apt-get install -y --no-install-recommends git ca-certificates python3 dpkg-dev openjdk-25-jdk-headless tmux locales \
+            gcc g++ gdb libc6-dbg python3-pyflakes python3-jedi
           sed -i 's/# ru_RU.UTF-8/ru_RU.UTF-8/' /etc/locale.gen && locale-gen
       - uses: actions/checkout@v7
       - name: Static checks
@@ -38,6 +39,19 @@ jobs:
         run: |
           tidea --version
           tidea --selftest
+      - name: Languages, diagnostics and debugger tests (Java, Python, C via gdb)
+        run: python3 tests/run_tests.py
+      - name: C++ and Python run in the IDE (tmux)
+        run: |
+          mkdir -p /tmp/lang/src
+          printf '#include <iostream>\nint main() { std::cout << "cpp-ok " << 6 * 7 << std::endl; }\n' > /tmp/lang/src/main.cpp
+          tmux -L ci new-session -d -s ide -x 120 -y 32 "tidea /tmp/lang/src/main.cpp; sleep 60"
+          for i in $(seq 1 30); do sleep 1; tmux -L ci capture-pane -t ide -p | grep -q 'File  Edit' && break; done
+          sleep 2; tmux -L ci send-keys -t ide F5
+          for i in $(seq 1 40); do sleep 1; tmux -L ci capture-pane -t ide -p | grep -q 'cpp-ok 42' && break; done
+          tmux -L ci capture-pane -t ide -p
+          tmux -L ci capture-pane -t ide -p | grep -q 'cpp-ok 42'
+          tmux -L ci kill-server
       - name: Menu launch opens a terminal running the IDE (x-terminal-emulator interface)
         run: |
           mkdir -p /tmp/stub

@@ -55,6 +55,8 @@ class Buffer:
         self.diags = []
         self.mtime = os.path.getmtime(self.path) if self.path and os.path.exists(self.path) else 0
         self.find_matches = []
+        self._nlines = len(self.lines)
+        self.line_shift_hook = None      # called with (row, delta) when lines are inserted/removed
         self.claude_marks = set()        # rows changed by Claude (gutter marker until the next edit)
         self.claude_marks_version = -1
 
@@ -70,6 +72,16 @@ class Buffer:
     @property
     def is_java(self):
         return bool(self.path and self.path.endswith('.java'))
+
+    @property
+    def lang(self):
+        from .languages import lang_of
+        return lang_of(self.path)
+
+    @property
+    def comment_prefix(self):
+        from .languages import COMMENT
+        return COMMENT.get(self.lang, '#' if self.path and self.path.endswith(('.sh', '.yml', '.yaml', '.toml', '.properties', '.cfg', '.ini', 'Makefile')) else '//')
 
     def text(self):
         return '\n'.join(self.lines)
@@ -103,6 +115,7 @@ class Buffer:
             text, self.encoding = decode_bytes(f.read())
         self.snapshot('reload')
         self.lines = text.replace('\r\n', '\n').replace('\r', '\n').split('\n')
+        self._nlines = len(self.lines)
         self.changed(0)
         self.saved_id = self.change_id
         self.mtime = os.path.getmtime(self.path)
@@ -126,6 +139,7 @@ class Buffer:
             return False
         dst.append((list(self.lines), self.row, self.col, self.anchor, self.change_id))
         self.lines, self.row, self.col, self.anchor, cid = src.pop()
+        self._nlines = len(self.lines)
         self.hl.invalidate(0)
         self.version += 1
         self.change_id = cid
@@ -143,6 +157,10 @@ class Buffer:
         self.change_id = next(_ids)
         self.version += 1
         self.hl.invalidate(max(0, row))
+        n = len(self.lines)
+        if n != getattr(self, '_nlines', n) and self.line_shift_hook:
+            self.line_shift_hook(row, n - self._nlines)
+        self._nlines = n
 
     def clamp(self):
         self.row = max(0, min(self.row, len(self.lines) - 1))
@@ -371,7 +389,7 @@ class Buffer:
             self.insert(ch + PAIRS[ch])
             self.col -= 1
             return
-        if ch == '}' and not line[:self.col].strip():
+        if ch == '}' and not line[:self.col].strip() and self.lang != 'python':
             self.insert(ch)
             self.reindent_line(self.row)
             return
@@ -393,6 +411,32 @@ class Buffer:
             self.col = len(ind) + 3
             return
         in_comment = self.hl.kind_at(self.row, self.col) in ('comment', 'doc')
+        if self.lang == 'python':
+            code = re.sub(r'\s*#.*$', '', before).rstrip() if '#' in before and not in_comment else before.rstrip()
+            extra = ''
+            if code.endswith(':'):
+                extra = INDENT
+            elif re.match(r'\s*(return|pass|break|continue|raise)\b', code) and len(ind) >= len(INDENT):
+                ind = ind[:-len(INDENT)]
+            after_s = after.lstrip(' \t')
+            if code.endswith(('(', '[', '{')) and after_s[:1] == PAIRS.get(code[-1]):
+                self.lines[self.row] = before.rstrip(' \t')
+                self.lines.insert(self.row + 1, indent_of(line) + INDENT)
+                self.lines.insert(self.row + 2, indent_of(line) + after_s)
+                self.changed(self.row)
+                self.row += 1
+                self.col = len(indent_of(line) + INDENT)
+                self.anchor = None
+                return
+            if code.endswith(('(', '[', '{')):
+                extra = INDENT
+            if not before.strip():
+                ind = before
+            new_before = before.rstrip(' \t') if before.strip() else before
+            self.lines[self.row] = new_before + after_s
+            self.col = len(new_before)
+            self.insert('\n' + ind + extra)
+            return
         if in_comment and (bs.startswith('*') and not bs.startswith('*/') or bs.startswith('/*')):
             cind = ind if bs.startswith('*') else ind + ' '
             self.insert('\n' + cind + '* ')
@@ -543,14 +587,18 @@ class Buffer:
         rows = [r for r in range(r1, r2 + 1) if self.lines[r].strip()]
         if not rows:
             rows = [r1]
-        all_commented = all(self.lines[r].lstrip().startswith('//') for r in rows)
+        cp = self.comment_prefix
+        all_commented = all(self.lines[r].lstrip().startswith(cp) for r in rows)
         for r in rows:
             line = self.lines[r]
             if all_commented:
-                i = line.index('//')
-                self.lines[r] = line[:i] + line[i + 2:]
+                i = line.index(cp)
+                rest = line[i + len(cp):]
+                if cp == '#' and rest.startswith(' '):
+                    rest = rest[1:]
+                self.lines[r] = line[:i] + rest
             else:
-                self.lines[r] = '//' + line
+                self.lines[r] = (cp + ' ' + line) if cp == '#' else cp + line
         self.changed(r1)
         if had_sel:
             self.anchor = (r1, 0)

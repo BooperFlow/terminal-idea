@@ -641,7 +641,7 @@ class Intel:
     def complete(self, buf, explicit=False):
         """Returns (start_col, items) or None."""
         if not buf.is_java:
-            return None
+            return self.complete_other(buf, explicit) if buf.lang else None
         line = buf.lines[buf.row]
         col = buf.col
         kind = buf.hl.kind_at(buf.row, col)
@@ -887,10 +887,128 @@ class Intel:
                     it.params = 1
         return items
 
+    # ---------------- C / C++ / Python ----------------
+    def jedi(self):
+        if not hasattr(self, '_jedi'):
+            try:
+                import jedi  # optional: python3-jedi
+                self._jedi = jedi
+            except Exception:  # noqa: BLE001
+                self._jedi = None
+        return self._jedi
+
+    def complete_other(self, buf, explicit):
+        from .languages import (LIVE_TEMPLATES as LT, C_KEYWORDS, CPP_KEYWORDS, PY_KEYWORDS, PY_BUILTINS,
+                                C_LIB, CPP_LIB)
+        lang = buf.lang
+        line = buf.lines[buf.row]
+        col = buf.col
+        if buf.hl.kind_at(buf.row, col) in ('comment', 'doc', 'string'):
+            return None
+        m = re.search(r'[\w$]*$', line[:col])
+        prefix = m.group()
+        start = col - len(prefix)
+        after_dot = start > 0 and (line[start - 1] == '.' or line[max(0, start - 2):start] in ('->', '::'))
+        if not prefix and not explicit and not after_dot:
+            return None
+        items = []
+        if lang == 'python' and self.jedi():
+            try:
+                root = self.app.project.root if self.app.project else None
+                script = self.jedi().Script(code=buf.text(), path=buf.path,
+                                            project=self.jedi().Project(root) if root else None)
+                kinds = {'function': 'method', 'class': 'class', 'module': 'package', 'instance': 'var',
+                         'statement': 'var', 'param': 'param', 'keyword': 'keyword', 'property': 'field'}
+                for c in script.complete(buf.row + 1, col)[:400]:
+                    it = Item(c.name, kinds.get(c.type, 'var'), '', (c.description or '')[:40],
+                              params=1 if c.type in ('function', 'class') else -1,
+                              prio=0 if not c.name.startswith('_') else 4)
+                    items.append(it)
+            except Exception:  # noqa: BLE001
+                self.app.log_error()
+        if not items:
+            words = set()
+            texts = [buf.text()] + [b.text() for b in self.app.buffers if b is not buf and b.lang == lang][:10]
+            for t in texts:
+                words.update(re.findall(r'(?:[^\W\d]|\$)[\w$]{2,}', t))
+            words.discard(prefix)
+            kws = {'python': PY_KEYWORDS, 'c': C_KEYWORDS, 'cpp': CPP_KEYWORDS}.get(lang, set())
+            libs = {'python': PY_BUILTINS, 'c': C_LIB, 'cpp': CPP_LIB}.get(lang, [])
+            for w in words - set(kws):
+                items.append(Item(w, 'var', '', '', prio=1))
+            if not after_dot:
+                for k in kws:
+                    items.append(Item(k, 'keyword', prio=2))
+                for l in libs:
+                    label = l.split('::')[-1] if '::' in l and line[max(0, start - 2):start] == '::' else l
+                    items.append(Item(label, 'method' if l[:1].islower() else 'class', '', 'library', prio=3))
+        if not after_dot:
+            for name, (desc, body) in LT.get(lang, {}).items():
+                it = Item(name, 'template', desc, 'template', prio=2)
+                it.template = body
+                items.append(it)
+        res = []
+        for it in items:
+            sc = fuzzy(prefix, it.label)
+            if sc is None or (prefix and sc < 4000):
+                continue
+            it.score = sc
+            res.append(it)
+        if not res:
+            return None
+        res.sort(key=lambda it: (-(it.score >= 10000), it.prio, -it.score, it.label.lower()))
+        if len(res) == 1 and res[0].label == prefix and not explicit:
+            return None
+        return start, res[:300]
+
+    def find_declaration_other(self, buf, row, col):
+        from .util import word_bounds
+        line = buf.lines[row]
+        s, e = word_bounds(line, col)
+        if s == e:
+            return None
+        word = line[s:e]
+        if buf.lang == 'python' and self.jedi():
+            try:
+                script = self.jedi().Script(code=buf.text(), path=buf.path)
+                for d in script.goto(row + 1, s, follow_imports=True):
+                    if d.module_path and d.line:
+                        return (str(d.module_path), d.line - 1, d.column)
+                    return '%s is built in' % word
+            except Exception:  # noqa: BLE001
+                self.app.log_error()
+        if buf.lang == 'python':
+            pats = [r'^\s*(?:async\s+)?def\s+%s\b' % re.escape(word), r'^\s*class\s+%s\b' % re.escape(word),
+                    r'^\s*%s\s*(?::[^=]*)?=' % re.escape(word)]
+        else:
+            w = re.escape(word)
+            pats = [r'^\s*#\s*define\s+%s\b' % w, r'^(?!\s*(?:return|else|if|while|for)\b)[\w\s\*&:<>,~]*\b%s\s*\([^;]*\)\s*(?:const\s*)?(?:\{|$)' % w,
+                    r'\b(?:struct|class|union|enum)\s+%s\b' % w, r'\}\s*%s\s*;' % w,
+                    r'^\s*(?:typedef\s+)?[\w\s\*&:<>,]+\b%s\s*(?:=|;|\[|,)' % w]
+        rxs = [re.compile(p) for p in pats]
+        files = [buf.path] + [b.path for b in self.app.buffers if b.lang == buf.lang and b.path != buf.path]
+        if self.app.project:
+            from .languages import EXTS
+            exts = EXTS['cpp'] + EXTS['c'] if buf.lang in ('c', 'cpp') else EXTS.get(buf.lang, ())
+            files += [f for f in self.app.project.walk_files(None, exts, limit=500) if f not in files]
+        bufs = {b.path: b for b in self.app.buffers}
+        for f in files:
+            lines = bufs[f].lines if f in bufs else (open(f, encoding='utf-8', errors='replace').read().split('\n')
+                                                     if os.path.isfile(f) else [])
+            for i, l in enumerate(lines):
+                if (f, i) == (buf.path, row) and buf.lang != 'python':
+                    continue
+                for rx in rxs:
+                    if rx.search(l):
+                        return (f, i, max(0, l.find(word)))
+        return 'Cannot find declaration of %s' % word
+
     # ---------------- declarations ----------------
     def find_declaration(self, buf, row, col):
         """Returns (path, row, col) or a message string."""
         from .util import word_bounds
+        if not buf.is_java:
+            return self.find_declaration_other(buf, row, col) if buf.lang else None
         line = buf.lines[row]
         s, e = word_bounds(line, col)
         if s == e:
