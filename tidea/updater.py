@@ -13,7 +13,7 @@ import time
 import urllib.request
 
 from . import __version__
-from .project import CONFIG_HOME, load_json, save_json
+from .project import CONFIG_HOME, load_json_often, save_json
 
 pending_installer = None      # Windows: downloaded setup.exe to run after the IDE exits
 
@@ -43,7 +43,7 @@ USER_AGENT = 'terminal-idea-updater/%s' % __version__
 
 
 def settings():
-    st = load_json(SETTINGS_FILE, {})
+    st = load_json_often(SETTINGS_FILE, {})
     if st.get('update_mode') not in MODES:
         st['update_mode'] = 'ask'
     st.setdefault('last_update_check', 0)

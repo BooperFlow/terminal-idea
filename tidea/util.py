@@ -106,6 +106,11 @@ def fuzzy(pattern, name):
     pl, nl = pattern.lower(), name.lower()
     if nl.startswith(pl):
         return 10000 - len(name) + (50 if name.startswith(pattern) else 0)
+    i = -1
+    for c in pl:                         # every kind of match needs the letters in this order
+        i = nl.find(c, i + 1)
+        if i < 0:
+            return None
     # camel hump / word-start matching
     starts = [i for i, c in enumerate(name)
               if i == 0 or c.isupper() and not name[i - 1].isupper() or name[i - 1] in '_-./ $' or

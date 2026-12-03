@@ -1,12 +1,14 @@
 """Embedded terminal tool window: a shell on a pty plus an xterm-compatible emulator (TERM=xterm-256color)."""
 import codecs
 import os
+import re
 import shlex
 import shutil
 import signal
 import struct
 import subprocess
 import threading
+from itertools import repeat
 
 from .osdep import WINDOWS, shell_command, kill_tree
 
@@ -30,6 +32,10 @@ def ansi_hex(idx):
 # DEC special graphics (ESC ( 0): box drawing used by mc, htop, dialog …
 _DEC_GRAPHICS = dict(zip('`afgjklmnopqrstuvwxyz{|}~',
                          '◆▒°±┘┐┌└┼⎺⎻─⎼⎽├┤┴┬│≤≥π≠£·'))
+
+
+# runs of characters that take one cell each (ASCII, Latin, Cyrillic, box drawing)
+_NARROW = re.compile('[ -~\xa1-\xac\xae-\u02ff\u0400-\u0482\u048a-\u052f\u2500-\u259f]+')
 
 
 def _cell_width(ch):
@@ -137,8 +143,7 @@ class TermEmu:
         while len(line) < self.col + w:
             line.append((' ', None))
         st = self._style()
-        if self.col > 0 and line[self.col][0] == '' and line[self.col - 1][0]:
-            line[self.col - 1] = (' ', line[self.col - 1][1])     # overwriting half of a wide char
+        self._split_wide(line, self.col, self.col + w)
         line[self.col] = (ch, st)
         if w == 2:
             line[self.col + 1] = ('', st)
@@ -147,6 +152,38 @@ class TermEmu:
         if self.col >= self.cols:
             self.col = self.cols - 1
             self.wrap_pending = True
+
+    @staticmethod
+    def _split_wide(line, start, end):
+        """Cells start..end are about to be overwritten: the other half of a wide character at the edges becomes a space."""
+        if 0 < start < len(line) and line[start][0] == '':
+            line[start - 1] = (' ', line[start - 1][1])
+        if end < len(line) and line[end][0] == '':
+            line[end] = (' ', line[end][1])
+
+    def _put_run(self, text):
+        """The same as _put for each character, for text of one-cell characters."""
+        st = self._style()
+        i, n = 0, len(text)
+        while i < n:
+            if self.wrap_pending:
+                self.col = 0
+                self._linefeed()
+                self.wrap_pending = False
+            col = self.col
+            end = min(self.cols, col + n - i)
+            line = self._line()
+            if len(line) < col:
+                line.extend([(' ', None)] * (col - len(line)))
+            elif len(line) > col:
+                self._split_wide(line, col, end)
+            line[col:end] = zip(text[i:i + end - col], repeat(st))
+            i += end - col
+            self.col = end
+            if end >= self.cols:
+                self.col = self.cols - 1
+                self.wrap_pending = True
+        self.last_char = text[-1]
 
     def _scroll_up(self, n=1):
         top, bot = self.top, self.bot
@@ -201,6 +238,11 @@ class TermEmu:
             elif c == '\x0e' or c == '\x0f':
                 pass
             elif c >= ' ' and c != '\x7f':
+                m = None if self.graphics or not self.autowrap else _NARROW.match(data, i)
+                if m:
+                    self._put_run(m.group())
+                    i = m.end()
+                    continue
                 self._put(c)
             i += 1
         self.version += 1
@@ -299,6 +341,7 @@ class TermEmu:
         elif final == 'J':
             mode = nums[0] if nums and nums[0] is not None else 0
             if mode == 0:
+                self._split_wide(self._line(), self.col, self.cols)
                 del self._line()[self.col:]
                 for r in range(self.row + 1, self.rows):
                     self.lines[self.base + r] = []
@@ -306,6 +349,7 @@ class TermEmu:
                 for r in range(0, self.row):
                     self.lines[self.base + r] = []
                 line = self._line()
+                self._split_wide(line, 0, self.col + 1)
                 for x in range(min(self.col + 1, len(line))):
                     line[x] = self._blank()
             elif mode == 2:
@@ -317,10 +361,12 @@ class TermEmu:
             line = self._line()
             mode = nums[0] if nums and nums[0] is not None else 0
             if mode == 0:
+                self._split_wide(line, self.col, self.cols)
                 del line[self.col:]
                 if self.bg:
                     line.extend([self._blank()] * (self.cols - len(line)))
             elif mode == 1:
+                self._split_wide(line, 0, self.col + 1)
                 for x in range(min(self.col + 1, len(line))):
                     line[x] = self._blank()
             else:
@@ -340,17 +386,21 @@ class TermEmu:
                 buf[b + self.bot - n + 1:b + self.bot - n + 1] = [[] for _ in range(n)]
                 self.col = 0
         elif final == 'P':
+            self._split_wide(self._line(), self.col, self.col + n1)
             del self._line()[self.col:self.col + n1]
         elif final == '@':
             line = self._line()
             while len(line) < self.col:
                 line.append((' ', None))
+            self._split_wide(line, self.col, self.col)
             line[self.col:self.col] = [(' ', None)] * n1
+            self._split_wide(line, self.cols, self.cols)
             del line[self.cols:]
         elif final == 'X':
             line = self._line()
             while len(line) < min(self.cols, self.col + n1):
                 line.append((' ', None))
+            self._split_wide(line, self.col, self.col + n1)
             for x in range(self.col, min(len(line), self.col + n1)):
                 line[x] = self._blank()
         elif final == 'S':

@@ -13,7 +13,7 @@ import threading
 import time
 import zipfile
 
-from .project import CONFIG_HOME
+from .project import CONFIG_HOME, forget_json
 from .util import clip, pad, rel, swidth, vcol
 from .widgets import ConfirmDialog, Field, InputDialog, ListItem, ListPopup, Popup, TextViewer, draw_box
 
@@ -655,6 +655,7 @@ class ExtrasMixin:
     def _settings_applied(self):
         from . import updater, i18n
         i18n._lang = None
+        forget_json()
         self._keymap_cache = None
         self.set_theme(updater.settings().get('theme', 'Darcula'))
         self.load_plugins()
