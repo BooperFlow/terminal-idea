@@ -23,7 +23,8 @@ Bundles Python and Java 25 but prefers a system JDK when one is installed; updat
 ### Windows
 
 `TerminalIDEA-Setup-x64.exe` (per-user installer, no admin rights) or the portable `TerminalIDEA-windows-x64.zip`.
-Run it in Windows Terminal. Needs a JDK 17+ (`winget install EclipseAdoptium.Temurin.25.JDK`).
+Setup asks which programming languages you want to use and downloads them. Run the IDE in Windows Terminal.
+With the zip: `tidea --install-languages java,python`.
 
 ### macOS
 

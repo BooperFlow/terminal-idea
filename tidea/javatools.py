@@ -10,6 +10,7 @@ import tempfile
 import threading
 import time
 
+from . import textfile
 from .osdep import WINDOWS, bin_path, jdk_search_globs, kill_tree, popen_group_kwargs
 from .project import CACHE_HOME
 
@@ -371,10 +372,32 @@ def shadow_path(path):
 
 def read_text(path):
     try:
-        with open(path, encoding='utf-8', errors='replace', newline='') as f:
-            return f.read()
+        with open(path, 'rb') as f:
+            return textfile.decode_bytes(f.read())[0]
     except OSError:
         return None
+
+
+_not_utf8 = {}       # path -> (mtime, size, does the compiler need a copy)
+
+
+def utf8_copy(path):
+    """'' for a plain UTF-8 source; otherwise a UTF-8 copy of it for the compiler (javac also rejects a BOM)."""
+    try:
+        st = os.stat(path)
+        hit = _not_utf8.get(path)
+        if hit is None or hit[:2] != (st.st_mtime_ns, st.st_size):
+            with open(path, 'rb') as f:
+                data = f.read()
+            hit = _not_utf8[path] = (st.st_mtime_ns, st.st_size, data.startswith(textfile.BOM) or textfile.decode_bytes(data)[1] != 'utf-8')
+        if not hit[2]:
+            return ''
+        copy = shadow_path(path + '\0disk')
+        with open(copy, 'w', encoding='utf-8', newline='') as f:
+            f.write(read_text(path))
+        return copy
+    except (OSError, TypeError):
+        return ''
 
 
 class Analyzer(threading.Thread):
@@ -465,7 +488,7 @@ class Analyzer(threading.Thread):
                     fh.write(texts[f])
                 args += [f, sp]
             else:
-                args += [f, '']
+                args += [f, utf8_copy(f)]
         rows = self.helper.request(*args)
         diags, ok, ms, err = parse_diag_rows(rows, lambda p: texts.get(p) if p in texts else read_text(p))
         if err:
@@ -507,7 +530,7 @@ class Builder:
                         self.helper = self.app.analyzer.helper if self.app.analyzer else Helper()
                     args = ['BUILD', project.compile_classpath(), out, project.compile_flags()]
                     for f in files:
-                        args += [f, '']
+                        args += [f, utf8_copy(f)]
                     rows = self.helper.request(*args)
                     diags, ok, _, herr = parse_diag_rows(rows, read_text)
                     if herr:
@@ -517,7 +540,7 @@ class Builder:
                     if not cmd:
                         raise RuntimeError('No Java compiler found. Install a JDK: sudo apt install openjdk-21-jdk-headless')
                     cp = project.compile_classpath()
-                    full = cmd + ['-encoding', 'UTF-8', '-g', '-d', out] + project.compile_flags().split() + (['-cp', cp] if cp else []) + files
+                    full = cmd + ['-encoding', textfile.common_encoding(files), '-g', '-d', out] + project.compile_flags().split() + (['-cp', cp] if cp else []) + files
                     r = subprocess.run(full, capture_output=True, text=True, cwd=project.root)
                     diags = parse_javac_output(r.stderr + r.stdout)
                     ok = r.returncode == 0

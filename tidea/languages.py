@@ -197,7 +197,7 @@ if os.name == 'nt':
                'java': 'winget install EclipseAdoptium.Temurin.25.JDK', 'rust': 'winget install Rustlang.Rustup',
                'go': 'winget install GoLang.Go', 'javascript': 'winget install OpenJS.NodeJS.LTS',
                'typescript': 'winget install OpenJS.NodeJS.LTS  (Node 22.6+ runs .ts directly)',
-               'kotlin': 'scoop install kotlin  (or download kotlinc from kotlinlang.org)'}
+               'kotlin': 'tidea --install-languages kotlin'}
 else:
     INSTALL = {'c': 'sudo apt install gcc gdb', 'cpp': 'sudo apt install g++ gdb', 'python': 'sudo apt install python3',
                'gdb': 'sudo apt install gdb', 'java': 'sudo apt install openjdk-25-jdk-headless',
@@ -545,9 +545,13 @@ def tsc_exe():
     return _which('tsc', extra_dirs=('node_modules/.bin',))
 
 
+# where tidea --install-languages puts the Kotlin compiler
+KOTLIN_HOME = os.path.join(os.environ.get('LOCALAPPDATA') or os.path.expanduser('~'), 'Programs', 'kotlinc')
+
+
 def kotlinc_exe():
     return _which('kotlinc', 'kotlinc-jvm', extra_dirs=('~/.sdkman/candidates/kotlin/current/bin', '/opt/kotlinc/bin',
-                                                         '/usr/share/kotlin/bin'))
+                                                         '/usr/share/kotlin/bin', os.path.join(KOTLIN_HOME, 'bin')))
 
 
 _node_ver = {}

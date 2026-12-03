@@ -1,0 +1,652 @@
+#!/usr/bin/env python3
+"""Editor tests: saving, encodings, conflicts with other programs, undo, carets, recovery — in a real App without a terminal.
+Run: python3 tests/editor_tests.py   (tests/run_tests.py runs it too)"""
+import json
+import os
+import random
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+
+from harness import HOME, keys, make_app, screen_text, typed
+
+from tidea import textfile
+from tidea.buffer import Buffer
+
+FAILS = []
+
+
+def check(name, cond, info=''):
+    print(('  ok    ' if cond else '  FAIL  ') + name + ('   ' + repr(info) if info != '' and not cond else ''))
+    if not cond:
+        FAILS.append(name)
+
+
+class Dir:
+    """A temporary project folder."""
+
+    def __init__(self, **files):
+        self.root = os.path.realpath(tempfile.mkdtemp(prefix='tidea-ed-'))
+
+    def path(self, name):
+        return os.path.join(self.root, *name.split('/'))
+
+    def write(self, name, data):
+        p = self.path(name)
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, 'wb') as f:
+            f.write(data)
+        return p
+
+    def read(self, name):
+        with open(self.path(name), 'rb') as f:
+            return f.read()
+
+
+def press(app, label):
+    """Press a button of the top dialog."""
+    d = app.popups.pop()
+    next(fn for text, fn in d.buttons if text.startswith(label))()
+
+
+def idle(app):
+    """The user has not touched the keyboard for a minute."""
+    app.last_activity = time.time() - 60
+    app._last_autosave_check = app._last_recovery = 0
+    app.autosave_tick()
+
+
+# ================================================================ files on disk
+def format_tests():
+    d = Dir()
+    cases = {'utf-8': 'Привет\n'.encode(), 'windows-1251': 'Привет, мир\r\n'.encode('cp1251'), 'latin': 'caf\xe9 stra\xdfe\n'.encode('cp1252'),
+             'BOM': b'\xef\xbb\xbfhi\n', 'empty': b'', 'only a BOM': b'\xef\xbb\xbf', 'no newline at the end': b'a\nb', 'CR only': b'a\rb\r',
+             'mixed endings': b'a\r\nb\nc\rd', 'blank lines': b'\n\r\n\n\n', 'undefined bytes': bytes(range(1, 256))}
+    for name, data in cases.items():
+        b = Buffer.load(d.write('f.txt', data))
+        b.touch()
+        b.save()
+        check('unchanged bytes: ' + name, d.read('f.txt') == data, d.read('f.txt'))
+    rnd = random.Random(1)
+    bad = None
+    for _ in range(1500):
+        data = bytes(rnd.choice([10, 13, 13, 10, 32, 65, 0xd0, 0x9f, 0xe9, 0xef, 0xbb, 0xbf, rnd.randrange(1, 256)]) for _ in range(rnd.randrange(0, 30)))
+        text, fmt = textfile.parse(data)
+        if fmt.encode(text.split('\n'))[0] != data:
+            bad = data
+    check('unchanged bytes: random files', bad is None, bad)
+    check('Russian and western text are told apart', textfile.decode_bytes('Класс'.encode('cp1251')) == ('Класс', 'windows-1251')
+          and textfile.decode_bytes(b'caf\xe9') == ('caf\xe9', 'windows-1252'))
+
+    b = Buffer.load(d.write('m.txt', b'a\r\nb\nc\r\nd\n'))
+    b.lines[1:2] = ['b2', 'new']
+    b.changed(1)
+    b.save()
+    check('mixed endings: untouched lines keep theirs', d.read('m.txt').startswith(b'a\r\nb2') and d.read('m.txt').endswith(b'c\r\nd\n'), d.read('m.txt'))
+    b = Buffer.load(d.write('m.txt', b'a\r\nb\nc'))
+    b.set_text('')
+    b.save()
+    check('mixed endings: deleting everything', d.read('m.txt') == b'', d.read('m.txt'))
+
+    b = Buffer.load(d.write('r.txt', 'Мир\n'.encode('cp1251')))
+    b.lines[0] += ' → 日本'
+    b.changed(0)
+    b.save()
+    check('characters the encoding cannot store: saved as UTF-8', d.read('r.txt') == 'Мир → 日本\n'.encode() and b.encoding == 'utf-8')
+    b = Buffer.load(d.write('crlf.txt', b'a\r\nb\r\n'))
+    d.write('crlf.txt', b'a\nb\n')
+    b.reload()
+    b.touch()
+    b.save()
+    check('reload takes over the new line endings', d.read('crlf.txt') == b'a\nb\n', d.read('crlf.txt'))
+
+    if os.name != 'nt':
+        p = d.write('x.sh', b'#!/bin/sh\n')
+        os.chmod(p, 0o755)
+        b = Buffer.load(p)
+        b.touch()
+        b.save()
+        check('file mode is kept', stat.S_IMODE(os.stat(p).st_mode) == 0o755)
+        os.link(p, d.path('hard.sh'))
+        os.symlink(p, d.path('soft.sh'))
+        b = Buffer.load(d.path('soft.sh'))
+        b.lines[0] = 'new'
+        b.changed(0)
+        b.save()
+        check('hard and symbolic links survive', d.read('hard.sh') == b'new\n' and os.path.islink(d.path('soft.sh')), d.read('hard.sh'))
+        if os.getuid():
+            os.chmod(p, 0o444)
+            b.lines[0] = 'x'
+            b.changed(0)
+            try:
+                b.save()
+                ok = False
+            except PermissionError:
+                ok = True
+            check('read-only files are refused', ok and b.modified and d.read('x.sh') == b'new\n')
+            os.mkdir(d.path('ro'))
+            p = d.write('ro/f.txt', b'1')
+            os.chmod(d.path('ro'), 0o555)
+            b = Buffer.load(p)
+            b.lines[0] = '2'
+            b.changed(0)
+            b.save()
+            os.chmod(d.path('ro'), 0o755)
+            check('writable file in a read-only folder', d.read('ro/f.txt') == b'2')
+    check('no temporary files are left', not [f for f in os.listdir(d.root) if 'tidea-tmp' in f])
+
+
+def conflict_tests():
+    d = Dir()
+    d.write('a.txt', b'one\n')
+    a = make_app(d.root, ['a.txt'])
+    b = a.buf
+    check('the editor shows the file', 'one' in screen_text(a))
+    typed(a, 'X')
+    idle(a)
+    check('autosave saves edits', d.read('a.txt') == b'Xone\n' and not b.modified)
+
+    typed(a, 'Y')
+    d.write('a.txt', b'other program\n')
+    idle(a)                                     # before the change was noticed
+    check('autosave does not overwrite another program', d.read('a.txt') == b'other program\n' and b.modified and b.conflict)
+    check('autosave opens no dialog while you type', not a.popups)
+    check('the edits are in the recovery file', b.path and os.path.exists(a._recovery_file(b.path)))
+    check('the status bar shows the conflict', 'changed on disk' in screen_text(a))
+    a.focus_lost()
+    check('losing the focus does not overwrite either', d.read('a.txt') == b'other program\n')
+    keys(a, 'C-s')
+    keys_before = len(a.popups)
+    a.save_all()
+    check('Ctrl+S asks once', keys_before == 1 and len(a.popups) == 1 and 'changed on disk' in screen_text(a), a.popups)
+    press(a, 'Keep')
+    check('keep my edits', d.read('a.txt') == b'XYone\n' and not b.modified and not b.conflict, d.read('a.txt'))
+    check('the overwritten version is in Local History', any(a.history.read(s) == 'other program\n' for s in a.history.list(b.path)))
+
+    typed(a, 'Z')
+    d.write('a.txt', b'theirs\n')
+    os.utime(b.path, (1, 1))
+    a.check_external_changes()
+    check('a change on disk keeps unsaved edits', b.conflict and b.lines[0] == 'XYZone')
+    keys(a, 'C-s')
+    press(a, 'Show')
+    check('difference with the disk', 'theirs' in screen_text(a))
+    a.popups.clear()
+    a.save_all()
+    press(a, 'Load')
+    check('load from disk', b.lines == ['theirs', ''] and not b.modified and not b.conflict)
+    b.undo()
+    check('undo brings the edits back', b.lines[0] == 'XYZone' and b.modified)
+    b.redo()
+    d.write('a.txt', b'theirs 2\n')
+    os.utime(b.path, (2, 2))
+    a.check_external_changes()
+    check('an unedited file follows the disk', b.lines[0] == 'theirs 2' and not b.modified, b.lines)
+    version = b.version
+    os.utime(b.path, (3, 3))
+    a.check_external_changes()
+    check('touching a file does not reload it', b.version == version)
+    typed(a, 'Q')
+    d.write('a.txt', b'Qtheirs 2\n' if b.lines[0].startswith('Q') else ('\n'.join(b.lines)).encode())
+    check('the same change on disk is no conflict', a.save_buffer(b) and not a.popups)
+    typed(a, 'W')
+    os.remove(b.path)
+    check('a deleted file is written again', a.save_buffer(b) and os.path.exists(b.path))
+
+    typed(a, 'V')
+    d.write('a.txt', b'again\n')
+    n = len(a.buffers)
+    a.close_tab(a.cur)
+    press(a, 'Save')
+    check('closing a tab: not closed when it cannot be saved', len(a.buffers) == n and d.read('a.txt') == b'again\n')
+    a.popups.clear()
+    a.action_exit()
+    press(a, 'Save All')
+    check('exit: stays open when a file cannot be saved', not a.quit)
+    a.popups.clear()
+    root = a.project.root
+    a.open_project(tempfile.mkdtemp())
+    check('another project: not opened over unsaved edits', a.project.root == root and a.buffers[:1] == [b])
+    a.popups.clear()
+    a.close_tab(a.cur)
+    press(a, "Don't")
+    check("closing a tab: Don't Save", b not in a.buffers and not os.path.exists(a._recovery_file(b.path)))
+
+
+def recovery_tests():
+    d = Dir()
+    a_txt, gone, ru = d.write('a.txt', b'old'), d.path('sub/gone.txt'), d.write('ru.txt', 'Мир\r\n'.encode('cp1251'))
+    a = make_app(d.root)
+    os.makedirs(a._recovery_dir(), exist_ok=True)
+    for p, text in ((a_txt, 'edited'), (gone, 'precious'), (ru, 'Мир\nи труд')):
+        with open(a._recovery_file(p), 'w') as f:
+            json.dump({'path': p, 'time': 0, 'text': text}, f)
+    with open(os.path.join(a._recovery_dir(), 'broken.json'), 'w') as f:
+        f.write('{"path')
+    a.check_recovery()
+    check('recovery is offered', len(a.popups) == 1)
+    press(a, 'Recover')
+    texts = {b.name: b.text() for b in a.buffers}
+    check('recovered: edited, deleted and windows-1251 files', texts == {'a.txt': 'edited', 'gone.txt': 'precious', 'ru.txt': 'Мир\nи труд'}, texts)
+    a.save_all()
+    check('recovered files are saved in their format', d.read('ru.txt') == 'Мир\r\nи труд'.encode('cp1251') and d.read('sub/gone.txt') == b'precious')
+    a.check_recovery()
+    check('nothing left to recover', not a.popups, a.popups)
+
+
+def project_edit_tests():
+    """Edits of files that are not open in the editor."""
+    d = Dir()
+    ru = '// Привет Main\r\nclass Use { Main m; }\r\n'
+    d.write('Main.java', b'class Main {}\n')
+    d.write('Use.java', ru.encode('cp1251'))
+    a = make_app(d.root, ['Main.java'])
+    a.rename_class('Main', 'App')
+    check('renaming a class keeps encoding and line endings', d.read('Use.java') in
+          (ru.replace('Main m', 'App m').encode('cp1251'), ru.replace('Main', 'App').encode('cp1251')), d.read('Use.java'))
+    d.write('Use.java', ru.encode('cp1251'))
+    rx = a._fip_regex('Привет', 'match case')
+    a._fip_search('Привет', rx, 'Пока', '*.java', 'match case')
+    a.fip_apply()
+    check('replace in files finds and keeps windows-1251', d.read('Use.java') == ru.replace('Привет', 'Пока').encode('cp1251'), d.read('Use.java'))
+    a.apply_workspace_edit({'changes': {'file://' + d.path('Use.java'): [
+        {'range': {'start': {'line': 0, 'character': 0}, 'end': {'line': 0, 'character': 2}}, 'newText': '///'}]}}) if os.name != 'nt' else None
+    check('language server edits keep the format', os.name == 'nt' or d.read('Use.java').startswith('/// Пока'.encode('cp1251')), d.read('Use.java'))
+
+    a.claude_changes = {}
+    before = d.read('Use.java')
+    d.write('Use.java', b'rewritten\n')
+    a.claude_review_offer({d.path('Use.java'): before})
+    a.popups.clear()
+    a.claude_revert(d.path('Use.java'))
+    check("reverting Claude's edit restores the bytes", d.read('Use.java') == before)
+
+    b = a.open_file(d.path('Use.java'))
+    a.encoding_popup()
+    p = a.popups.pop()
+    p.on_select(next(i for i in p.items if i.value == ('enc', 'utf-8', False)))
+    check('convert to UTF-8', d.read('Use.java') == before.decode('cp1251').encode(), d.read('Use.java'))
+    p.on_select(next(i for i in p.items if i.value == ('eol', '\n')))
+    check('convert to LF', b'\r' not in d.read('Use.java'))
+    p.on_select(next(i for i in p.items if i.value == ('enc', 'koi8-r', False)))
+    b.reload()
+    check('a chosen encoding survives reload', b.encoding == 'koi8-r' and 'Пока' in b.lines[0], b.lines[0])
+
+
+def git_encoding_tests():
+    if not shutil.which('git'):
+        return
+    from tidea.git import Git
+    d = Dir()
+    text = 'Привет\n' + 'x\n' * 12 + 'конец\n'
+    p = d.write('r.txt', text.encode('cp1251'))
+
+    def git(*args):
+        return subprocess.run(['git', '-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'core.autocrlf=false'] + list(args), cwd=d.root,
+                              capture_output=True)
+    git('init', '-q')
+    git('config', 'user.name', 't')
+    git('config', 'user.email', 't@t')
+    git('config', 'core.autocrlf', 'false')
+    git('add', '.')
+    git('commit', '-qm', '1')
+    g = Git(d.root)
+    marks, dels = g.line_changes(p, text.split('\n'))
+    check('git marks: windows-1251 file is unchanged', not marks and not dels, (marks, dels))
+    d.write('r.txt', text.replace('Привет', 'Приветик').replace('конец', 'финиш').encode('cp1251'))
+    a = make_app(d.root)
+    rc, out, err = a._commit_partial(g, [p], {p: [0]}, 'part', False)
+    check('partial commit keeps windows-1251', rc == 0 and git('show', 'HEAD:r.txt').stdout == text.replace('Привет', 'Приветик').encode('cp1251'),
+          (rc, err, git('show', 'HEAD:r.txt').stdout))
+
+
+# ================================================================ editing
+def undo_tests():
+    d = Dir()
+    d.write('p.py', b'a=1\nb=2\nc=3\n')
+    a = make_app(d.root, ['p.py'])
+    b = a.buf
+    a.breakpoints[b.path] = {2: ''}
+    keys(a, 'Enter')
+    moved = dict(a.breakpoints[b.path])
+    keys(a, 'C-z')
+    back = dict(a.breakpoints[b.path])
+    keys(a, 'C-S-z')
+    check('breakpoints follow undo and redo', (moved, back, a.breakpoints[b.path]) == ({3: ''}, {2: ''}, {3: ''}), (moved, back, a.breakpoints[b.path]))
+    b.set_text('foo\nfoo\nfoo')
+    b.row = b.col = 0
+    keys(a, 'M-j', 'M-j', 'M-j')
+    typed(a, 'abcdefgh')
+    check('several carets type together', b.lines == ['abcdefgh'] * 3, b.lines)
+    for _ in range(8):
+        keys(a, 'C-z')
+    typed(a, 'Z')
+    check('typing after undo with several carets', ''.join(b.lines).count('Z') == 1, b.lines)
+    b.set_text('')
+    typed(a, 'ab')
+    a.save_all()
+    typed(a, 'c')
+    keys(a, 'C-z')
+    check('undo stops at the saved text', b.text() == 'ab' and not b.modified, b.lines)
+
+    ops = ['Enter', 'Backspace', 'Del', 'Tab', 'S-Tab', 'C-Backspace', 'C-Del', 'C-d', 'C-y', 'C-/', 'M-S-Up', 'M-S-Down', 'C-w', 'Up', 'Down',
+           'Left', 'Right', 'Home', 'End', 'S-Up', 'S-Down', 'S-Left', 'S-Right', 'C-Left', 'C-Right', 'C-S-Right', 'C-Home', 'C-End', 'C-a', 'PgDn',
+           'M-j', 'M-S-j', 'C-M-S-j', 'M--', 'M-=', 'C-x', 'C-c', 'C-v', 'C-z', 'C-S-z', 'Esc', '(', '"', '{', '}', ' ', 'я', 'x', ('Paste', 'p\nq'), ('Paste', 'zz')]
+    start = 'def f(a):\n    if a:\n        return "x"\n\n\tb = [1, 2]\n'
+    rnd = random.Random(7)
+    for lang in ('py', 'java', 'txt', 'json'):
+        d.write('t.' + lang, start.encode())
+        b = a.open_file(d.path('t.' + lang))
+        problem = None
+        for run in range(40):
+            b.set_text(start)
+            b.undo_stack, b.redo_stack, b.carets, b.folds, b.row, b.col, b.last_kind = [], [], [], {}, 0, 0, None
+            log = []
+            try:
+                for _ in range(60):
+                    k = rnd.choice(ops)
+                    log.append(k)
+                    a.editor_key(k)
+                    if not (0 <= b.row < len(b.lines) and 0 <= b.col <= len(b.lines[b.row])) or any('\n' in l for l in b.lines):
+                        raise AssertionError('caret %d:%d' % (b.row, b.col))
+                a.draw()
+                end = list(b.lines)
+                while b.redo():
+                    end = list(b.lines)
+                steps = 0
+                while b.undo():
+                    steps += 1
+                if b.text() != start:
+                    raise AssertionError('undo: %r' % b.text())
+                while b.redo():
+                    pass
+                if b.lines != end:
+                    raise AssertionError('redo')
+            except Exception as e:  # noqa: BLE001
+                problem = (repr(e), log)
+                break
+        check('random editing, undo and redo (.%s)' % lang, problem is None, problem)
+        a.popups.clear()
+
+
+# ================================================================ highlighting
+def markup_tests():
+    from tidea import markup
+    from tidea.highlight import tokenize
+
+    def kinds(syntax, text):
+        out, state = [], 0
+        for line in text.split('\n'):
+            toks, state = tokenize(line, state, syntax)
+            out += [(line[a:z], k) for a, z, k in toks]
+        return out
+
+    for syntax, text, want in [
+        ('json', '{"a\\"b": "v", "n": -1.5e3, "t": true} // c', [('"v"', 'string'), ('-1.5e3', 'number'), ('true', 'keyword'), ('// c', 'comment')]),
+        ('yaml', 'on: {tags: [\'v*\']}\nrun: |\n  a: b # text\n\n  x\nnext: no # c\nurl: http://x/#y', [
+            ('tags', 'field'), ("'v*'", 'string'), ('a: b # text', 'string'), ('x', 'string'), ('next', 'field'), ('no', 'keyword'), ('# c', 'comment'),
+            ('http://x/#y', 'ident')]),
+        ('toml', '[a.b]\nx = """p\nq = 1"""\ny = [1, "#"] # c', [('[a.b]', 'keyword'), ('q = 1"""', 'string'), ('"#"', 'string'), ('# c', 'comment')]),
+        ('ini', "; c\n[s]\nname = it's", [('; c', 'comment'), ('[s]', 'keyword'), ("it's", 'string')]),
+        ('css', 'a:hover, .b > #c { color: #fff; width: 2px }\n/* x\ny */', [('hover', 'keyword'), ('.b', 'method_decl'), ('#c', 'constant'), ('color', 'field'),
+                                                                         ('#fff', 'number'), ('y */', 'comment')]),
+        ('html', '<a href="x\ny">T&amp;</a><!-- c\nd --><script>let s = "</b>"\n</script><p>', [
+            ('<a', 'keyword'), ('href', 'field'), ('&amp;', 'escape'), ('d -->', 'comment'), ('let', 'keyword'), ('</script', 'keyword'), ('<p', 'keyword')]),
+        ('text', "don't", []),
+    ]:
+        got = kinds(syntax, text)
+        missing = [w for w in want if w not in got]
+        check('%s colors' % syntax, not missing and (want or not got), (missing, got))
+    check('syntax by file name', [markup.syntax_of(n) for n in ('a/X.JSON', 'pom.xml', 'Cargo.lock', '.env', 'a.py', None)] ==
+          ['json', 'html', 'toml', 'ini', None, None])
+    rnd = random.Random(5)
+    alphabet = list('ab01 \t:#-"\'\\\\{}[]()<>/=&*!|?%.,;@$é') + ['/*', '*/', '<!--', '-->', '<script>', '</script>', '"""', "\'\'\'", '<style>', 'url(', '|', '---']
+    bad = None
+    for syntax in markup.TOKENIZERS:
+        for _ in range(3000):
+            state = 0
+            for _ in range(3):
+                line = ''.join(rnd.choice(alphabet) for _ in range(rnd.randrange(14)))
+                toks, state = tokenize(line, state, syntax)
+                ends = [0] + [x for t in toks for x in t[:2]]
+                if ends != sorted(ends) or ends[-1] > len(line):
+                    bad = (syntax, line, toks)
+    check('tokens are ordered and inside the line', bad is None, bad)
+    d = Dir()
+    d.write('p.html', b'<p>\n  <b>x</b>\n')
+    a = make_app(d.root, ['p.html'])
+    b = a.buf
+    b.row = 1
+    keys(a, 'C-/')
+    once = b.lines[1]
+    b.row = 1
+    keys(a, 'C-/')
+    check('comments in HTML', (once, b.lines[1]) == ('  <!-- <b>x</b> -->', '  <b>x</b>'), (once, b.lines[1]))
+
+
+# ================================================================ Vim mode
+VIM = [   # text with | at the caret, keys, result (checked against Neovim)
+    ('one |two three', 'dw', 'one |three'), ('one |two', 'dw', 'one| '), ('|one two three', '2dw', '|three'), ('o|ne two', 'cwX^', 'o|X two'),
+    ('one t|wo three', 'diw', 'one | three'), ('one t|wo three', 'daw', 'one |three'), ('f(a, |b) x', 'di(', 'f(|) x'), ('f(a, |b) x', 'ca(Q^', 'f|Q x'),
+    ('x = "a |b" y', 'ci"z^', 'x = "|z" y'), ('a|bc', 'x', 'a|c'), ('ab|c', 'x', 'a|b'), ('|abcdef', '3x', '|def'), ('a|bc', 'rz', 'a|zc'),
+    ('|a\nb\nc', 'dd', '|b\nc'), ('a\nb\n|c', 'dd', 'a\n|b'), ('|a\nb\nc', '2dd', '|c'), ('|a\nb', 'ddp', 'b\n|a'), ('a\n|b', 'ddP', '|b\na'),
+    ('|a\nb\nc', 'dj', '|c'), ('a\nb\n|c', 'dk', '|a'), ('|only', 'dd', '|'), ('a |b c', 'D', 'a| '), ('a |b c', 'Cz^', 'a |z'),
+    ('|a b', 'yiwP', '|aa b'), ('|ab', 'yyp', 'ab\n|ab'), ('|a\nb', 'yjP', '|a\nb\na\nb'), ('|a\n  b', 'J', 'a| b'), ('|a\nb\nc', '3J', 'a b| c'),
+    ('|abc', '~~', 'AB|c'), ('a |word', 'gUiw', 'a |WORD'), ('|AB c', 'guu', '|ab c'), ('|a\nb', '>>', '    |a\nb'), ('    |a', '<<', '|a'),
+    ('|a b c d', 'dw.', '|c d'), ('|a a', 'cwX^w.', 'X |X'), ('|a\nb', 'Ax^j.', 'ax\nb|x'), ('|a', '3ix^', 'xx|xa'),
+    ('|a', 'ox^', 'a\n|x'), ('|a', 'Ox^', '|x\na'), ('|a', '2ox^', 'a\nx\n|x'), ('|abc abc', 'fc', 'ab|c abc'), ('|abc abc', '2fc', 'abc ab|c'),
+    ('|abc,d', 'dt,', '|,d'), ('a(|b(c)d)e', '%', 'a(b(c|)d)e'),
+    ('|ab cd', 'yewviwp', 'ab a|b'), ('|a\nb', 'yyjVp', 'a\n|a'), ('|a b', 'xu', '|a b'), ('|a b', 'xxuu', '|a b'), ('|a b', 'dwu', '|a b'),
+    ('|x\ny', '"ayyj"_dd"ap', 'x\n|x'), ('|foo a foo', '*', 'foo a |foo'), ('|a.b', 'qqxq@q', '|b'), ('|a\na\na', 'qqA!^jq2@q', 'a!\na!\na|!'),
+    ('|<b>x</b>', 'fxcitQ^', '<b>|Q</b>'), ('{\n  |a\n  b\n}', 'di{', '{\n|}'), ('|a b', 'в$', '|') , ('|a b', 'чч', '|b'),
+    ('|a b\na a', ':%s/a/z/g\n', 'z b\n|z z'), ('|ab', ':s/\\(b\\)/x/\n', '|ab'), ('|ab', ':s/(b)/[\\1&]/\n', '|a[bb]'), ('|a\nb\nc', ':2\n', 'a\n|b\nc'),
+    ('|a\nb\nc', ':2,3d\n', '|a'), ('|a\nb\nc', 'Vj:d\n', '|c'), ('|a b c', '/c\n', 'a b |c'), ('|c b c', '/c\nn', '|c b c'), ('|a b', 'i\n^', '\n|a b'),
+]
+
+
+def vim_tests():
+    d = Dir()
+    d.write('a.txt', b'x')
+    d.write('b.txt', b'second\n')
+    a = make_app(d.root, ['a.txt'])
+    a.toggle_vim()
+    b = a.buf
+    bad = []
+    for text, seq, want in VIM:
+        before = text.replace('|', '')
+        b.set_text(before)
+        head = text[:text.index('|')]
+        b.row, b.col, b.anchor = head.count('\n'), len(head) - head.rfind('\n') - 1, None
+        a.vim, a.popups, a.findbar = None, [], None
+        b.undo_stack, b.redo_stack, b.last_kind = [], [], None
+        for ch in seq:
+            keys(a, {'^': 'Esc', '\n': 'Enter'}.get(ch, ch))
+        got = list(b.lines)
+        got[b.row] = got[b.row][:b.col] + '|' + got[b.row][b.col:]
+        if '\n'.join(got) != want:
+            bad.append((text, seq, want, '\n'.join(got)))
+        while b.undo():
+            pass
+        if b.text() != before:
+            bad.append((text, seq, 'undo', b.text()))
+    check('Vim commands (%d)' % len(VIM), not bad, bad)
+
+    b.set_text('one two')
+    b.row = b.col = 0
+    b.undo_stack = []
+    a.vim = None
+    keys(a, 'c', 'w')
+    check('the status bar shows the mode', 'INSERT' in screen_text(a) and not a.screen.block_cursor)
+    typed(a, 'new text')
+    keys(a, 'Backspace', 'Esc')
+    check('a whole insertion is one undo step', b.text() == 'new tex two' and len(b.undo_stack) == 1, (b.text(), len(b.undo_stack)))
+    screen_text(a)
+    check('block cursor in normal mode', a.screen.block_cursor)
+    keys(a, 'C-s')
+    check('IDE shortcuts still work', not b.modified and d.read('a.txt') == b'new tex two')
+    keys(a, 'd', 'C-n', 'w')
+    a.popups.clear()
+    check('an IDE shortcut cancels a half-typed command', b.text() == 'new tex two', b.text())
+    b.anchor, b.row, b.col = (0, 0), 0, 3             # selected with the mouse
+    keys(a, 'd')
+    check('operators work on a mouse selection', b.text() == ' tex two', b.text())
+    typed(a, ':w')
+    keys(a, 'Enter')
+    check(':w', d.read('a.txt') == b' tex two')
+    typed(a, ':e b.txt')
+    keys(a, 'Enter')
+    check(':e opens a file', a.buf.name == 'b.txt')
+    typed(a, 'x:q')
+    keys(a, 'Enter')
+    check(':q asks about unsaved changes', len(a.popups) == 1 and a.buf.name == 'b.txt')
+    a.popups.clear()
+    typed(a, ':q!')
+    keys(a, 'Enter')
+    check(':q! closes without saving', a.buf is b and d.read('b.txt') == b'second\n')
+    a.toggle_vim()
+    typed(a, 'dd')
+    check('Vim mode off: letters are typed', 'dd' in b.text())
+
+
+# ================================================================ interactive rebase
+def rebase_tests():
+    if not shutil.which('git'):
+        return
+    from tidea.rebase import RebasePopup
+    d = Dir()
+
+    def git(*args):
+        return subprocess.run(['git'] + list(args), cwd=d.root, capture_output=True, encoding='utf-8').stdout.strip()
+    git('init', '-q')
+    for k, v in (('user.name', 't'), ('user.email', 't@t'), ('core.autocrlf', 'false'), ('commit.gpgsign', 'false')):
+        git('config', k, v)
+
+    def commit(name, message):
+        d.write(name, message.encode())
+        git('add', '.')
+        git('commit', '-qm', message)
+
+    def subjects():
+        return git('log', '--format=%s').split('\n')
+    for n in 'abcde':
+        commit(n + '.txt', n)
+    a = make_app(d.root)
+    a.git_refresh = lambda: None
+
+    def rebase(*seq):
+        a.popups.clear()
+        a.git_interactive_rebase()
+        check('the rebase window opens', isinstance(a.popups[-1], RebasePopup) and 'Interactive' in screen_text(a))
+        for k in seq:
+            if len(k) > 1 and k[0] == '=':
+                typed(a, k[1:])
+            else:
+                keys(a, k)
+    rebase('Enter')
+    check('nothing to rebase', a.popups and 'Nothing' in a.popups[-1].error)
+    rebase('M-Down', 'Enter')
+    check('reorder', subjects() == ['d', 'e', 'c', 'b', 'a'], subjects())
+    d.write('a.txt', b'dirty')
+    rebase('Down', 'Down', 'd', 'Enter')
+    check('drop, with uncommitted changes', subjects() == ['d', 'e', 'b', 'a'] and d.read('a.txt') == b'dirty' and not os.path.exists(d.path('c.txt')), subjects())
+    git('checkout', '-q', 'a.txt')
+    rebase('r', 'End', '= "$x" \'#1\' нов', 'Enter', 'Enter')
+    check('reword', subjects()[0] == 'd "$x" \'#1\' нов', subjects())
+    git('commit', '-q', '--amend', '-m', '#7 hash')
+    rebase('s', 'Enter')
+    check('squash keeps both messages', git('log', '-1', '--format=%B') == 'e\n\n#7 hash' and len(subjects()) == 3, git('log', '-1', '--format=%B'))
+    rebase('End', 's', 'Enter')
+    check('the oldest commit cannot be squashed', 'oldest' in a.popups[-1].error)
+    rebase('End', 'r', 'C-u', '=root', 'Enter', 'Enter')
+    check('reword the first commit of the repository', subjects()[-1] == 'root', subjects())
+    rebase('End', 'Up', 'f', 'Enter')
+    check('fixup into the first commit', subjects() == ['e', 'root'], subjects())
+
+    commit('x.txt', 'one')
+    commit('x.txt', 'two')
+    head = git('rev-parse', 'HEAD')
+    rebase('M-Down', 'Enter')
+    check('a conflict stops the rebase', a.popups and a.popups[-1].title == 'Rebase in progress', a.status_text)
+    press(a, 'Abort')
+    check('abort restores the branch', git('rev-parse', 'HEAD') == head and not a.rebase_in_progress(a.git))
+    rebase('M-Down', 'Enter')
+    for _ in range(4):
+        if not a.rebase_in_progress(a.git):
+            break
+        d.write('x.txt', b'merged %d' % _)
+        git('add', '.')
+        a.popups.clear()
+        a.git_interactive_rebase()
+        press(a, 'Continue')
+    check('continue after resolving', not a.rebase_in_progress(a.git) and subjects()[:2] == ['one', 'two'], subjects())
+    git('checkout', '-q', '-b', 'side', 'HEAD~1')
+    commit('s.txt', 's')
+    git('checkout', '-q', '-')
+    git('merge', '-q', '--no-edit', 'side')
+    a.popups.clear()
+    a.git_interactive_rebase()
+    check('merges are not flattened', not a.popups and 'merge' in a.status_text)
+
+
+# ================================================================ compilers
+def toolchain_tests():
+    from tidea import javatools, toolchains
+    d = Dir()
+    cls = 'public class %s { public static void main(String[] a) { System.out.println("Привет".length() + "Привет"); } }\r\n'
+    files = [d.write('Ru.java', (cls % 'Ru').encode('cp1251')), d.write('Bom.java', textfile.BOM + (cls % 'Bom').encode())]
+    plain = d.write('Plain.java', (cls % 'Plain').encode())
+    check('only unusual sources are copied for the compiler', javatools.utf8_copy(plain) == '' and all(javatools.utf8_copy(f) for f in files))
+    check('encoding for a compiler', (textfile.common_encoding(files[:1]), textfile.common_encoding([plain]), textfile.common_encoding([files[0], plain])) ==
+          ('windows-1251', 'utf-8', 'utf-8'))
+    if javatools.java_bin():
+        h = javatools.Helper()
+        out = d.path('out')
+        args = []
+        for f in files + [plain]:
+            args += [f, javatools.utf8_copy(f)]
+        rows = h.request('BUILD', '', out, '', *args)
+        h.close()
+        runs = [subprocess.run([javatools.java_bin(), '-Dstdout.encoding=UTF-8', '-Dfile.encoding=UTF-8', '-cp', out, c], capture_output=True).stdout.strip()
+                for c in ('Ru', 'Bom', 'Plain')]
+        check('Java builds windows-1251 sources and a BOM', runs == ['6Привет'.encode()] * 3, (rows, runs))
+
+    check('language list', toolchains.parse('C++, ts,kotlin,js') == ['java', 'cpp', 'javascript', 'kotlin'] and toolchains.parse(' ') == [], toolchains.parse('C++, ts,kotlin,js'))
+    try:
+        toolchains.parse('java,cobol')
+        check('unknown language', False)
+    except ValueError as e:
+        check('unknown language', str(e) == 'cobol')
+    calls = []
+    saved = toolchains.winget, toolchains.installed, toolchains.install_kotlin
+    toolchains.winget = lambda package, extra: calls.append(package) or package != 'GoLang.Go'
+    toolchains.installed = lambda key: key == 'python'
+
+    def broken():
+        raise OSError('checksum mismatch')
+    toolchains.install_kotlin = broken
+    try:
+        n = toolchains.install(['python', 'go', 'kotlin', 'cpp'])
+    finally:
+        toolchains.winget, toolchains.installed, toolchains.install_kotlin = saved
+    check('installing languages: skips what is there, goes on after an error', n == 2 and calls == ['GoLang.Go', 'BrechtSanders.WinLibs.POSIX.UCRT'], (n, calls))
+    setup = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'packaging', 'windows', 'tidea.iss'), encoding='utf-8-sig').read()
+    import re
+    check('the setup program offers the same languages', set(re.findall(r"AddLanguage\(\d, '(\w+)'", setup)) == set(toolchains.LANGUAGES))
+
+
+def main():
+    for title, fn in (('Files on disk', format_tests), ('Changes by other programs', conflict_tests), ('Crash recovery', recovery_tests),
+                      ('Project-wide edits', project_edit_tests), ('Git and encodings', git_encoding_tests), ('Undo', undo_tests), ('JSON, YAML, TOML, CSS, HTML', markup_tests), ('Vim mode', vim_tests),
+                      ('Interactive rebase', rebase_tests), ('Compilers', toolchain_tests)):
+        print(title)
+        fn()
+    shutil.rmtree(HOME, ignore_errors=True)
+    print('\n%s' % ('EDITOR TESTS PASSED' if not FAILS else 'FAILED: %s' % ', '.join(FAILS)))
+    return 1 if FAILS else 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

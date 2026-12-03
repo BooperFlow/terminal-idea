@@ -84,6 +84,28 @@ def shell_command():
     return [shell if os.path.exists(shell) else '/bin/sh', '-i']
 
 
+def refresh_path():
+    """Windows: add the folders that installers put into PATH after this process (or its terminal) was started."""
+    if not WINDOWS:
+        return
+    import winreg
+    have = os.environ.get('PATH', '').split(os.pathsep)
+    known = {os.path.normcase(p.rstrip('\\/')) for p in have}
+    for root, key in ((winreg.HKEY_LOCAL_MACHINE, r'SYSTEM\CurrentControlSet\Control\Session Manager\Environment'),
+                      (winreg.HKEY_CURRENT_USER, 'Environment')):
+        try:
+            with winreg.OpenKey(root, key) as k:
+                value = os.path.expandvars(winreg.QueryValueEx(k, 'Path')[0])
+        except OSError:
+            continue
+        for p in value.split(os.pathsep):
+            n = os.path.normcase(p.strip().rstrip('\\/'))
+            if n and n not in known:
+                known.add(n)
+                have.append(p.strip())
+    os.environ['PATH'] = os.pathsep.join(have)
+
+
 # ------------------------------------------------------------------ clipboard (Windows)
 def win_clipboard_set(text):
     import ctypes

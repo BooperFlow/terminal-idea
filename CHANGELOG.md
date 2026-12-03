@@ -1,5 +1,21 @@
 # Changelog
 
+## 2.6.0
+- **Windows setup asks which languages you want to use** and downloads them: Java, Python, C/C++, JavaScript/TypeScript,
+  Kotlin, Go, Rust. Later: run Setup again, or `tidea --install-languages python,go`.
+- **Your files are safe from overwriting**: when another program changed a file you are editing, autosave leaves it alone
+  and Ctrl+S asks (show the difference, keep your edits, load from disk).
+- **Encodings and line endings are kept**: windows-1251 and other sources, BOM, CRLF and mixed line endings are saved as they
+  were — also by Replace in Files, renaming and other project-wide edits, which used to damage such files. Java builds them.
+  File > File Encoding… reads a file in another encoding or converts it.
+- **Vim mode** (View > Vim Mode): motions, operators, text objects, visual mode, registers, macros, `.`, `:s` and more; works in
+  the Russian keyboard layout.
+- **Interactive rebase** (Git > Interactive Rebase…): reorder, reword, squash, fix up and drop commits.
+- **Highlighting of JSON, YAML, TOML, INI, CSS, SCSS, HTML and XML**; Ctrl+/ uses the right comments there.
+- Fixed: a tab closed or the IDE exited although saving failed; recovered text of deleted files was lost; breakpoints did not
+  follow undo; crashes with several carets after undo and when moving a selection below the last line; partial commits of
+  windows-1251 files.
+
 ## 2.5.0
 - **Lombok** works: its processor runs during analysis, build and tests; completion and go to declaration know the
   generated getters, setters, builders and loggers.

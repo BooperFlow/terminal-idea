@@ -1,11 +1,12 @@
 """Text buffer with caret, selection, undo/redo and IntelliJ-style editing actions."""
 import itertools
 import os
-import shutil
 import re
 import time
 
+from . import markup, textfile
 from .highlight import Highlighter
+from .textfile import FileChanged, decode_bytes  # noqa: F401 - part of this module's interface
 from .util import TAB, is_ident_char, vcol, col_from_vcol
 
 INDENT = ' ' * TAB
@@ -14,36 +15,20 @@ CLOSERS = set(')]}')
 _ids = itertools.count(1)
 
 
-def decode_bytes(data):
-    """Decode file bytes: UTF-8 first, then windows-1251 (common for Russian sources), then latin-1."""
-    if data.startswith(b'\xef\xbb\xbf'):
-        data = data[3:]
-    try:
-        return data.decode('utf-8'), 'utf-8'
-    except UnicodeDecodeError:
-        pass
-    try:
-        text = data.decode('cp1251')
-        if sum(1 for ch in text if '\u0400' <= ch <= '\u04ff') > 0:
-            return text, 'windows-1251'
-    except UnicodeDecodeError:
-        pass
-    return data.decode('latin-1'), 'latin-1'
-
-
 def indent_of(line):
     return line[:len(line) - len(line.lstrip(' \t'))]
 
 
 class Buffer:
-    def __init__(self, path=None, text='', encoding='utf-8'):
+    def __init__(self, path=None, text='', encoding='utf-8', raw=None):
+        """raw: the bytes the text was read from; without them the file is read to notice later changes on disk."""
         self.path = os.path.realpath(path) if path else None
-        self.encoding = encoding
-        self.eol = '\r\n' if '\r\n' in text else '\n'
-        text = text.replace('\r\n', '\n').replace('\r', '\n')
-        self.lines = text.split('\n')
+        self.format = textfile.Format(text, encoding)
+        self.chosen_encoding = None      # set by File > File Encoding…
+        self.lines = textfile.normalize(text).split('\n')
         self.row = self.col = 0
         self.anchor = None
+        self.linewise = False            # Vim's V: the selection covers whole lines
         self.pref_vcol = None
         self.top = self.hscroll = 0
         self.undo_stack, self.redo_stack = [], []
@@ -54,13 +39,35 @@ class Buffer:
         self.hl = Highlighter(self)
         self.diags = []
         self.mtime = os.path.getmtime(self.path) if self.path and os.path.exists(self.path) else 0
+        if raw is None:
+            raw = self.disk_bytes()
+        self.disk_digest = None if raw is None else textfile.digest(raw)
+        self.conflict = False            # changed on disk while it has unsaved edits: autosave leaves it alone
         self.find_matches = []
         self._nlines = len(self.lines)
         self.line_shift_hook = None      # called with (row, delta) when lines are inserted/removed
         self.claude_marks = set()        # rows changed by Claude (gutter marker until the next edit)
         self.claude_marks_version = -1
 
+    @classmethod
+    def load(cls, path, data=None):
+        if data is None:
+            with open(path, 'rb') as f:
+                data = f.read()
+        text, fmt = textfile.parse(data)
+        b = cls(path, text, raw=data)
+        b.format = fmt
+        return b
+
     # ---------- basic info ----------
+    @property
+    def encoding(self):
+        return self.format.encoding
+
+    @property
+    def eol(self):
+        return self.format.eol
+
     @property
     def name(self):
         return os.path.basename(self.path) if self.path else 'untitled'
@@ -79,46 +86,70 @@ class Buffer:
         return lang_of(self.path)
 
     @property
+    def syntax(self):
+        """Highlighting of files without a language: 'json', 'yaml', 'html'… or None."""
+        return markup.syntax_of(self.path)
+
+    @property
     def comment_prefix(self):
         from .languages import COMMENT
+        if not self.lang and self.syntax in markup.COMMENTS:
+            return markup.COMMENTS[self.syntax][0]
         return COMMENT.get(self.lang, '#' if self.path and self.path.endswith(('.sh', '.yml', '.yaml', '.toml', '.properties', '.cfg', '.ini', 'Makefile')) else '//')
 
     def text(self):
         return '\n'.join(self.lines)
 
-    def save(self):
+    def disk_bytes(self):
+        """Current bytes of the file, or None when there is none (or it cannot be read)."""
+        if not self.path:
+            return None
+        try:
+            with open(self.path, 'rb') as f:
+                return f.read()
+        except OSError:
+            return None
+
+    def disk_changed(self):
+        """Did something else change the file since it was read or saved here? (a deleted file is not a conflict)"""
+        data = self.disk_bytes()
+        return data is not None and textfile.digest(data) != self.disk_digest
+
+    def _on_disk(self, data):
+        self.disk_digest = textfile.digest(data)
+        self.saved_id = self.change_id
+        self.last_kind = None            # typing after a save is a new undo step
+        self.conflict = False
+        self.mtime = os.path.getmtime(self.path)
+
+    def save(self, overwrite=False):
+        """Write the file; raises FileChanged when it was changed on disk (unless overwrite) and OSError."""
         if not self.path:
             return False
-        data = self.text()
-        if self.eol != '\n':
-            data = data.replace('\n', self.eol)
-        d = os.path.dirname(self.path)
-        os.makedirs(d, exist_ok=True)
-        tmp = os.path.join(d, '.%s.tidea-tmp' % os.path.basename(self.path))
-        with open(tmp, 'w', encoding='utf-8', newline='') as f:
-            f.write(data)
-        try:
-            if os.path.exists(self.path):
-                shutil.copymode(self.path, tmp)
-            os.replace(tmp, self.path)
-        except OSError:
-            if os.path.exists(tmp):
-                os.remove(tmp)
-            raise
-        self.encoding = 'utf-8'
-        self.saved_id = self.change_id
-        self.mtime = os.path.getmtime(self.path)
+        data, enc = self.format.encode(self.lines)
+        disk = None if overwrite else self.disk_bytes()
+        if disk is not None and textfile.digest(disk) != self.disk_digest:
+            if disk != data:
+                raise FileChanged('%s was changed on disk' % self.name)
+            self._on_disk(data)
+            return True
+        textfile.write_bytes(self.path, data)
+        self.format.encoding = enc
+        if self.format.mixed:
+            self.format.set_eols(self.format.join(self.lines))
+        self._on_disk(data)
         return True
 
     def reload(self):
         with open(self.path, 'rb') as f:
-            text, self.encoding = decode_bytes(f.read())
+            data = f.read()
+        text, fmt = textfile.parse(data, self.chosen_encoding)
         self.snapshot('reload')
-        self.lines = text.replace('\r\n', '\n').replace('\r', '\n').split('\n')
+        self.format = fmt
+        self.lines = text.split('\n')
         self._nlines = len(self.lines)
         self.changed(0)
-        self.saved_id = self.change_id
-        self.mtime = os.path.getmtime(self.path)
+        self._on_disk(data)
         self.clamp()
 
     # ---------- undo ----------
@@ -138,8 +169,16 @@ class Buffer:
         if not src:
             return False
         dst.append((list(self.lines), self.row, self.col, self.anchor, self.change_id))
+        old = self.lines
         self.lines, self.row, self.col, self.anchor, cid = src.pop()
+        self.lines = list(self.lines)    # Vim mode may still hold this undo step
         self._nlines = len(self.lines)
+        self.carets = []                 # their positions belong to the other text
+        delta = len(self.lines) - len(old)
+        if delta and self.line_shift_hook:
+            n = min(len(old), len(self.lines))
+            row = next((i for i in range(n) if old[i] != self.lines[i]), n)
+            self.line_shift_hook(max(0, row - 1), delta)
         self.hl.invalidate(0)
         self.version += 1
         self.change_id = cid
@@ -162,6 +201,10 @@ class Buffer:
             self.line_shift_hook(row, n - self._nlines)
         self._nlines = n
 
+    def touch(self):
+        """Mark as modified although the text is the same (other encoding or line endings)."""
+        self.change_id = next(_ids)
+
     def clamp(self):
         self.row = max(0, min(self.row, len(self.lines) - 1))
         self.col = max(0, min(self.col, len(self.lines[self.row])))
@@ -171,6 +214,9 @@ class Buffer:
 
     # ---------- selection ----------
     def sel(self):
+        if self.linewise and self.anchor is not None:
+            r1, r2 = sorted((self.anchor[0], self.row))
+            return (r1, 0), (r2, len(self.lines[r2]))
         if self.anchor is None or self.anchor == (self.row, self.col):
             return None
         a, b = self.anchor, (self.row, self.col)
@@ -253,6 +299,7 @@ class Buffer:
                 self.anchor = (self.row, self.col)
         else:
             self.anchor = None
+            self.linewise = False
 
     def move_to(self, row, col, select=False, keep_pref=False):
         self._begin_move(select)
@@ -389,7 +436,7 @@ class Buffer:
             self.insert(ch + PAIRS[ch])
             self.col -= 1
             return
-        if ch == '}' and not line[:self.col].strip() and self.lang != 'python':
+        if ch == '}' and not line[:self.col].strip() and self.lang != 'python' and self.syntax not in ('yaml', 'html', 'text'):
             self.insert(ch)
             self.reindent_line(self.row)
             return
@@ -588,10 +635,20 @@ class Buffer:
         if not rows:
             rows = [r1]
         cp = self.comment_prefix
+        end = markup.COMMENTS.get(self.syntax, ('', ''))[1] if not self.lang else ''
         all_commented = all(self.lines[r].lstrip().startswith(cp) for r in rows)
         for r in rows:
             line = self.lines[r]
-            if all_commented:
+            if end:                      # /* … */ and <!-- … --> around the text
+                a = len(indent_of(line))
+                text = line[a:].rstrip()
+                if all_commented:
+                    text = text[len(cp):].strip()
+                    text = text[:-len(end)].rstrip() if text.endswith(end) else text
+                else:
+                    text = '%s %s %s' % (cp, text, end)
+                self.lines[r] = line[:a] + text
+            elif all_commented:
                 i = line.index(cp)
                 rest = line[i + len(cp):]
                 if cp == '#' and rest.startswith(' '):
@@ -621,6 +678,7 @@ class Buffer:
         if self.anchor:
             self.anchor = (self.anchor[0] + d, self.anchor[1])
         self.changed(min(r1, r1 + d))
+        self.clamp()                     # a selection can end at the start of the line after the block
 
     def extend_selection(self):
         s = self.sel()

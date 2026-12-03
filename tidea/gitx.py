@@ -6,6 +6,7 @@ import re
 import tempfile
 import threading
 
+from . import textfile
 from .util import clip, pad, rel, swidth
 from .widgets import ConfirmDialog, Field, InputDialog, ListItem, ListPopup, Popup, TextViewer, draw_box
 
@@ -403,13 +404,13 @@ class GitMixin:
             if rc != 0:
                 return rc, out, err
         for p, chosen in partial.items():
-            rc, diff, err = g.run(['diff', '--no-color', '--', g.rel(p)])
-            header, hunks = diff_hunks(diff)
+            rc, diff, err = g.run_bytes(['diff', '--no-color', '--', g.rel(p)])
+            header, hunks = diff_hunks(diff.decode('utf-8', 'surrogateescape'))     # the patch must match byte for byte
             pick = [hunks[i] for i in chosen if i < len(hunks)]
             if not pick:
                 continue
             fd, tmp = tempfile.mkstemp(suffix='.patch')
-            with os.fdopen(fd, 'w', encoding='utf-8', newline='') as f:
+            with os.fdopen(fd, 'w', encoding='utf-8', errors='surrogateescape', newline='') as f:
                 f.write(hunk_patch(header, pick))
             rc, out, err = g.run(['apply', '--cached', '--recount', tmp])
             os.remove(tmp)
@@ -516,10 +517,10 @@ class GitMixin:
                 b.lines = new_text.split('\n')
                 b.changed(0)
                 b.clamp()
-                b.save()
+                if not self.save_buffer(b):
+                    return
             else:
-                with open(path, 'w', encoding='utf-8', newline='') as f:
-                    f.write(new_text)
+                textfile.rewrite(path, new_text)
             g = self.git_ok(quiet=True)
             if complete and g:
                 g.add([path])

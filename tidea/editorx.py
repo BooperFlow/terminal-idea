@@ -310,6 +310,7 @@ def apply(b, op):
             before = len(b.lines[r])
             nlines = len(b.lines)
             b.anchor, b.row, b.col = a, r, c
+            b.clamp()                       # an edit at another caret can shorten the line (typing } unindents it)
             op(b)
             if len(b.lines) != nlines:      # merged / split lines: keep it simple, stop here
                 cur[:] = [b.anchor, b.row, b.col, prim]
