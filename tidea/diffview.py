@@ -121,8 +121,9 @@ class DiffPopup(Popup):
         foot = '↑↓ PgUp/PgDn scroll · n/p next/previous change' + (' · Enter go to line' if self.on_jump else '') + ' · Esc close'
         bx = x + 2
         self.btn_pos = []
+        from .i18n import tr
         for label, key, fn in self.buttons:
-            s = '[ %s ]' % label
+            s = '[ %s ]' % tr(label)
             app.put(y + h - 2, bx, s, t.attr('white', 'tab_active_bg', 'b'))
             self.btn_pos.append((bx, bx + swidth(s), fn))
             bx += swidth(s) + 2

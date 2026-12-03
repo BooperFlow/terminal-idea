@@ -2,6 +2,7 @@
 import os
 import re
 import shutil
+import sys
 import subprocess
 import unicodedata
 
@@ -177,6 +178,8 @@ class Clipboard:
         self.windows = os.name == 'nt'
         if self.windows:
             self.copy_cmd = self.paste_cmd = None
+        elif sys.platform == 'darwin' and shutil.which('pbcopy'):
+            self.copy_cmd, self.paste_cmd = ['pbcopy'], ['pbpaste']
         elif os.environ.get('WAYLAND_DISPLAY') and shutil.which('wl-copy'):
             self.copy_cmd, self.paste_cmd = ['wl-copy'], ['wl-paste', '-n']
         elif os.environ.get('DISPLAY') and shutil.which('xclip'):

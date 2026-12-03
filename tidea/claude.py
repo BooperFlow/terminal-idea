@@ -26,7 +26,7 @@ SYSTEM_PROMPT = (
 READ_TOOLS = ['Read', 'Grep', 'Glob', 'TodoWrite']
 DEV_COMMANDS = ['javac', 'java', 'jar', 'ls', 'find', 'grep', 'cat', 'head', 'tail', 'wc', 'tree', 'mkdir', 'touch',
                 'mvn', 'gradle', './gradlew', './mvnw', 'git status', 'git diff', 'git log', 'git show',
-                'cargo', 'rustc', 'rustfmt']
+                'cargo', 'rustc', 'rustfmt', 'go', 'gofmt', 'node', 'tsc', 'kotlinc']
 CODE_TOOLS = READ_TOOLS + ['Edit', 'MultiEdit', 'Write', 'NotebookEdit'] + ['Bash(%s:*)' % c for c in DEV_COMMANDS]
 FULL_TOOLS = READ_TOOLS + ['Edit', 'MultiEdit', 'Write', 'NotebookEdit', 'Bash', 'WebFetch', 'WebSearch']
 MODES = ('ask', 'code', 'full')

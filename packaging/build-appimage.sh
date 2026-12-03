@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Builds dist/Terminal_IDEA-x86_64.AppImage: a self-contained app with its own
-# Python (python-build-standalone) and a jlink'ed Java 25 runtime (Eclipse Temurin).
+# Builds dist/Terminal_IDEA-<arch>.AppImage (x86_64 or aarch64, from ARCH or the build machine): a self-contained app
+# with its own Python (python-build-standalone) and a jlink'ed Java 25 runtime (Eclipse Temurin).
 # Requirements on the build machine: bash, curl, tar, sha256sum, mksquashfs (squashfs-tools).
 set -euo pipefail
 
@@ -10,18 +10,30 @@ DL="$BUILD/downloads"
 APPDIR="$BUILD/AppDir"
 DIST="$ROOT/dist"
 VERSION="$(sed -n "s/^__version__ = '\(.*\)'/\1/p" "$ROOT/tidea/__init__.py")"
+ARCH="${ARCH:-$(uname -m)}"
+case "$ARCH" in arm64) ARCH=aarch64 ;; amd64) ARCH=x86_64 ;; esac
 # Stable file name: in-place self-updates keep the `tidea` symlink and menu entry valid.
-OUT="$DIST/Terminal_IDEA-x86_64.AppImage"
+OUT="$DIST/Terminal_IDEA-$ARCH.AppImage"
 
-# Pinned inputs (immutable release files, verified by SHA-256).
-PY_FILE="cpython-3.12.16+20261201-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz"
-PY_URL="https://github.com/astral-sh/python-build-standalone/releases/download/20261201/cpython-3.12.16%2B20261201-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz"
-PY_SHA="9c494efad4224aa6f6ed2e0083ff26abd2a743c6698451fd99758974b453a617"
-JDK_FILE="OpenJDK25U-jdk_x64_linux_hotspot_25.0.5.1_2.tar.gz"
-JDK_URL="https://github.com/adoptium/temurin25-binaries/releases/download/jdk-25.0.5.1%2B2/OpenJDK25U-jdk_x64_linux_hotspot_25.0.5.1_2.tar.gz"
-JDK_SHA="760f91b22c3efc9bd1b64ff950598231be82928cc807e30691a0e7a2995a62c0"
+# Pinned inputs (immutable release files, verified by SHA-256; values from the projects' published checksum files).
+PBS=20261201
+PYV=3.12.16
+JDKV=25.0.5.1_2
+if [ "$ARCH" = aarch64 ]; then
+    PY_SHA="75e8448caee1ad84d8ed3b923e7f48046da746b5f944acc9ff0834b5d27d4f67"
+    JDK_ARCH=aarch64
+    JDK_SHA="c37879e0d08eeb1baa69fcbb7758cd455b7b1c0ceab1e2a136ccb1713c530984"
+else
+    PY_SHA="9c494efad4224aa6f6ed2e0083ff26abd2a743c6698451fd99758974b453a617"
+    JDK_ARCH=x64
+    JDK_SHA="760f91b22c3efc9bd1b64ff950598231be82928cc807e30691a0e7a2995a62c0"
+fi
+PY_FILE="cpython-$PYV+$PBS-$ARCH-unknown-linux-gnu-install_only_stripped.tar.gz"
+PY_URL="https://github.com/astral-sh/python-build-standalone/releases/download/$PBS/cpython-$PYV%2B$PBS-$ARCH-unknown-linux-gnu-install_only_stripped.tar.gz"
+JDK_FILE="OpenJDK25U-jdk_${JDK_ARCH}_linux_hotspot_$JDKV.tar.gz"
+JDK_URL="https://github.com/adoptium/temurin25-binaries/releases/download/jdk-25.0.5.1%2B2/$JDK_FILE"
 # AppImage type2 runtime (static, needs no libfuse2 on the user's machine). Set RUNTIME_SHA to pin it.
-RUNTIME_URL="https://github.com/AppImage/type2-runtime/releases/download/continuous/runtime-x86_64"
+RUNTIME_URL="https://github.com/AppImage/type2-runtime/releases/download/continuous/runtime-$ARCH"
 RUNTIME_SHA="${RUNTIME_SHA:-}"
 
 # Java modules: all of Java SE + compiler (code analysis), JDI/JDWP (debugging), locales, crypto.
@@ -50,7 +62,7 @@ mkdir -p "$DL" "$DIST"
 
 fetch "$PY_URL" "$PY_FILE" "$PY_SHA"
 fetch "$JDK_URL" "$JDK_FILE" "$JDK_SHA"
-fetch "$RUNTIME_URL" "runtime-x86_64" "$RUNTIME_SHA"
+fetch "$RUNTIME_URL" "runtime-$ARCH" "$RUNTIME_SHA"
 
 log "Preparing AppDir"
 rm -rf "$APPDIR" "$BUILD/python" "$BUILD/jdk"
@@ -113,6 +125,6 @@ TIDEA_SPAWNED=1 "$APPDIR/AppRun" --selftest
 log "Packing squashfs"
 rm -f "$BUILD/app.squashfs" "$OUT"
 mksquashfs "$APPDIR" "$BUILD/app.squashfs" -root-owned -noappend -comp zstd -Xcompression-level 19 -b 1M -quiet
-cat "$DL/runtime-x86_64" "$BUILD/app.squashfs" > "$OUT"
+cat "$DL/runtime-$ARCH" "$BUILD/app.squashfs" > "$OUT"
 chmod +x "$OUT"
 log "Done: $OUT ($(du -h "$OUT" | cut -f1))"

@@ -66,7 +66,10 @@ def jdk_search_globs():
         return globs + [os.path.join(os.path.expanduser('~'), '.jdks', '*')]
     return ['~/.jdks/*', '/usr/lib/jvm/*', '/usr/java/*', '/opt/java/*', '/opt/jdk*', '/opt/*jdk*',
             '~/.sdkman/candidates/java/*', '~/.local/share/jdks/*', '/usr/local/lib/jvm/*',
-            '/Library/Java/JavaVirtualMachines/*/Contents/Home']
+            '/Library/Java/JavaVirtualMachines/*/Contents/Home',            # macOS installers
+            '/opt/homebrew/opt/openjdk*/libexec/openjdk.jdk/Contents/Home',  # Homebrew (Apple silicon)
+            '/usr/local/opt/openjdk*/libexec/openjdk.jdk/Contents/Home',     # Homebrew (Intel)
+            '~/Library/Java/JavaVirtualMachines/*/Contents/Home']
 
 
 def python_candidates():

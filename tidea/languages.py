@@ -1,20 +1,29 @@
-"""Supported languages: Java, C, C++, Python, Rust — detection, toolchains, templates, keywords."""
+"""Supported languages: Java, C, C++, Python, Rust, Go, JavaScript, TypeScript, Kotlin — detection, toolchains,
+templates, keywords."""
 import os
 import re
 import shutil
 import subprocess
 
-LANGS = ('java', 'c', 'cpp', 'python', 'rust')
-LANG_NAMES = {'java': 'Java', 'c': 'C', 'cpp': 'C++', 'python': 'Python', 'rust': 'Rust'}
+LANGS = ('java', 'c', 'cpp', 'python', 'rust', 'go', 'javascript', 'typescript', 'kotlin')
+OTHER_LANGS = LANGS[1:]          # everything except Java (which has its own compiler service)
+LANG_NAMES = {'java': 'Java', 'c': 'C', 'cpp': 'C++', 'python': 'Python', 'rust': 'Rust', 'go': 'Go',
+              'javascript': 'JavaScript', 'typescript': 'TypeScript', 'kotlin': 'Kotlin'}
 EXTS = {
     'java': ('.java',),
     'c': ('.c', '.h'),
     'cpp': ('.cpp', '.cc', '.cxx', '.c++', '.hpp', '.hh', '.hxx', '.h++', '.ipp'),
     'python': ('.py', '.pyw'),
     'rust': ('.rs',),
+    'go': ('.go',),
+    'javascript': ('.js', '.mjs', '.cjs', '.jsx'),
+    'typescript': ('.ts', '.mts', '.cts', '.tsx'),
+    'kotlin': ('.kt', '.kts'),
 }
-SOURCE_EXTS = {'java': ('.java',), 'c': ('.c',), 'cpp': ('.cpp', '.cc', '.cxx', '.c++'), 'python': ('.py',), 'rust': ('.rs',)}
-COMMENT = {'java': '//', 'c': '//', 'cpp': '//', 'python': '#', 'rust': '//'}
+SOURCE_EXTS = {'java': ('.java',), 'c': ('.c',), 'cpp': ('.cpp', '.cc', '.cxx', '.c++'), 'python': ('.py',), 'rust': ('.rs',),
+               'go': ('.go',), 'javascript': ('.js', '.mjs', '.cjs'), 'typescript': ('.ts', '.mts', '.cts'), 'kotlin': ('.kt',)}
+COMMENT = {'java': '//', 'c': '//', 'cpp': '//', 'python': '#', 'rust': '//', 'go': '//', 'javascript': '//',
+           'typescript': '//', 'kotlin': '//'}
 
 C_KEYWORDS = frozenset('''auto break case char const continue default do double else enum extern float for goto if
 inline int long register restrict return short signed sizeof static struct switch typedef union unsigned void
@@ -51,6 +60,32 @@ Cell HashMap HashSet BTreeMap BTreeSet VecDeque Default Clone Copy Debug Display
 IntoIterator From Into ToString std::io std::io::stdin std::collections std::fmt std::env::args read_line trim parse
 unwrap expect iter into_iter collect map filter len push pop insert remove contains clone to_string as_str'''.split()
 
+GO_KEYWORDS = frozenset('''break case chan const continue default defer else fallthrough for func go goto if import interface
+map package range return select struct switch type var true false nil iota'''.split())
+GO_TYPES = frozenset('''bool byte complex64 complex128 error float32 float64 int int8 int16 int32 int64 rune string uint uint8
+uint16 uint32 uint64 uintptr any comparable'''.split())
+GO_LIB = '''fmt.Println fmt.Printf fmt.Sprintf fmt.Scan fmt.Scanln fmt.Errorf len cap append make new copy delete panic recover
+print println strings.Split strings.Join strings.Contains strings.TrimSpace strconv.Itoa strconv.Atoi os.Args os.Exit
+bufio.NewReader bufio.NewScanner os.Stdin errors.New sort.Ints sort.Strings math.Sqrt math.Max math.Min time.Now'''.split()
+JS_KEYWORDS = frozenset('''break case catch class const continue debugger default delete do else export extends finally for
+function if import in instanceof let new return super switch this throw try typeof var void while with yield async await
+of static get set true false null undefined NaN Infinity'''.split())
+TS_KEYWORDS = JS_KEYWORDS | frozenset('''interface type enum implements private protected public readonly abstract declare
+namespace module keyof infer as is satisfies never unknown any number string boolean bigint symbol object void'''.split())
+JS_LIB = '''console.log console.error console.table Math.floor Math.random Math.max Math.min JSON.stringify JSON.parse
+Array.from Object.keys Object.values Object.entries Promise setTimeout setInterval parseInt parseFloat String Number
+Boolean Array Object Map Set Date Error RegExp require module.exports process.argv process.exit map filter reduce forEach
+push pop slice splice join split includes indexOf length toString'''.split()
+KOTLIN_KEYWORDS = frozenset('''as break class continue do else false for fun if in interface is null object package return super
+this throw true try typealias typeof val var when while by catch constructor delegate dynamic field file finally get import
+init param property receiver set setparam where actual abstract annotation companion const crossinline data enum expect
+external final infix inline inner internal lateinit noinline open operator out override private protected public reified
+sealed suspend tailrec vararg'''.split())
+KOTLIN_TYPES = frozenset('Int Long Short Byte Double Float Boolean Char String Unit Any Nothing Array List MutableList Map '
+                         'MutableMap Set MutableSet Pair'.split())
+KOTLIN_LIB = '''println print readLine readln listOf mutableListOf mapOf mutableMapOf setOf arrayOf repeat require check
+error TODO run let apply also with takeIf lazy forEach map filter first last size isEmpty joinToString toInt toString'''.split()
+
 LIVE_TEMPLATES = {
     'c': {
         'main': ('main() function', 'int main(void) {\n    $END$\n    return 0;\n}'),
@@ -85,6 +120,44 @@ LIVE_TEMPLATES = {
         'tmod': ('tests module', '#[cfg(test)]\nmod tests {\n    use super::*;\n\n    #[test]\n    fn $END$() {\n        \n    }\n}'),
         'rl': ('read a line from stdin', 'let mut line = String::new();\nstd::io::stdin().read_line(&mut line).unwrap();\n$END$'),
     },
+    'go': {
+        'main': ('func main()', 'func main() {\n\t$END$\n}'),
+        'pl': ('fmt.Println', 'fmt.Println($END$)'),
+        'pf': ('fmt.Printf', 'fmt.Printf("%v\\n", $END$)'),
+        'fori': ('for i := 0; i < n; i++', 'for i := 0; i < $END$; i++ {\n\t\n}'),
+        'forr': ('for _, v := range …', 'for _, v := range $END$ {\n\t\n}'),
+        'err': ('if err != nil', 'if err != nil {\n\treturn $END$err\n}'),
+        'fn': ('function', 'func $END$() {\n\t\n}'),
+        'st': ('struct', 'type $END$ struct {\n\t\n}'),
+        'test': ('test function', 'func Test$END$(t *testing.T) {\n\t\n}'),
+    },
+    'javascript': {
+        'log': ('console.log', 'console.log($END$);'),
+        'fn': ('function', 'function $END$() {\n    \n}'),
+        'af': ('arrow function', 'const $END$ = () => {\n    \n};'),
+        'fori': ('for loop', 'for (let i = 0; i < $END$; i++) {\n    \n}'),
+        'forof': ('for … of', 'for (const item of $END$) {\n    \n}'),
+        'cls': ('class', 'class $END$ {\n    constructor() {\n        \n    }\n}'),
+        'test': ('node:test case', "test('$END$', () => {\n    \n});"),
+    },
+    'typescript': {
+        'log': ('console.log', 'console.log($END$);'),
+        'fn': ('function', 'function $END$(): void {\n    \n}'),
+        'af': ('arrow function', 'const $END$ = (): void => {\n    \n};'),
+        'fori': ('for loop', 'for (let i = 0; i < $END$; i++) {\n    \n}'),
+        'forof': ('for … of', 'for (const item of $END$) {\n    \n}'),
+        'int': ('interface', 'interface $END$ {\n    \n}'),
+        'cls': ('class', 'class $END$ {\n    constructor() {\n        \n    }\n}'),
+    },
+    'kotlin': {
+        'main': ('fun main()', 'fun main() {\n    $END$\n}'),
+        'pl': ('println', 'println($END$)'),
+        'fori': ('for (i in 0 until n)', 'for (i in 0 until $END$) {\n    \n}'),
+        'iter': ('for (item in …)', 'for (item in $END$) {\n    \n}'),
+        'fn': ('function', 'fun $END$() {\n    \n}'),
+        'dc': ('data class', 'data class $END$(val name: String)'),
+        'when': ('when', 'when ($END$) {\n    else -> {}\n}'),
+    },
     'python': {
         'main': ('if __name__ == "__main__"', 'if __name__ == "__main__":\n    $END$'),
         'iter': ('for … in …', 'for item in $END$:\n    '),
@@ -108,21 +181,38 @@ HELLO = {
                           '        print(f"i = {i}")\n\n\nif __name__ == "__main__":\n    main()\n'),
     'rust': ('main.rs', 'fn main() {\n    println!("Hello and welcome!");\n\n    for i in 1..=5 {\n'
                         '        println!("i = {i}");\n    }\n}\n'),
+    'go': ('main.go', 'package main\n\nimport "fmt"\n\nfunc main() {\n\tfmt.Println("Hello and welcome!")\n\n'
+                      '\tfor i := 1; i <= 5; i++ {\n\t\tfmt.Println("i =", i)\n\t}\n}\n'),
+    'javascript': ('main.js', 'function main() {\n    console.log("Hello and welcome!");\n\n    for (let i = 1; i <= 5; i++) {\n'
+                              '        console.log(`i = ${i}`);\n    }\n}\n\nmain();\n'),
+    'typescript': ('main.ts', 'function greet(name: string): string {\n    return `Hello, ${name}!`;\n}\n\n'
+                              'console.log(greet("world"));\nfor (let i = 1; i <= 5; i++) {\n    console.log(`i = ${i}`);\n}\n'),
+    'kotlin': ('Main.kt', 'fun main() {\n    println("Hello and welcome!")\n\n    for (i in 1..5) {\n'
+                          '        println("i = $i")\n    }\n}\n'),
 }
 if os.name == 'nt':
     INSTALL = {'c': 'winget install BrechtSanders.WinLibs.POSIX.UCRT  (gcc, g++, gdb)',
                'cpp': 'winget install BrechtSanders.WinLibs.POSIX.UCRT  (gcc, g++, gdb)',
                'python': 'winget install Python.Python.3.13', 'gdb': 'winget install BrechtSanders.WinLibs.POSIX.UCRT',
-               'java': 'winget install EclipseAdoptium.Temurin.25.JDK', 'rust': 'winget install Rustlang.Rustup'}
+               'java': 'winget install EclipseAdoptium.Temurin.25.JDK', 'rust': 'winget install Rustlang.Rustup',
+               'go': 'winget install GoLang.Go', 'javascript': 'winget install OpenJS.NodeJS.LTS',
+               'typescript': 'winget install OpenJS.NodeJS.LTS  (Node 22.6+ runs .ts directly)',
+               'kotlin': 'scoop install kotlin  (or download kotlinc from kotlinlang.org)'}
 else:
     INSTALL = {'c': 'sudo apt install gcc gdb', 'cpp': 'sudo apt install g++ gdb', 'python': 'sudo apt install python3',
                'gdb': 'sudo apt install gdb', 'java': 'sudo apt install openjdk-25-jdk-headless',
-               'rust': 'sudo apt install rustc cargo'}
+               'rust': 'sudo apt install rustc cargo', 'go': 'sudo apt install golang-go',
+               'javascript': 'sudo apt install nodejs', 'typescript': 'sudo apt install nodejs node-typescript',
+               'kotlin': 'install kotlinc (sdk install kotlin, or the zip from kotlinlang.org)'}
 MAIN_RE = {
     'c': re.compile(r'^\s*(?:int|void)\s+main\s*\(', re.M),
     'cpp': re.compile(r'^\s*(?:int|auto|void)\s+main\s*\(', re.M),
     'python': re.compile(r'^if\s+__name__\s*==\s*[\'"]__main__[\'"]\s*:', re.M),
     'rust': re.compile(r'^\s*(?:pub\s+)?(?:async\s+)?fn\s+main\s*\(', re.M),
+    'go': re.compile(r'^func\s+main\s*\(\s*\)', re.M),
+    'kotlin': re.compile(r'^\s*(?:suspend\s+)?fun\s+main\s*\(', re.M),
+    'javascript': re.compile(r'\A', re.M),         # every script runs
+    'typescript': re.compile(r'\A', re.M),
 }
 
 
@@ -158,8 +248,9 @@ def detect_project_language(root, limit=4000):
             break
     for marker, lang in (('pom.xml', 'java'), ('build.gradle', 'java'), ('build.gradle.kts', 'java'),
                          ('pyproject.toml', 'python'), ('requirements.txt', 'python'), ('setup.py', 'python'),
-                         ('CMakeLists.txt', 'cpp'), ('Cargo.toml', 'rust'), ('Makefile', None)):
-        if lang == 'rust' and os.path.exists(os.path.join(root, marker)):
+                         ('CMakeLists.txt', 'cpp'), ('Cargo.toml', 'rust'), ('Makefile', None), ('go.mod', 'go'),
+                         ('package.json', 'javascript'), ('tsconfig.json', 'typescript')):
+        if lang in ('rust', 'go', 'typescript') and os.path.exists(os.path.join(root, marker)):
             counts[lang] += 20
         if lang and os.path.exists(os.path.join(root, marker)):
             counts[lang] += 5
@@ -173,6 +264,8 @@ def has_main(text, lang):
 
 
 def main_line(text, lang):
+    if lang in ('javascript', 'typescript'):
+        return None
     rx = MAIN_RE.get(lang)
     m = rx.search(text) if rx else None
     return text.count('\n', 0, m.start()) + (1 if text[m.start()] == '\n' else 0) if m else None
@@ -205,6 +298,22 @@ def python_exe():
         if p and 'WindowsApps' not in p:          # skip the Microsoft Store stub
             return p
     return None
+
+
+_clang = {}
+
+
+def is_clang(cc):
+    if cc not in _clang:
+        _clang[cc] = 'clang' in tool_version([cc, '--version']).lower()
+    return _clang[cc]
+
+
+def diag_flags(cc, column_bytes=False):
+    """Plain, uncolored diagnostics; gcc and clang spell the options differently."""
+    if is_clang(cc):
+        return ['-fno-color-diagnostics', '-fno-caret-diagnostics', '-fdiagnostics-absolute-paths']
+    return ['-fdiagnostics-plain-output', '-fno-diagnostics-color'] + (['-fdiagnostics-column-unit=byte'] if column_bytes else [])
 
 
 def tool_version(cmd):
@@ -242,8 +351,7 @@ def c_build_command(main_file, lang, out_exe, config, debug=True):
     if not cc:
         return None
     flags = ['-g', '-O0'] if debug else ['-O2']
-    cmd = [cc, '-std=' + c_standard(lang, config), '-Wall', '-Wextra', '-fdiagnostics-plain-output',
-           '-fno-diagnostics-color'] + flags + config.get('cflags', '').split() + ['-o', out_exe] + \
+    cmd = [cc, '-std=' + c_standard(lang, config), '-Wall', '-Wextra'] + diag_flags(cc) + flags + config.get('cflags', '').split() + ['-o', out_exe] + \
         c_sources_for(main_file, lang)
     if lang == 'c':
         cmd.append('-lm')
@@ -407,4 +515,158 @@ def parse_cargo_test(text):
         det = failures.get(full, '')
         msg = next((l for l in det.splitlines() if 'panicked' in l or 'assert' in l), det.splitlines()[0] if det else '')
         res.append((suite or 'crate', name, status, 0.0, msg, det, ''))
+    return res
+
+
+# ------------------------------------------------------------------ Go, JavaScript, TypeScript, Kotlin
+def _which(*names, extra_dirs=()):
+    for n in names:
+        p = shutil.which(n)
+        if p:
+            return p
+    for d in extra_dirs:
+        for n in names:
+            for ext in ('', '.exe', '.cmd', '.bat'):
+                p = os.path.join(os.path.expanduser(d), n + ext)
+                if os.path.isfile(p):
+                    return p
+    return None
+
+
+def go_exe():
+    return _which('go', extra_dirs=('/usr/local/go/bin', '/usr/lib/go/bin', '~/go/bin', '~/sdk/go/bin', 'C:/Program Files/Go/bin'))
+
+
+def node_exe():
+    return _which('node', 'nodejs', extra_dirs=('~/.local/bin', '~/.volta/bin', 'C:/Program Files/nodejs'))
+
+
+def tsc_exe():
+    return _which('tsc', extra_dirs=('node_modules/.bin',))
+
+
+def kotlinc_exe():
+    return _which('kotlinc', 'kotlinc-jvm', extra_dirs=('~/.sdkman/candidates/kotlin/current/bin', '/opt/kotlinc/bin',
+                                                         '/usr/share/kotlin/bin'))
+
+
+_node_ver = {}
+
+
+def node_version(node):
+    if node not in _node_ver:
+        v = tool_version([node, '--version'])
+        m = re.search(r'(\d+)\.(\d+)', v)
+        _node_ver[node] = (int(m.group(1)), int(m.group(2))) if m else (0, 0)
+    return _node_ver[node]
+
+
+def go_module_root(path, stop=None):
+    d = os.path.dirname(os.path.abspath(path))
+    while True:
+        if os.path.isfile(os.path.join(d, 'go.mod')):
+            return d
+        if stop and os.path.normcase(d) == os.path.normcase(stop) or os.path.dirname(d) == d:
+            return None
+        d = os.path.dirname(d)
+
+
+def kotlin_main_class(path, text=None):
+    """JVM class that holds a Kotlin file's top-level main (MainKt for Main.kt, or @file:JvmName)."""
+    if text is None:
+        try:
+            with open(path, encoding='utf-8', errors='replace') as f:
+                text = f.read()
+        except OSError:
+            text = ''
+    m = re.search(r'@file\s*:\s*JvmName\s*\(\s*"([\w$]+)"', text)
+    pkg = re.search(r'^\s*package\s+([\w.]+)', text, re.M)
+    stem = os.path.splitext(os.path.basename(path))[0]
+    cls = m.group(1) if m else (stem[:1].upper() + stem[1:]).replace('-', '_') + 'Kt'
+    return (pkg.group(1) + '.' if pkg else '') + cls
+
+
+_GO_DIAG = re.compile(r'^(?:#.*|)(.+?\.go):(\d+)(?::(\d+))?: (.*)$')
+_KT_DIAG = re.compile(r'^(.+?\.kts?):(\d+):(\d+): (error|warning): (.*)$')
+_TS_DIAG = re.compile(r'^(.+?\.(?:tsx?|mts|cts|jsx?))\((\d+),(\d+)\): (error|warning) (TS\d+): (.*)$')
+_NODE_ERR = re.compile(r'^(.+?\.(?:m?js|cjs|ts|mts|cts)):(\d+)$')
+
+
+def parse_tool_output(lang, text, base_dir):
+    """Compiler / checker output -> [(path, row, col, severity, message)]."""
+    out = []
+    lines = text.splitlines()
+    for i, line in enumerate(lines):
+        line = line.rstrip()
+        if lang == 'go':
+            m = _GO_DIAG.match(line)
+            if m and not line.startswith('#'):
+                p = m.group(1)
+                p = p if os.path.isabs(p) else os.path.normpath(os.path.join(base_dir, p))
+                out.append((p, int(m.group(2)) - 1, int(m.group(3) or 1) - 1, 'ERROR', m.group(4)))
+        elif lang == 'kotlin':
+            m = _KT_DIAG.match(line)
+            if m:
+                p = m.group(1)
+                p = p if os.path.isabs(p) else os.path.normpath(os.path.join(base_dir, p))
+                out.append((p, int(m.group(2)) - 1, int(m.group(3)) - 1, m.group(4).upper(), m.group(5)))
+        elif lang in ('typescript', 'javascript'):
+            m = _TS_DIAG.match(line)
+            if m:
+                p = m.group(1)
+                p = p if os.path.isabs(p) else os.path.normpath(os.path.join(base_dir, p))
+                out.append((p, int(m.group(2)) - 1, int(m.group(3)) - 1, m.group(4).upper(), '%s %s' % (m.group(5), m.group(6))))
+                continue
+            m = _NODE_ERR.match(line)
+            if m:
+                msg = next((l.strip() for l in lines[i + 1:i + 8] if re.match(r'^\s*\w*Error\b', l)), '')
+                if msg:
+                    caret = next((l for l in lines[i + 1:i + 4] if l.strip().startswith('^')), '')
+                    out.append((m.group(1), int(m.group(2)) - 1, max(0, caret.find('^')), 'ERROR', msg))
+    return out
+
+
+def parse_go_test_json(text):
+    """go test -json output -> [(package, test, status, seconds, message, details, file)]."""
+    import json as _json
+    res, outputs = {}, {}
+    for line in text.splitlines():
+        try:
+            ev = _json.loads(line)
+        except ValueError:
+            continue
+        test = ev.get('Test')
+        if not test:
+            continue
+        key = (ev.get('Package', ''), test)
+        if ev.get('Action') == 'output':
+            outputs.setdefault(key, []).append(ev.get('Output', ''))
+        elif ev.get('Action') in ('pass', 'fail', 'skip'):
+            status = {'pass': 'passed', 'fail': 'failed', 'skip': 'skipped'}[ev['Action']]
+            out = ''.join(outputs.get(key, []))
+            msg = next((l.strip() for l in out.splitlines() if re.search(r'_test\.go:\d+:', l)), '')
+            res[key] = (key[0], test, status, float(ev.get('Elapsed', 0) or 0), msg, out, '')
+    return list(res.values())
+
+
+def parse_node_tap(text):
+    """node --test --test-reporter=tap -> [(file/suite, name, status, seconds, message, details, file)]."""
+    res = []
+    lines = text.splitlines()
+    for i, line in enumerate(lines):
+        m = re.match(r'^(\s*)(not ok|ok) \d+ - (.*?)(?:\s+#\s*(SKIP|TODO).*)?$', line)
+        if not m:
+            continue
+        name = m.group(3).strip()
+        status = 'skipped' if m.group(4) else ('passed' if m.group(2) == 'ok' else 'failed')
+        block = []
+        for l in lines[i + 1:i + 60]:
+            if re.match(r'^\s*(not ok|ok) \d+ - ', l) or re.match(r'^\s*# Subtest:', l):
+                break
+            block.append(l)
+        dur = next((float(x) for x in re.findall(r'duration_ms:\s*([\d.]+)', '\n'.join(block))), 0.0) / 1000.0
+        if any(re.match(r'^\s*type:\s*.?suite', l) for l in block):
+            continue
+        msg = next((l.split(':', 1)[1].strip().strip("'|") for l in block if l.strip().startswith('error:')), '')
+        res.append(('', name, status, dur, msg, '\n'.join(block), ''))
     return res

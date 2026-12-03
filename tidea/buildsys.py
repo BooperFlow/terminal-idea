@@ -128,6 +128,12 @@ def detect_tests(project, lang_hint=None):
     root = project.root
     if os.path.exists(os.path.join(root, 'Cargo.toml')) or (lang_hint == 'rust' and glob.glob(os.path.join(root, '*', 'Cargo.toml'))):
         return 'cargo'
+    if (os.path.exists(os.path.join(root, 'go.mod')) or lang_hint == 'go') and glob.glob(os.path.join(root, '**', '*_test.go'), recursive=True):
+        return 'gotest'
+    if lang_hint in (None, 'javascript', 'typescript') and (os.path.exists(os.path.join(root, 'package.json')) or lang_hint) and \
+            [f for pat in ('*.test.js', '*.test.mjs', '*.test.ts', '*.spec.js', '*.spec.ts', 'test/*.js', 'test/*.mjs', 'test/*.ts', 'tests/*.js')
+             for f in glob.glob(os.path.join(root, '**', pat), recursive=True) if 'node_modules' not in f]:
+        return 'nodetest'
     bs = detect(root)
     if bs in ('maven', 'gradle'):
         return bs

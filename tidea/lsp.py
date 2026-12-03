@@ -16,10 +16,17 @@ SERVERS = {
     'python': [['pylsp'], ['pyright-langserver', '--stdio'], ['basedpyright-langserver', '--stdio']],
     'java': [['jdtls']],
     'rust': [['rust-analyzer']],
+    'go': [['gopls']],
+    'javascript': [['typescript-language-server', '--stdio']],
+    'typescript': [['typescript-language-server', '--stdio']],
+    'kotlin': [['kotlin-language-server']],
 }
-LANG_ID = {'c': 'c', 'cpp': 'cpp', 'python': 'python', 'java': 'java', 'rust': 'rust'}
+LANG_ID = {'c': 'c', 'cpp': 'cpp', 'python': 'python', 'java': 'java', 'rust': 'rust', 'go': 'go', 'javascript': 'javascript',
+           'typescript': 'typescript', 'kotlin': 'kotlin'}
 INSTALL_HINT = {'c': 'sudo apt install clangd', 'cpp': 'sudo apt install clangd', 'python': 'sudo apt install python3-pylsp',
-                'java': 'install Eclipse jdtls and put "jdtls" on PATH', 'rust': 'sudo apt install rust-analyzer'}
+                'java': 'install Eclipse jdtls and put "jdtls" on PATH', 'rust': 'sudo apt install rust-analyzer',
+                'go': 'sudo apt install gopls', 'javascript': 'npm install -g typescript-language-server typescript',
+                'typescript': 'npm install -g typescript-language-server typescript', 'kotlin': 'install kotlin-language-server'}
 if WINDOWS:
     INSTALL_HINT = {'c': 'winget install LLVM.LLVM (clangd)', 'cpp': 'winget install LLVM.LLVM (clangd)',
                     'python': 'pip install python-lsp-server', 'java': 'install Eclipse jdtls and put "jdtls" on PATH',

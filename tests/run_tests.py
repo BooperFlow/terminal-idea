@@ -361,6 +361,59 @@ def coverage_tests(tmp):
     check('run configuration environment', parse_env('A=1; B="two words"') == {'A': '1', 'B': 'two words'})
 
 
+def new_language_tests(tmp):
+    from tidea import langx, languages as L
+    for lang, line, want in (('go', 'func main() { s := `raw`', ('main', 'method_decl')),
+                             ('javascript', 'function greet(n) { return `hi ${n}`; }', ('greet', 'method_decl')),
+                             ('typescript', 'interface Point { x: number }', ('interface', 'keyword')),
+                             ('kotlin', 'fun main() { val x: Int = 5 }', ('Int', 'builtin'))):
+        toks, _ = tokenize(line, 0, lang)
+        check('%s lexer' % lang, want in [(line[a:b], k) for a, b, k in toks], toks)
+    check('go main detection', L.has_main('package main\n\nfunc main() {\n}\n', 'go') and not L.has_main('package x\n', 'go'))
+    check('kotlin main class', L.kotlin_main_class('/p/hello.kt', 'package demo\nfun main() {}') == 'demo.HelloKt')
+    gojson = '\n'.join(['{"Action":"run","Package":"m","Test":"TestA"}', '{"Action":"pass","Package":"m","Test":"TestA","Elapsed":0.01}',
+                        '{"Action":"output","Package":"m","Test":"TestB","Output":"    m_test.go:9: want 2\\n"}',
+                        '{"Action":"fail","Package":"m","Test":"TestB","Elapsed":0}'])
+    res = L.parse_go_test_json(gojson)
+    check('go test results', sorted((r[1], r[2]) for r in res) == [('TestA', 'passed'), ('TestB', 'failed')] and 'want 2' in res[-1][4], res)
+    tap = 'TAP version 13\n# Subtest: adds\nok 1 - adds\n  ---\n  duration_ms: 1.5\n  ...\n# Subtest: fails\nnot ok 2 - fails\n  ---\n  duration_ms: 0.4\n  error: \'boom\'\n  ...\n'
+    res = L.parse_node_tap(tap)
+    check('node test results', [(r[1], r[2]) for r in res] == [('adds', 'passed'), ('fails', 'failed')] and res[1][4] == 'boom', res)
+    d = os.path.join(tmp, 'newlangs')
+    os.makedirs(d)
+    for lang in ('go', 'javascript', 'typescript', 'kotlin'):
+        fn, text = L.HELLO[lang]
+        src = os.path.join(d, lang, fn)
+        os.makedirs(os.path.dirname(src))
+        open(src, 'w', encoding='utf-8').write(text)
+        try:
+            bcmd, bcwd, art = langx.build_command(lang, src, d)
+        except RuntimeError as e:
+            print('  skip  %s: %s' % (lang, e))
+            continue
+        if bcmd:
+            os.makedirs(os.path.dirname(art), exist_ok=True)
+            r = subprocess.run(bcmd, capture_output=True, text=True, cwd=bcwd, timeout=600)
+            if r.returncode != 0:
+                check('%s build' % lang, False, r.stdout + r.stderr)
+                continue
+        try:
+            cmd, cwd = langx.run_command(lang, src, d, [], [])
+        except RuntimeError as e:
+            print('  skip  %s: %s' % (lang, e))
+            continue
+        r = subprocess.run(cmd, capture_output=True, text=True, cwd=cwd, timeout=120)
+        check('%s hello world runs' % lang, r.returncode == 0 and ('Hello' in r.stdout), r.stdout + r.stderr)
+    if L.go_exe():
+        bad = {os.path.join(d, 'bad.go'): 'package main\n\nfunc main() {\n\tx := \n}\n'}
+        diags = langx.check_files('go', bad, d)
+        check('go syntax error', any(row == 4 or row == 3 for _, row, _, _, _ in diags), diags)
+    if L.node_exe():
+        bad = {os.path.join(d, 'bad.js'): 'function f( {\n  return 1;\n}\n'}
+        diags = langx.check_files('javascript', bad, d)
+        check('javascript syntax error', any(sev == 'ERROR' for _, _, _, sev, _ in diags), diags)
+
+
 def main():
     tmp = tempfile.mkdtemp(prefix='tidea-tests-')
     print('Languages')
@@ -440,6 +493,9 @@ def main():
             debug_scenario('rust', GdbBackend, [exe], rd, app_rs, 10)
     else:
         print('  skip  rustc not installed')
+
+    print('Go, JavaScript, TypeScript, Kotlin')
+    new_language_tests(tmp)
 
     print('Refactorings, coverage, merge')
     refactor_tests()

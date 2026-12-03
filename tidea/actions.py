@@ -139,7 +139,7 @@ class ActionsMixin:
         if not p:
             return
         cfg = p.config
-        langs = ['Java', 'C', 'C++', 'Python', 'Rust']
+        langs = ['Java', 'C', 'C++', 'Python', 'Rust', 'Go', 'JavaScript', 'TypeScript', 'Kotlin']
         cur_lang = LANG_NAMES.get(cfg.get('lang', 'java'), 'Java')
         cstds, cxxstds = ['c17', 'c11', 'c99', 'c23', 'gnu17'], ['c++20', 'c++17', 'c++23', 'c++14', 'gnu++20']
         modes = ['ask', 'auto', 'off']
@@ -150,7 +150,9 @@ class ActionsMixin:
                   Field('Extra C/C++ compiler flags:', cfg.get('cflags', '')),
                   Field('Java preview features (--enable-preview):', choices=['on', 'off']),
                   Field('Updates:', choices=['ask before installing', 'install automatically', 'do not check']),
-                  Field('Theme:', choices=list(THEMES))]
+                  Field('Theme:', choices=list(THEMES)),
+                  Field('Interface language:', choices=['auto (system)', 'English', 'Русский'])]
+        fields[8].choice = {'en': 1, 'ru': 2}.get(st.get('ui_lang', 'auto'), 0)
         fields[7].choice = list(THEMES).index(st.get('theme', 'Darcula')) if st.get('theme', 'Darcula') in THEMES else 0
         fields[0].choice = langs.index(cur_lang)
         fields[1].choice = cstds.index(cfg['cstd']) if cfg.get('cstd') in cstds else 0
@@ -159,11 +161,11 @@ class ActionsMixin:
         fields[6].choice = modes.index(st['update_mode'])
 
         def ok(vals):
-            lang, cstd, cxxstd, py, cflags, preview, upd, theme = vals
+            lang, cstd, cxxstd, py, cflags, preview, upd, theme, ui = vals
             if py.strip() and not os.path.isfile(os.path.expanduser(py.strip())):
                 return 'Python interpreter not found: %s' % py
             old = (cfg.get('lang'), cfg.get('preview', True))
-            cfg['lang'] = {'Java': 'java', 'C': 'c', 'C++': 'cpp', 'Python': 'python', 'Rust': 'rust'}[lang]
+            cfg['lang'] = self.LANG_KEYS[lang]
             cfg['cstd'], cfg['cxxstd'] = cstd, cxxstd
             cfg['python'] = os.path.expanduser(py.strip())
             cfg['cflags'] = cflags.strip()
@@ -174,6 +176,8 @@ class ActionsMixin:
             s2['update_mode'] = modes[['ask before installing', 'install automatically', 'do not check'].index(upd)]
             s2['theme'] = theme
             updater.save_settings(s2)
+            from .i18n import set_lang
+            set_lang({'English': 'en', 'Русский': 'ru'}.get(ui, 'auto'))
             self.set_theme(theme)
             if old != (cfg['lang'], cfg['preview']):
                 self.restart_services()
@@ -380,8 +384,9 @@ class ActionsMixin:
     def builtin_browse(self, start, on_pick, files=True, title='Open Project'):
         self.popups.append(FileBrowser(title, start, on_pick, files=files))
 
-    LANG_CHOICES = ['Auto-detect', 'Java', 'C', 'C++', 'Python', 'Rust']
-    LANG_KEYS = {'Java': 'java', 'C': 'c', 'C++': 'cpp', 'Python': 'python', 'Rust': 'rust'}
+    LANG_CHOICES = ['Auto-detect', 'Java', 'C', 'C++', 'Python', 'Rust', 'Go', 'JavaScript', 'TypeScript', 'Kotlin']
+    LANG_KEYS = {'Java': 'java', 'C': 'c', 'C++': 'cpp', 'Python': 'python', 'Rust': 'rust', 'Go': 'go', 'JavaScript': 'javascript',
+                 'TypeScript': 'typescript', 'Kotlin': 'kotlin'}
 
     def open_with_language(self, path, choice='Auto-detect'):
         """Open a folder/file; detect the language (or use the chosen one) and ask when it is ambiguous."""
@@ -443,7 +448,8 @@ class ActionsMixin:
             if os.path.exists(root) and os.listdir(root):
                 return 'Directory %s already exists and is not empty' % shorten_home(root)
             from .languages import HELLO
-            lang = {'C': 'c', 'C++': 'cpp', 'Python': 'python', 'Rust': 'rust'}.get(tmpl.split(':')[0], 'java')
+            lang = {'C': 'c', 'C++': 'cpp', 'Python': 'python', 'Rust': 'rust', 'Go': 'go', 'JavaScript': 'javascript',
+                    'TypeScript': 'typescript', 'Kotlin': 'kotlin'}.get(tmpl.split(':')[0], 'java')
             root = create_project(loc, name, sample=(lang == 'java' and tmpl != 'Empty'))
             if lang != 'java':
                 fn, text = HELLO[lang]
@@ -455,6 +461,22 @@ class ActionsMixin:
                     f.write('[package]\nname = "%s"\nversion = "0.1.0"\nedition = "2021"\n\n[dependencies]\n' % pkg)
                 with open(os.path.join(root, '.gitignore'), 'a', encoding='utf-8') as f:
                     f.write('target/\n')
+            if lang == 'go':
+                mod = re.sub(r'[^A-Za-z0-9_.-]', '_', name).lower() or 'app'
+                with open(os.path.join(root, 'go.mod'), 'w', encoding='utf-8') as f:
+                    f.write('module %s\n\ngo 1.21\n' % mod)
+            if lang in ('javascript', 'typescript'):
+                import json as _json
+                pkg = {'name': re.sub(r'[^a-z0-9_.-]', '-', name.lower()) or 'app', 'version': '0.1.0', 'private': True,
+                       'scripts': {'start': 'node src/main.%s' % ('js' if lang == 'javascript' else 'ts'), 'test': 'node --test'}}
+                with open(os.path.join(root, 'package.json'), 'w', encoding='utf-8') as f:
+                    f.write(_json.dumps(pkg, indent=2) + '\n')
+                if lang == 'typescript':
+                    with open(os.path.join(root, 'tsconfig.json'), 'w', encoding='utf-8') as f:
+                        f.write('{\n  "compilerOptions": {\n    "target": "es2022",\n    "module": "nodenext",\n    "strict": true,\n'
+                                '    "outDir": "out/ts",\n    "allowImportingTsExtensions": true,\n    "noEmit": true\n  },\n  "include": ["src"]\n}\n')
+                with open(os.path.join(root, '.gitignore'), 'a', encoding='utf-8') as f:
+                    f.write('node_modules/\n')
             from .project import load_json, save_json
             cfgp = os.path.join(root, '.tidea', 'project.json')
             cfg = load_json(cfgp, {})
@@ -483,7 +505,7 @@ class ActionsMixin:
         self.popups.append(InputDialog('New Project', [
             Field('Name:', 'untitled'), Field('Location (Tab completes):', '~/IdeaProjects', path=True),
             Field('Template:', choices=['Java: Hello World', 'Java: Karel (Stanford)', 'C: Hello World', 'C++: Hello World',
-                                        'Python: Hello World', 'Rust: Cargo project', 'Rust: single file (rustc)', 'Empty'])], ok, width=64,
+                                        'Python: Hello World', 'Rust: Cargo project', 'Rust: single file (rustc)', 'Go: module', 'JavaScript: Node.js', 'TypeScript: Node.js', 'Kotlin: Hello World', 'Empty'])], ok, width=64,
             buttons=[('Browse location… Ctrl+O', 'C-o', pick)]))
 
     # ================================================================ buffers
@@ -1518,7 +1540,7 @@ class ActionsMixin:
 
     def file_structure(self):
         b = self.buf
-        if b and b.lang in ('c', 'cpp', 'python', 'rust'):
+        if b and b.lang in ('c', 'cpp', 'python', 'rust', 'go', 'javascript', 'typescript', 'kotlin'):
             self.file_structure_other(b)
             return
         if not b or not b.is_java:
@@ -1562,6 +1584,20 @@ class ActionsMixin:
                             'mod': 'package', 'type': 'class'}.get(kw, 'const')
                     label = m.group(3).strip() + ((m.group(4) or '') if kw == 'fn' else '')
                     items.append(ListItem('  ' * depth + label, kw, (i, l.find(m.group(3).strip()[:1] or kw, m.end(2))), kind))
+        elif b.lang in ('go', 'javascript', 'typescript', 'kotlin'):
+            pats = {'go': r'^(\s*)(func|type)\s+(?:\([^)]*\)\s*)?(\w+)\s*(\([^)]*\)|struct|interface)?',
+                    'javascript': r'^(\s*)(?:export\s+)?(?:default\s+)?(?:async\s+)?(function\*?|class)\s*(\w+)\s*(\([^)]*\))?',
+                    'typescript': r'^(\s*)(?:export\s+)?(?:default\s+)?(?:declare\s+)?(?:abstract\s+)?(?:async\s+)?(function\*?|class|interface|type|enum)\s*(\w+)\s*(\([^)]*\))?',
+                    'kotlin': r'^(\s*)(?:(?:public|private|internal|protected|open|abstract|data|sealed|enum|override|suspend|inline|operator)\s+)*(fun|class|interface|object)\s+(?:<[^>]*>\s*)?(?:[\w.]+\.)?(\w+)\s*(\([^)]*\))?'}
+            rx = re.compile(pats[b.lang])
+            for i, l in enumerate(b.lines):
+                m = rx.match(l)
+                if m:
+                    depth = len(m.group(1).expandtabs(4)) // 4
+                    kw = m.group(2)
+                    kind = 'method' if kw.startswith(('func', 'fun')) else 'interface' if kw == 'interface' else 'enum' if kw == 'enum' else 'class'
+                    label = m.group(3) + ((m.group(4) or '') if kind == 'method' else '')
+                    items.append(ListItem('  ' * depth + label, kw, (i, max(0, l.find(m.group(3)))), kind))
         elif b.lang == 'python':
             rx = re.compile(r'^(\s*)(?:async\s+)?(def|class)\s+(\w+)\s*(\([^)]*\))?')
             for i, l in enumerate(b.lines):
@@ -1794,14 +1830,19 @@ class ActionsMixin:
         items = [ListItem('Java Class', '', 'class', 'class'), ListItem('Python File', '.py', 'py', 'file'),
                  ListItem('C Source File', '.c', 'c', 'file'), ListItem('C++ Source File', '.cpp', 'cpp', 'file'),
                  ListItem('Header File', '.h', 'h', 'file'), ListItem('Rust File', '.rs', 'rs', 'file'),
+                 ListItem('Go File', '.go', 'go', 'file'), ListItem('JavaScript File', '.js', 'js', 'file'),
+                 ListItem('TypeScript File', '.ts', 'ts', 'file'), ListItem('Kotlin File', '.kt', 'kt', 'file'),
                  ListItem('File', '', 'file', 'file'),
                  ListItem('Package / Directory', '', 'dir', 'dir')]
-        first = {'java': 'class', 'python': 'py', 'c': 'c', 'cpp': 'cpp', 'rust': 'rs'}.get(lang, 'class')
+        first = {'java': 'class', 'python': 'py', 'c': 'c', 'cpp': 'cpp', 'rust': 'rs', 'go': 'go', 'javascript': 'js',
+                 'typescript': 'ts', 'kotlin': 'kt'}.get(lang, 'class')
         items.sort(key=lambda it: it.value != first)
         acts = {'class': self.new_class_dialog, 'file': self.new_file_dialog, 'dir': self.new_dir_dialog,
                 'py': lambda: self.new_file_dialog('.py'), 'c': lambda: self.new_file_dialog('.c'),
                 'cpp': lambda: self.new_file_dialog('.cpp'), 'h': lambda: self.new_file_dialog('.h'),
-                'rs': lambda: self.new_file_dialog('.rs')}
+                'rs': lambda: self.new_file_dialog('.rs'), 'go': lambda: self.new_file_dialog('.go'),
+                'js': lambda: self.new_file_dialog('.js'), 'ts': lambda: self.new_file_dialog('.ts'),
+                'kt': lambda: self.new_file_dialog('.kt')}
         self.popups.append(ListPopup('New', items, lambda it: acts[it.value](), filterable=False, width=36))
 
     def new_class_dialog(self):
@@ -2065,7 +2106,7 @@ class ActionsMixin:
     def open_source_texts(self):
         """Current text of every open C/C++/Python buffer (for on-the-fly checks)."""
         return {b.path: '\n'.join(list(b.lines)) for b in list(self.buffers)
-                if b.path and b.lang in ('c', 'cpp', 'python')}
+                if b.path and b.lang in ('c', 'cpp', 'python', 'go', 'javascript', 'typescript')}
 
     def unsaved_java_texts(self):
         return {b.path: '\n'.join(list(b.lines)) for b in list(self.buffers) if b.is_java and b.modified and b.path}
@@ -2303,7 +2344,7 @@ class ActionsMixin:
         if not then and ((b and b.lang == 'rust') or (not b and self.project.config.get('lang') == 'rust')):
             self.build_rust_project()
             return
-        if bs and not (then and b and b.lang in ('c', 'cpp', 'python', 'rust')):
+        if bs and not (then and b and b.lang in ('c', 'cpp', 'python', 'rust', 'go', 'javascript', 'typescript', 'kotlin')):
             self.tool_build(bs, then)
             return
         self.save_all(quiet=True)
@@ -2528,6 +2569,18 @@ class ActionsMixin:
             cmds = [[cg, 'test', '--color=never'] + (['--'] + sels if sels else [])] if cg else None
             reports = lambda: None
             root = cr
+        elif fw == 'gotest':
+            from .languages import go_exe
+            go = go_exe()
+            cmds = [[go, 'test', '-json', '-count=1'] + (['-run', '^(%s)$' % '|'.join(sels)] if sels else []) + ['./...']] if go else None
+            reports = lambda: 'go'
+        elif fw == 'nodetest':
+            from .languages import node_exe
+            from .langx import ts_runner
+            node = node_exe()
+            tsf = ts_runner(node)[1] if node and ts_runner(node) and ts_runner(node)[0] == 'node' else []
+            cmds = [[node] + tsf + ['--test', '--test-reporter=tap'] + (['--test-name-pattern', '^(%s)$' % '|'.join(re.escape(s_) for s_ in sels)] if sels else [])] if node else None
+            reports = lambda: 'node'
         elif fw == 'junit':
             jar = buildsys.junit_console_jar(p)
             if not jar:
@@ -2563,7 +2616,13 @@ class ActionsMixin:
 
     def tests_done(self, rc, output, ms, report_paths):
         from . import buildsys
-        if report_paths is None:
+        if report_paths == 'go':
+            from .languages import parse_go_test_json
+            results = parse_go_test_json(output)
+        elif report_paths == 'node':
+            from .languages import parse_node_tap
+            results = parse_node_tap(output)
+        elif report_paths is None:
             from .languages import parse_cargo_test
             results = parse_cargo_test(output)
         else:
@@ -2640,6 +2699,16 @@ class ActionsMixin:
         """Gutter ▶ on a test: run just that test."""
         from . import buildsys
         line = b.lines[row]
+        if b.lang == 'go':
+            m = re.match(r'\s*func\s+(Test\w*)', line)
+            if m:
+                self.run_tests(selector=m.group(1), lang='go')
+            return
+        if b.lang in ('javascript', 'typescript'):
+            m = re.match(r"\s*(?:test|it)\s*\(\s*(['\"`])(.*?)\1", line)
+            if m:
+                self.run_tests(selector=m.group(2), lang=b.lang)
+            return
         if b.lang == 'rust':
             for r in range(row, min(row + 6, len(b.lines))):
                 m = re.search(r'\bfn\s+(\w+)', b.lines[r])
@@ -2703,7 +2772,7 @@ class ActionsMixin:
             return
         from .languages import has_main
         b = self.buf
-        if b and b.path and b.lang in ('c', 'cpp', 'python', 'rust') and (b.lang == 'python' or has_main(b.text(), b.lang)):
+        if b and b.path and b.lang in ('c', 'cpp', 'python', 'rust', 'go', 'javascript', 'typescript', 'kotlin') and (b.lang in ('python', 'javascript', 'typescript') or has_main(b.text(), b.lang)):
             self.run_config_now(self.project.ensure_file_config(b.path, b.lang), debug=debug)
             return
         if b and b.path and b.lang == 'rust':
@@ -3218,7 +3287,7 @@ class ActionsMixin:
     def view_breakpoints(self):
         items = []
         root = self.project.root if self.project else ''
-        for (path, row), cond in self.all_breakpoints(('java', 'c', 'cpp', 'python', 'rust')):
+        for (path, row), cond in self.all_breakpoints(('java', 'c', 'cpp', 'python', 'rust', 'go')):
             try:
                 with open(path, encoding='utf-8', errors='replace') as f:
                     text = f.read().split('\n')[row].strip()
@@ -3239,7 +3308,7 @@ class ActionsMixin:
                 self.open_file(path, row, 0)
             elif kind == 'clear':
                 if self.debug and self.debug.active:
-                    for (p, r), _ in self.all_breakpoints(('java', 'c', 'cpp', 'python', 'rust')):
+                    for (p, r), _ in self.all_breakpoints(('java', 'c', 'cpp', 'python', 'rust', 'go')):
                         self.debug.remove_breakpoint(p, r)
                 self.breakpoints.clear()
             else:
@@ -3373,7 +3442,7 @@ class ActionsMixin:
     # ================================================================ code actions
     def quick_fix(self):
         b = self.buf
-        if b and b.lang in ('c', 'cpp', 'python', 'rust'):
+        if b and b.lang in ('c', 'cpp', 'python', 'rust', 'go', 'javascript', 'typescript', 'kotlin'):
             acts = []
             here = sorted([d for d in b.diags if d.row == b.row], key=lambda d: (not d.is_error, abs(d.col - b.col)))
             if here:
@@ -3709,6 +3778,32 @@ class ActionsMixin:
                 b.set_text(new)
                 b.move_to(min(row, len(b.lines) - 1), 0)
                 self.status('Reformatted with rustfmt')
+            return
+        if b and b.lang in ('go', 'javascript', 'typescript', 'kotlin'):
+            from .langx import format_command
+            cmd = format_command(b.lang, b.path or 'file')
+            if not cmd:
+                tool = {'go': 'gofmt (comes with Go)', 'kotlin': 'ktlint'}.get(b.lang, 'prettier (sudo apt install node-prettier)')
+                self.status('Reformat for this language uses %s — not found' % tool, error=True)
+                return
+            try:
+                r = subprocess.run(cmd, input=b.text().encode('utf-8'), capture_output=True, timeout=30)
+            except (OSError, subprocess.TimeoutExpired) as e:
+                self.status('%s: %s' % (os.path.basename(cmd[0]), e), error=True)
+                return
+            new = r.stdout.decode('utf-8')
+            if r.returncode != 0 or not new:
+                self.status('%s: %s' % (os.path.basename(cmd[0]), (r.stderr.decode('utf-8', 'replace').strip().splitlines() or ['failed'])[0]), error=True)
+                return
+            if new.endswith('\n') and not b.text().endswith('\n'):
+                new = new[:-1]
+            if new == b.text():
+                self.status('Code is already formatted')
+            else:
+                row = b.row
+                b.set_text(new)
+                b.move_to(min(row, len(b.lines) - 1), 0)
+                self.status('Reformatted with %s' % os.path.basename(cmd[0]))
             return
         if b and b.lang == 'python':
             self.status('Reformat is not available for Python (indentation is the syntax); use Tab / Shift+Tab')
@@ -4710,6 +4805,21 @@ class ActionsMixin:
     # ================================================================ help
     def show_keymap(self):
         lines = [
+            '# Refactoring and navigation',
+            'Ctrl+Alt+Shift+T\tRefactor This (all refactorings, including the language server\'s)',
+            'Ctrl+Alt+V / Ctrl+Alt+M\tExtract Variable / Extract Method',
+            'Ctrl+Alt+N / Ctrl+F6\tInline Variable / Change Signature',
+            'Alt+Shift+N\tSearch Everywhere (Tab: classes, files, symbols, actions)',
+            'Ctrl+Shift+A\tFind Action',
+            'Alt+Shift+E\tRecent Locations',
+            'F11 / Ctrl+F11 / Shift+F11\tToggle bookmark / with mnemonic / show bookmarks',
+            'Alt+Shift+F / Alt+Shift+R\tFind / Replace in Path',
+            'Alt+Shift+W / Alt+Shift+M\tSoft wrap / Markdown preview',
+            'Alt+drag\tColumn (block) selection',
+            'Right click\tContext menu · mouse hover shows documentation',
+            'Alt+I\tEdit the selection with Claude (diff to review)',
+            'Ctrl+Shift+F8\tBreakpoint properties (condition, pass count, logging)',
+            '',
             '# Editing',
             'Ctrl+Space\tBasic completion (auto-popup on typing and after ".")',
             'Alt+Enter\tShow intention actions / quick fixes',

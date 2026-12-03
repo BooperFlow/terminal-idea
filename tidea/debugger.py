@@ -785,7 +785,7 @@ class GdbBackend:
                     self._req(c)
                 except DebugError:
                     pass
-            for (path, row), cond in self.app.all_breakpoints(('c', 'cpp', 'rust')):
+            for (path, row), cond in self.app.all_breakpoints(('c', 'cpp', 'rust', 'go')):
                 try:
                     self.set_breakpoint(path, row, cond)
                 except DebugError:

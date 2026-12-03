@@ -24,6 +24,8 @@ def tokenize(line, state, lang='java'):
         return tokenize_c(line, state, lang == 'cpp')
     if lang == 'rust':
         return tokenize_rust(line, state)
+    if lang in CLIKE:
+        return tokenize_clike(line, state, lang)
     return tokenize_java(line, state)
 
 
@@ -585,3 +587,141 @@ def tokenize_rust(line, state):
         prev = ('op', c)
         i += 1
     return toks, NORMAL
+
+
+# ---------------------------------------------------------------- Go, JavaScript, TypeScript, Kotlin
+BACKTICK, KT_RAW = 6, 7
+CLIKE = ('go', 'javascript', 'typescript', 'kotlin')
+_CL_NUM = re.compile(r'0[xX][0-9a-fA-F_]+[nLuU]*|0[bB][01_]+[nL]*|0[oO][0-7_]+n?|(?:\d[\d_]*\.?[\d_]*|\.\d[\d_]*)(?:[eE][+-]?\d+)?[nLfFuUi]*')
+_CL_WORDS = {}
+
+
+def _clike_words(lang):
+    w = _CL_WORDS.get(lang)
+    if w is None:
+        from . import languages as L
+        kw = {'go': L.GO_KEYWORDS, 'javascript': L.JS_KEYWORDS, 'typescript': L.TS_KEYWORDS, 'kotlin': L.KOTLIN_KEYWORDS}[lang]
+        types = {'go': L.GO_TYPES, 'kotlin': L.KOTLIN_TYPES}.get(lang, frozenset())
+        decl = {'go': ('func',), 'javascript': ('function',), 'typescript': ('function',), 'kotlin': ('fun',)}[lang]
+        w = _CL_WORDS[lang] = (kw, types, decl)
+    return w
+
+
+def tokenize_clike(line, state, lang):
+    toks = []
+    n = len(line)
+    i = 0
+    if state == COMMENT:
+        j = line.find('*/')
+        if j < 0:
+            return [(0, n, 'comment')], COMMENT
+        toks.append((0, j + 2, 'comment'))
+        i = j + 2
+        state = NORMAL
+    elif state == BACKTICK:
+        j = _find_unescaped(line, 0, '`', lang != 'go')
+        if j < 0:
+            return [(0, n, 'string')], BACKTICK
+        toks.append((0, j + 1, 'string'))
+        i = j + 1
+        state = NORMAL
+    elif state == KT_RAW:
+        j = line.find('"""')
+        if j < 0:
+            return [(0, n, 'string')], KT_RAW
+        toks.append((0, j + 3, 'string'))
+        i = j + 3
+        state = NORMAL
+    kw, types, decl = _clike_words(lang)
+    prev = None
+    while i < n:
+        c = line[i]
+        if c in ' \t':
+            i += 1
+            continue
+        if c == '/' and i + 1 < n and line[i + 1] == '/':
+            toks.append((i, n, 'comment'))
+            break
+        if c == '/' and i + 1 < n and line[i + 1] == '*':
+            j = line.find('*/', i + 2)
+            kind = 'doc' if line.startswith('/**', i) else 'comment'
+            if j < 0:
+                toks.append((i, n, kind))
+                return toks, COMMENT
+            toks.append((i, j + 2, kind))
+            i = j + 2
+            continue
+        if c == '`' and lang != 'kotlin':
+            j = _find_unescaped(line, i + 1, '`', lang != 'go')
+            if j < 0:
+                toks.append((i, n, 'string'))
+                return toks, BACKTICK
+            toks.append((i, j + 1, 'string'))
+            i = j + 1
+            prev = ('string', '')
+            continue
+        if c == '"' and lang == 'kotlin' and line.startswith('"""', i):
+            j = line.find('"""', i + 3)
+            if j < 0:
+                toks.append((i, n, 'string'))
+                return toks, KT_RAW
+            toks.append((i, j + 3, 'string'))
+            i = j + 3
+            continue
+        if c in '"\'':
+            i = _string(line, i, c, toks)
+            prev = ('string', '')
+            continue
+        if c.isdigit() or (c == '.' and i + 1 < n and line[i + 1].isdigit()):
+            m = _CL_NUM.match(line, i)
+            e = m.end() if m and m.end() > i else i + 1
+            toks.append((i, e, 'number'))
+            i = e
+            prev = ('number', '')
+            continue
+        if c == '@' and i + 1 < n and (line[i + 1].isalpha() or line[i + 1] == '_'):
+            m = _IDENT.match(line, i + 1)
+            e = m.end()
+            toks.append((i, e, 'annotation'))
+            i = e
+            continue
+        m = _IDENT.match(line, i)
+        if m:
+            w = m.group()
+            e = m.end()
+            k = e
+            while k < n and line[k] in ' \t':
+                k += 1
+            if w in kw:
+                kind = 'self' if w in ('this', 'super') else 'keyword'
+            elif w in types:
+                kind = 'builtin'
+            elif prev and prev[0] == 'keyword' and prev[1] in decl:
+                kind = 'method_decl'
+            elif k < n and line[k] == '(':
+                kind = 'call'
+            elif len(w) > 1 and w.isupper():
+                kind = 'constant'
+            else:
+                kind = 'ident'
+            toks.append((i, e, kind))
+            prev = ('keyword' if kind == 'keyword' else 'ident', w)
+            i = e
+            continue
+        toks.append((i, i + 1, 'op'))
+        prev = ('op', c)
+        i += 1
+    return toks, NORMAL
+
+
+def _find_unescaped(line, start, q, escapes=True):
+    i = start
+    while i < len(line):
+        ch = line[i]
+        if escapes and ch == '\\':
+            i += 2
+            continue
+        if ch == q:
+            return i
+        i += 1
+    return -1

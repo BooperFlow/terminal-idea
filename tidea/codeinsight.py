@@ -951,9 +951,12 @@ class Intel:
             for t in texts:
                 words.update(re.findall(r'(?:[^\W\d]|\$)[\w$]{2,}', t))
             words.discard(prefix)
-            from .languages import RUST_KEYWORDS, RUST_LIB
-            kws = {'python': PY_KEYWORDS, 'c': C_KEYWORDS, 'cpp': CPP_KEYWORDS, 'rust': RUST_KEYWORDS}.get(lang, set())
-            libs = {'python': PY_BUILTINS, 'c': C_LIB, 'cpp': CPP_LIB, 'rust': RUST_LIB}.get(lang, [])
+            from .languages import (RUST_KEYWORDS, RUST_LIB, GO_KEYWORDS, GO_TYPES, GO_LIB, JS_KEYWORDS, TS_KEYWORDS, JS_LIB,
+                                    KOTLIN_KEYWORDS, KOTLIN_TYPES, KOTLIN_LIB)
+            kws = {'python': PY_KEYWORDS, 'c': C_KEYWORDS, 'cpp': CPP_KEYWORDS, 'rust': RUST_KEYWORDS, 'go': GO_KEYWORDS | GO_TYPES,
+                   'javascript': JS_KEYWORDS, 'typescript': TS_KEYWORDS, 'kotlin': KOTLIN_KEYWORDS | KOTLIN_TYPES}.get(lang, set())
+            libs = {'python': PY_BUILTINS, 'c': C_LIB, 'cpp': CPP_LIB, 'rust': RUST_LIB, 'go': GO_LIB, 'javascript': JS_LIB,
+                    'typescript': JS_LIB, 'kotlin': KOTLIN_LIB}.get(lang, [])
             for w in words - set(kws):
                 items.append(Item(w, 'var', '', '', prio=1))
             if not after_dot:
@@ -1006,6 +1009,14 @@ class Intel:
                     r'^\s*(?:pub(?:\([^)]*\))?\s+)?(?:struct|enum|trait|type|mod|union)\s+%s\b' % w,
                     r'^\s*(?:pub(?:\([^)]*\))?\s+)?(?:const|static)\s+(?:mut\s+)?%s\b' % w,
                     r'^\s*macro_rules!\s*%s\b' % w, r'\blet\s+(?:mut\s+)?%s\b' % w, r'^\s*%s\s*[,(]' % w]
+        elif buf.lang in ('go', 'javascript', 'typescript', 'kotlin'):
+            w = re.escape(word)
+            pats = [r'^\s*func\s+(?:\([^)]*\)\s*)?%s\b' % w, r'^\s*type\s+%s\b' % w,
+                    r'^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?function\s*\*?\s*%s\b' % w,
+                    r'^\s*(?:export\s+)?(?:abstract\s+)?(?:class|interface|enum|type)\s+%s\b' % w,
+                    r'^\s*(?:[\w@]+\s+)*fun\s+(?:<[^>]*>\s*)?(?:[\w.]+\.)?%s\b' % w,
+                    r'^\s*(?:(?:data|sealed|abstract|open|enum|private|internal)\s+)*(?:class|interface|object)\s+%s\b' % w,
+                    r'\b(?:const|let|var|val)\s+%s\b' % w, r'\b%s\s*:=' % w, r'^\s*(?:static\s+|async\s+)*%s\s*\([^)]*\)\s*\{' % w]
         else:
             w = re.escape(word)
             pats = [r'^\s*#\s*define\s+%s\b' % w, r'^(?!\s*(?:return|else|if|while|for)\b)[\w\s\*&:<>,~]*\b%s\s*\([^;]*\)\s*(?:const\s*)?(?:\{|$)' % w,

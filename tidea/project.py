@@ -377,9 +377,13 @@ class Project:
         """[(path, lang)] for C/C++ files with main() and Python files with a __main__ block."""
         from .languages import SOURCE_EXTS, lang_of, has_main
         res = []
-        exts = SOURCE_EXTS['c'] + SOURCE_EXTS['cpp'] + SOURCE_EXTS['python'] + SOURCE_EXTS['rust']
+        exts = tuple(e for lang, ex in SOURCE_EXTS.items() if lang != 'java' for e in ex)
         for f in self.walk_files(None, exts, limit=2000):
             lang = lang_of(f, self.config.get('lang'))
+            base = os.path.basename(f)
+            if base.endswith('.d.ts') or '.test.' in base or '.spec.' in base or base.endswith('_test.go') or \
+                    os.sep + 'node_modules' + os.sep in f:
+                continue
             try:
                 with open(f, encoding='utf-8', errors='replace') as fh:
                     if has_main(fh.read(), lang):

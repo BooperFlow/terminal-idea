@@ -3,6 +3,7 @@ from . import term as curses   # mouse constants
 import os
 
 from .util import clip, fuzzy, fuzzy_positions, pad, swidth, is_ident_char
+from .i18n import tr, trm
 
 ICONS = {
     'class': ('C', 'blue'), 'interface': ('I', 'green'), 'enum': ('E', 'yellow'), 'record': ('R', 'blue'),
@@ -149,6 +150,7 @@ def draw_box(app, y, x, h, w, title='', focused=True):
         app.put(y + r, x + w - 1, '│', border)
     app.put(y + h - 1, x, '└' + '─' * (w - 2) + '┘', border)
     if title:
+        title = trm(title)
         app.put(y, x + 2, ' ' + clip(title, w - 6) + ' ', t.attr('bright', 'popup_bg', 'b'))
 
 
@@ -252,7 +254,7 @@ class ListPopup(Popup):
         if self.filterable:
             app.put(ly, x + 2, '⌕ ', t.attr('dim', 'popup_bg'))
             if not self.edit.text and self.placeholder:
-                app.put(ly, x + 4, clip(self.placeholder, w - 6), t.attr('dim', 'popup_bg', 'i'))
+                app.put(ly, x + 4, clip(tr(self.placeholder), w - 6), t.attr('dim', 'popup_bg', 'i'))
                 cursor = (ly, x + 4)
             else:
                 cx = self.edit.draw(app, ly, x + 4, w - 6, t.attr('bright', 'popup_bg'))
@@ -265,7 +267,7 @@ class ListPopup(Popup):
         if self.sel >= self.top + list_h:
             self.top = self.sel - list_h + 1
         if not self.view:
-            app.put(ly, x + 2, 'Nothing found', t.attr('dim', 'popup_bg', 'i'))
+            app.put(ly, x + 2, tr('Nothing found'), t.attr('dim', 'popup_bg', 'i'))
         q = self.edit.text if self.filterable else ''
         for i in range(list_h):
             idx = self.top + i
@@ -276,7 +278,7 @@ class ListPopup(Popup):
             if it.sep:
                 app.put(yy, x + 1, '─' * (w - 2), t.attr('popup_border', 'popup_bg'))
                 if it.label:
-                    app.put(yy, x + 3, ' ' + it.label + ' ', t.attr('dim', 'popup_bg'))
+                    app.put(yy, x + 3, ' ' + tr(it.label) + ' ', t.attr('dim', 'popup_bg'))
                 continue
             selected = idx == self.sel
             rbg = 'popup_sel' if selected else 'popup_bg'
@@ -289,8 +291,9 @@ class ListPopup(Popup):
             right = it.right or ''
             rw = min(swidth(right), w // 3)
             avail = w - 4 - (cx - x - 2) - (rw + 1 if rw else 0)
-            label = clip(it.label, avail)
-            pos = fuzzy_positions(q, it.label) if q else set()
+            shown = tr(it.label) if it.icon in ('action', 'bulb', 'run', None) else it.label
+            label = clip(shown, avail)
+            pos = fuzzy_positions(q, shown) if q else set()
             for j, chh in enumerate(label):
                 a = t.attr('match' if j in pos else ('white' if selected else 'fg'), rbg, 'b' if j in pos else '')
                 app.put(yy, cx, chh, a)
@@ -423,13 +426,13 @@ class InputDialog(Popup):
         cursor = None
         for i, f in enumerate(self.fields):
             focused = i == self.focus
-            app.put(cy, x + 2, f.label, t.attr('bright' if focused else 'fg', 'popup_bg', 'b' if focused else ''))
+            app.put(cy, x + 2, tr(f.label), t.attr('bright' if focused else 'fg', 'popup_bg', 'b' if focused else ''))
             cy += 1
             if f.choices:
                 for j, c in enumerate(f.choices):
                     sel = j == f.choice
                     a = t.attr('white', 'popup_sel' if focused else 'tab_active_bg') if sel else bg
-                    app.put(cy, x + 2, pad(('● ' if sel else '○ ') + c, w - 4), a)
+                    app.put(cy, x + 2, pad(('● ' if sel else '○ ') + tr(c), w - 4), a)
                     cy += 1
             else:
                 cx = f.edit.draw(app, cy, x + 2, w - 4, t.attr('bright', 'bg'), t.attr('white', 'selection'))
@@ -440,7 +443,7 @@ class InputDialog(Popup):
             bx = x + 2
             self.btn_pos = []
             for label, key, fn in self.buttons:
-                s = '[ %s ]' % label
+                s = '[ %s ]' % trm(label)
                 if bx + swidth(s) > x + w - 2:
                     break
                 app.put(cy, bx, s, t.attr('white', 'tab_active_bg'))
@@ -448,10 +451,11 @@ class InputDialog(Popup):
                 bx += swidth(s) + 2
             cy += 2
         if self.error:
-            app.put(cy, x + 2, clip(self.error, w - 4), t.attr('red', 'popup_bg'))
+            app.put(cy, x + 2, clip(trm(self.error), w - 4), t.attr('red', 'popup_bg'))
         elif self.hint:
-            app.put(cy, x + 2, clip(self.hint, w - 4), t.attr('dim', 'popup_bg', 'i'))
-        app.put(y + h - 1, x + w - 26, ' Enter: OK  Esc: Cancel ', t.attr('dim', 'popup_bg'))
+            app.put(cy, x + 2, clip(trm(self.hint), w - 4), t.attr('dim', 'popup_bg', 'i'))
+        foot = ' %s ' % tr('Enter: OK  Esc: Cancel')
+        app.put(y + h - 1, x + w - swidth(foot) - 2, foot, t.attr('dim', 'popup_bg'))
         return cursor
 
     def mouse(self, app, y, x, bstate):
@@ -689,13 +693,14 @@ class ConfirmDialog(Popup):
         t = app.theme
         lines = []
         for para in self.message.split('\n'):
+            para = trm(para)
             while swidth(para) > 66:
                 cut = para.rfind(' ', 0, 66)
                 cut = cut if cut > 20 else 66
                 lines.append(para[:cut])
                 para = para[cut:].lstrip()
             lines.append(para)
-        btns = '   '.join('[ %s ]' % b for b, _ in self.buttons)
+        btns = '   '.join('[ %s ]' % tr(b) for b, _ in self.buttons)
         w = min(app.W - 4, max(40, max(swidth(l) for l in lines) + 6, len(btns) + 6, len(self.title) + 8))
         h = len(lines) + 5
         y, x = max(1, (app.H - h) // 3), (app.W - w) // 2
@@ -706,7 +711,7 @@ class ConfirmDialog(Popup):
         bx = x + w - 3 - len(btns)
         self.btn_pos = []
         for i, (b, _) in enumerate(self.buttons):
-            s = '[ %s ]' % b
+            s = '[ %s ]' % tr(b)
             sel = i == self.sel
             a = t.attr('white', ('red' if self.danger else 'popup_sel') if sel else 'tab_active_bg', 'b' if sel else '')
             app.put(y + h - 2, bx, s, a)
@@ -763,7 +768,7 @@ class ChecklistPopup(Popup):
             app.put(y + 1 + i, x + 1, pad(' ' + box + self.items[idx], w - 2), a)
         if not self.items:
             app.put(y + 1, x + 2, 'No fields — press Enter', t.attr('dim', 'popup_bg', 'i'))
-        app.put(y + h - 2, x + 2, clip('Space: toggle  Ctrl+A: all  Enter: OK  Esc: cancel', w - 4), t.attr('dim', 'popup_bg'))
+        app.put(y + h - 2, x + 2, clip(tr('Space: toggle  Ctrl+A: all  Enter: OK  Esc: cancel'), w - 4), t.attr('dim', 'popup_bg'))
         return None
 
 

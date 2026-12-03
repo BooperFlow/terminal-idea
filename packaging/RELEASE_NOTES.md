@@ -1,4 +1,5 @@
-Terminal IDEA — IntelliJ-style IDE for Java, C, C++, Python and Rust that runs in a terminal (Linux and Windows).
+Terminal IDEA — IntelliJ-style IDE for Java, Kotlin, C, C++, Python, Rust, Go, JavaScript and TypeScript that runs in a terminal
+(Linux, macOS and Windows).
 
 ## Debian / Ubuntu (recommended, ~100 KB)
 
@@ -13,7 +14,7 @@ repository, so later versions arrive with `sudo apt upgrade`.
 ## Other distributions: AppImage (self-contained, ~68 MB)
 
 ```sh
-chmod +x Terminal_IDEA-x86_64.AppImage && ./Terminal_IDEA-x86_64.AppImage --install
+chmod +x Terminal_IDEA-x86_64.AppImage && ./Terminal_IDEA-x86_64.AppImage --install    # or Terminal_IDEA-aarch64.AppImage on ARM
 ```
 Bundles Python and Java 25 but prefers a system JDK when one is installed; updates itself from these releases.
 
@@ -21,6 +22,28 @@ Bundles Python and Java 25 but prefers a system JDK when one is installed; updat
 
 `TerminalIDEA-Setup-x64.exe` (per-user installer, no admin rights) or the portable `TerminalIDEA-windows-x64.zip`.
 Run it in Windows Terminal. Needs a JDK 17+ (`winget install EclipseAdoptium.Temurin.25.JDK`).
+
+## macOS
+
+```sh
+brew tap booperflow/terminal-idea https://github.com/BooperFlow/terminal-idea && brew install terminal-idea
+```
+
+### 2.1.0
+- **New languages**: Go (build, run, gdb debugging, go test, gofmt), JavaScript and TypeScript (Node.js, node --test),
+  Kotlin (kotlinc); language servers gopls, typescript-language-server, kotlin-language-server when installed.
+- **Refactorings** for every language: Extract Variable/Method, Inline Variable, Change Signature, plus the language
+  server's quick fixes and refactorings in Alt+Enter.
+- **Inlay hints**, indent guides, rainbow brackets, sticky lines, soft wrap, column selection, Markdown preview,
+  right-click menus, hover documentation.
+- **Search Everywhere**, Find Action, Recent Locations, bookmarks, Find/Replace in Path with preview.
+- **Coverage** for Java, Python, C/C++ and Rust; rerun failed tests; test history.
+- **Debugger**: breakpoint pass count, logging breakpoints, disable/mute.
+- **Run configurations** with environment variables and working directory.
+- **Git**: three-way conflict resolver, commit selected hunks, stash, branch compare/merge/rebase.
+- **Claude**: Alt+I edits code in place (reviewed diff), commit messages from the diff, explain failing tests.
+- Autosave and crash recovery; **Russian interface** (Settings → Interface language; follows the system locale).
+- **macOS** (Homebrew tap), **Linux ARM64** AppImage, Scoop bucket and winget manifests.
 
 ### 2.0.0
 - **Windows port**: own terminal layer (no curses), installer and portable zip, Java/C/C++/Python debugging,

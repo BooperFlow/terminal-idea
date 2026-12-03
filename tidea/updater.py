@@ -90,7 +90,9 @@ def fetch_latest(timeout=10):
     if os.name == 'nt':
         image = next((n for n in assets if n.startswith('TerminalIDEA-Setup') and n.endswith('.exe')), None)
     else:
-        image = next((n for n in assets if n.endswith('.AppImage') and 'x86_64' in n), None)
+        import platform
+        arch = {'arm64': 'aarch64', 'amd64': 'x86_64'}.get(platform.machine().lower(), platform.machine().lower())
+        image = next((n for n in assets if n.endswith('.AppImage') and arch in n), None)
     return {
         'tag': data.get('tag_name', ''),
         'name': data.get('name') or data.get('tag_name', ''),

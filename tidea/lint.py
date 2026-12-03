@@ -59,8 +59,8 @@ def lint_c_files(texts, lang, config, root):
                 f.write(text)
             header = path.lower().endswith(('.h', '.hpp', '.hh', '.hxx'))
             xlang = ('c' if lang == 'c' else 'c++') + ('-header' if header else '')
-            cmd = [cc, '-fsyntax-only', '-std=' + c_standard(lang, config), '-Wall', '-Wextra',
-                   '-fdiagnostics-plain-output', '-fno-diagnostics-color', '-fdiagnostics-column-unit=byte',
+            from .languages import diag_flags
+            cmd = [cc, '-fsyntax-only', '-std=' + c_standard(lang, config), '-Wall', '-Wextra'] + diag_flags(cc, True) + [
                    '-iquote', os.path.dirname(path), '-I', os.path.dirname(path), '-I', root,
                    '-I', os.path.join(root, 'include')] + config.get('cflags', '').split() + ['-x', xlang, shadow]
             try:
@@ -131,6 +131,14 @@ def lint_project(project, open_texts, skip=()):
         diags += lint_python_files(texts)
     if 'rust' not in skip:
         diags += lint_rust(project, open_texts)
+    from .langx import check_files
+    for lang in ('go', 'javascript', 'typescript'):
+        if lang in skip:
+            continue
+        texts = {p: t for p, t in open_texts.items() if lang_of(p, project.config.get('lang')) == lang}
+        if texts:
+            for p, row, col, sev, msg in check_files(lang, texts, project.root):
+                diags.append(Diagnostic(sev, p, row, col, 1, msg))
     return diags
 
 

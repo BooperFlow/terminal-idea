@@ -29,7 +29,8 @@ class SearchEverywhere(ListPopup):
 
     @property
     def title(self):
-        return 'Search Everywhere:  ' + '  '.join(('[%s]' % t) if i == self.tab else t for i, t in enumerate(self.TABS))
+        from .i18n import tr
+        return tr('Search Everywhere') + ':  ' + '  '.join(('[%s]' % tr(t)) if i == self.tab else tr(t) for i, t in enumerate(self.TABS))
 
     @title.setter
     def title(self, v):
@@ -1604,6 +1605,13 @@ class FeaturesMixin:
                     if it and it[0] == 'Breakpoint Condition…':
                         items[i] = None if False else ('Breakpoint Condition…', '', self.breakpoint_properties)
         return menus
+
+    def menus(self):
+        from .i18n import tr, lang
+        res = super().menus()
+        if lang() != 'ru':
+            return res
+        return [(tr(title), [(tr(it[0]),) + tuple(it[1:]) if it else it for it in items]) for title, items in res]
 
     def extra_keys(self):
         return {

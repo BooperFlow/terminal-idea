@@ -1,9 +1,31 @@
 # Terminal IDEA
 
-IDE для **Java, C, C++, Python и Rust** в терминале Linux и Windows с логикой и раскладкой в стиле IntelliJ IDEA:
-дерево проекта, вкладки, темы (Darcula, IntelliJ Light, High Contrast), анализ ошибок «на лету», автодополнение,
-quick fixes (Alt+Enter), Generate, рефакторинг Rename, отладчик, Git, тесты, запуск/сборка, консоль с вводом,
-встроенный терминал и Claude. Python 3 без сторонних библиотек, собственный слой вывода (без curses).
+IDE для **Java, Kotlin, C, C++, Python, Rust, Go, JavaScript и TypeScript** в терминале Linux, macOS и Windows
+с логикой и раскладкой в стиле IntelliJ IDEA: дерево проекта, вкладки, темы (Darcula, IntelliJ Light, High Contrast),
+анализ ошибок «на лету», автодополнение, подсказки параметров в коде, quick fixes и рефакторинги (Alt+Enter),
+отладчик, покрытие кода, Git с разрешением конфликтов, тесты, запуск/сборка, встроенный терминал и Claude.
+Интерфейс на русском или английском. Python 3 без сторонних библиотек, собственный слой вывода (без curses).
+
+## macOS (Homebrew)
+
+```sh
+brew tap booperflow/terminal-idea https://github.com/BooperFlow/terminal-idea
+brew install terminal-idea
+tidea
+```
+
+Формула ставит `python@3.13` и `openjdk`; компиляторы и инструменты (clang, rustc, go, node, kotlinc, git) берутся
+из системы. Отладка C/C++/Rust на macOS требует gdb (lldb пока не поддерживается).
+
+## Windows через Scoop или winget
+
+```powershell
+scoop bucket add terminal-idea https://github.com/BooperFlow/terminal-idea
+scoop install terminal-idea
+```
+
+Манифесты winget лежат в `packaging/winget/<версия>/`: `winget install --manifest packaging\winget\<версия>`
+(нужно включить `winget settings --enable LocalManifestFiles`).
 
 ## Windows
 
@@ -141,6 +163,38 @@ pytest, CTest, `cargo test`; результаты — в окне **Tests** (Alt
 В окне **Open Project** язык можно выбрать заранее, а сменить — в **File → Settings… (Ctrl+Alt+S)**: там же
 стандарты C/C++, флаги компилятора, интерпретатор Python, Java SDK, preview-возможности и режим обновлений.
 
+## Go, JavaScript, TypeScript, Kotlin
+
+* **Go** — `go build` (с отладочной информацией), запуск, отладка через gdb, `go test` с деревом результатов,
+  `gofmt`, проверка синтаксиса на лету; gopls, если установлен (`sudo apt install golang-go gopls`).
+* **JavaScript** — запуск в Node.js, проверка синтаксиса (`node --check`), тесты `node --test`.
+* **TypeScript** — Node.js 22.6+ запускает `.ts` напрямую, иначе компиляция через `tsc`;
+  typescript-language-server, если установлен.
+* **Kotlin** — `kotlinc` → jar и запуск на Java; kotlin-language-server, если установлен.
+* Шаблоны новых проектов, подсветка, структура файла, переход к объявлению, автодополнение.
+
+## Рефакторинги и подсказки
+
+* **Alt+Enter** — исправления IDE и языкового сервера (clangd, rust-analyzer, jdtls, pyright, gopls…), включая
+  их рефакторинги. **Ctrl+Alt+Shift+T** — меню «Рефакторинг».
+* **Ctrl+Alt+V** выделить переменную, **Ctrl+Alt+M** выделить метод (параметры и результат определяются сами),
+  **Ctrl+Alt+N** встроить переменную, **Ctrl+F6** изменить сигнатуру (вызовы во всём проекте), **Shift+F6** переименовать.
+* Серые подсказки имён параметров у литералов (`add(left: 3, right: 4)`) и типов от языкового сервера.
+* **Alt+Shift+N** — поиск везде (классы, файлы, символы, действия; Tab переключает), **Ctrl+Shift+A** — действия,
+  **Alt+Shift+E** — недавние места, **F11 / Ctrl+F11 / Shift+F11** — закладки.
+* **Alt+Shift+F / Alt+Shift+R** — найти / заменить в файлах (регулярные выражения, предпросмотр, «заменить всё»).
+* Направляющие отступов, цветные скобки, закреплённые заголовки блоков, перенос строк (**Alt+Shift+W**),
+  выделение столбцом (**Alt+перетаскивание**), просмотр Markdown (**Alt+Shift+M**), меню по правому клику,
+  документация при наведении мыши.
+* Автосохранение (через 15 с бездействия и при потере фокуса терминалом) и восстановление несохранённого после сбоя.
+
+## Покрытие и тесты
+
+* **Run → Run with Coverage**: Java (через JDI, без агентов), Python (свой трассировщик), C/C++ (`gcc --coverage` + gcov),
+  Rust (`-C instrument-coverage` + llvm-cov: `rustup component add llvm-tools`). Зелёные и красные полосы
+  у номеров строк и окно **Coverage** с процентами по файлам. pytest — с покрытием (C в окне Tests).
+* В окне **Tests**: **F** перезапускает только упавшие, **H** — история запусков, **c** — спросить Claude, почему тест упал.
+
 ## Отладчик
 
 **Shift+F9** — отладка текущего файла (Java — JDI, C/C++/Rust — gdb, Python — встроенный отладчик на bdb).
@@ -173,6 +227,13 @@ pytest, CTest, `cargo test`; результаты — в окне **Tests** (Alt
   (или Revert All). Прежние версии остаются в локальной истории. Окно чата прокручивается колесом мыши и PgUp/PgDn.
 
 ## Git и локальная история
+
+* Конфликты слияния: окно в три колонки (ваша версия / результат / их версия), ←/→ выбирают сторону, b — обе.
+* Коммит отдельных изменений файла (**h** в окне Git или «Select changes» в диалоге коммита).
+* Stash / unstash, действия с ветками: checkout, сравнение с текущей, merge, rebase, удаление.
+* **Ctrl+G** в диалоге коммита — Claude пишет сообщение коммита по изменениям.
+* **Alt+I** — Claude переписывает выделенный код по описанию, изменения показываются для проверки.
+
 
 Изменённые строки отмечены в гуттере (зелёным — новые, синим — изменённые, ▔ — удалённые). Окно **Git** (Alt+9):
 список изменений, Space — отметить, Enter — дифф, **Ctrl+K** — коммит (или «Commit and Push», «Amend»),

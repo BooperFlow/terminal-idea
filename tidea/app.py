@@ -12,6 +12,7 @@ from .actions import ActionsMixin
 from .features import FeaturesMixin
 from .gitx import GitMixin
 from .runx import RunMixin
+from .langx import LangMixin
 from .buffer import Buffer
 from .codeinsight import class_name
 from .javatools import Console
@@ -24,6 +25,7 @@ from .usages import UNUSED_DIAG
 from . import editorx
 from .util import Clipboard, clip, pad, swidth, vcol, col_from_vcol, cw, TAB
 from .widgets import LineEdit, CompletionPopup, ICONS
+from .i18n import tr, trm
 
 TOKSTYLE = {
     'keyword': ('keyword', ''), 'string': ('string', ''), 'escape': ('escape', ''), 'number': ('number', ''),
@@ -77,7 +79,7 @@ class FindBar:
         return self.matches
 
 
-class App(FeaturesMixin, RunMixin, GitMixin, ActionsMixin):
+class App(FeaturesMixin, LangMixin, RunMixin, GitMixin, ActionsMixin):
     def __init__(self, scr, path=None):
         self.term = scr
         from .updater import settings as _settings
@@ -378,22 +380,22 @@ class App(FeaturesMixin, RunMixin, GitMixin, ActionsMixin):
         x = (W - w) // 2
         y = max(1, H // 2 - 6 - len(items) // 2)
         self.put(y, x, 'Terminal IDEA', t.attr('bright', 'panel_bg', 'b'))
-        self.put(y + 1, x, 'Java IDE for the terminal', t.attr('dim', 'panel_bg'))
+        self.put(y + 1, x, tr('Java IDE for the terminal'), t.attr('dim', 'panel_bg'))
         y += 3
         for i, (label, detail, _) in enumerate(items):
             if i == 2:
-                self.put(y, x, 'Recent projects', t.attr('dim', 'panel_bg'))
+                self.put(y, x, tr('Recent projects'), t.attr('dim', 'panel_bg'))
                 y += 1
             sel = i == self.welcome_sel
             bg = 'panel_sel' if sel else 'panel_bg'
             icon = '+' if i == 0 else '▸' if i == 1 else '■'
-            self.put(y, x, pad(' %s %s' % (icon, label), w), t.attr('white' if sel else 'bright', bg, 'b'))
+            self.put(y, x, pad(' %s %s' % (icon, tr(label)), w), t.attr('white' if sel else 'bright', bg, 'b'))
             self.click.append((y, x, x + w, lambda i=i: self.welcome_activate(i)))
             y += 1
-            self.put(y, x, pad('     ' + detail, w), t.attr('bright' if sel else 'dim', bg))
+            self.put(y, x, pad('     ' + tr(detail), w), t.attr('bright' if sel else 'dim', bg))
             self.click.append((y, x, x + w, lambda i=i: self.welcome_activate(i)))
             y += 1
-        self.put(H - 1, 1, clip('↑↓ select · Enter open · N new project · O open folder · Ctrl+Q quit', W - 2), t.attr('dim', 'panel_bg'))
+        self.put(H - 1, 1, clip(tr('↑↓ select · Enter open · N new project · O open folder · Ctrl+Q quit'), W - 2), t.attr('dim', 'panel_bg'))
 
     MENU_TITLES = ['File', 'Edit', 'View', 'Navigate', 'Code', 'Build', 'Run', 'Git', 'Help']
 
@@ -403,6 +405,7 @@ class App(FeaturesMixin, RunMixin, GitMixin, ActionsMixin):
         x = 1
         self.menu_positions = []
         for i, name in enumerate(self.MENU_TITLES):
+            name = tr(name)
             self.menu_positions.append(x)
             self.put(0, x + 1, name[0], t.attr('bright', 'panel_bg', 'u'))
             self.put(0, x + 2, name[1:], t.attr('panel_fg', 'panel_bg'))
@@ -418,12 +421,12 @@ class App(FeaturesMixin, RunMixin, GitMixin, ActionsMixin):
         self.put(1, 0, ' ' * self.W, bgattr)
         # right side run widget
         rc = self.project.run_config()
-        cfg = rc['name'] if rc else 'Current File'
+        cfg = rc['name'] if rc else tr('Current File')
         running = (self.run_session and self.run_session.alive) or (self.debug and self.debug.active)
         parts = [(' ▶ %s ▾ ' % cfg, t.attr('bright', 'tab_active_bg'), self.choose_run_config),
                  (' ▶ ', t.attr('green', 'header_bg', 'b'), self.action_run),
                  (' ✱ ', t.attr('yellow' if self.debug and self.debug.active else 'fg', 'header_bg', 'b'), self.action_debug),
-                 (' Build ', t.attr('fg', 'header_bg'), self.action_build),
+                 (' %s ' % tr('Build'), t.attr('fg', 'header_bg'), self.action_build),
                  (' ■ ', t.attr('red' if running else 'dim', 'header_bg', 'b'), self.action_stop)]
         total = sum(swidth(p[0]) + 1 for p in parts)
         x = self.W - total - 1
@@ -541,6 +544,16 @@ class App(FeaturesMixin, RunMixin, GitMixin, ActionsMixin):
             return '+', 'blue'
         if path.endswith(('.h', '.hpp', '.hh', '.hxx')):
             return 'h', 'green'
+        if path.endswith('.go'):
+            return 'G', 'blue'
+        if path.endswith(('.js', '.mjs', '.cjs', '.jsx')):
+            return 'J', 'yellow'
+        if path.endswith(('.ts', '.mts', '.cts', '.tsx')):
+            return 'T', 'blue'
+        if path.endswith(('.kt', '.kts')):
+            return 'K', 'constant'
+        if path.endswith('.rs'):
+            return 'R', 'red'
         if path.endswith('.jar'):
             return '▤', 'yellow'
         if path.endswith(('.md', '.txt')):
@@ -636,13 +649,15 @@ class App(FeaturesMixin, RunMixin, GitMixin, ActionsMixin):
             diag_by_line.setdefault(d.row, []).append(d)
         braces = self.brace_match(b)
         run_rows = {}
-        if (b.lang in ('java', 'python') and b.path and ('test' in b.path.lower())) or b.lang == 'rust':
+        if (b.lang in ('java', 'python', 'javascript', 'typescript') and b.path and ('test' in b.path.lower())) or b.lang == 'rust' or (b.lang == 'go' and (b.path or '').endswith('_test.go')):
             for i, l in enumerate(b.lines):
                 s0 = l.lstrip()
                 if (b.lang == 'java' and s0.startswith(('@Test', '@ParameterizedTest'))) or (b.lang == 'python' and s0.startswith('def test')) \
-                        or (b.lang == 'rust' and s0.startswith(('#[test]', '#[tokio::test]'))):
+                        or (b.lang == 'rust' and s0.startswith(('#[test]', '#[tokio::test]'))) \
+                        or (b.lang == 'go' and s0.startswith('func Test')) \
+                        or (b.lang in ('javascript', 'typescript') and re.match(r"(?:test|it)\s*\(\s*['\"`]", s0)):
                     run_rows[i] = ('test', i)
-        if b.lang in ('c', 'cpp', 'python', 'rust'):
+        if b.lang in ('c', 'cpp', 'python', 'rust', 'go', 'javascript', 'typescript', 'kotlin'):
             from .languages import main_line
             ml = main_line(b.text(), b.lang)
             if ml is not None:
@@ -869,6 +884,7 @@ class App(FeaturesMixin, RunMixin, GitMixin, ActionsMixin):
                  ('Run', 'Shift+F10 / F5'), ('Keymap Reference', 'Help menu')]
         yy = y + max(1, (h - len(hints) * 2) // 2)
         for label, key in hints:
+            label = tr(label)
             s = '%s  %s' % (label, key)
             xx = x + max(0, (w - swidth(s)) // 2)
             self.put(yy, xx, label, t.attr('dim', 'bg'))
@@ -1239,7 +1255,7 @@ class App(FeaturesMixin, RunMixin, GitMixin, ActionsMixin):
         self.put(y0, x0, ' ' * w, t.attr('fg', 'header_bg' if focused else bgk))
         x = x0 + 1
         for name in BOTTOM_TABS:
-            label = ' %s %s ' % (BOTTOM_ICONS[name], name)
+            label = ' %s %s ' % (BOTTOM_ICONS[name], tr(name))
             cnt = ''
             if name == 'Problems':
                 e = sum(1 for ds in self.diagnostics.values() for d in ds if d.is_error)
@@ -1275,6 +1291,7 @@ class App(FeaturesMixin, RunMixin, GitMixin, ActionsMixin):
             if ch.busy:
                 btns.append((' ■ Stop ', ch.stop))
         btns.append((' — ', self.hide_bottom))
+        btns = [(trm(s_), cb) for s_, cb in btns]
         bx = x0 + w - sum(swidth(s) for s, _ in btns) - 1
         for s, cb in btns:
             if bx > x:
@@ -1307,7 +1324,7 @@ class App(FeaturesMixin, RunMixin, GitMixin, ActionsMixin):
         if alive is None:
             alive = self.run_session and self.run_session.alive
         if not lines and not alive:
-            self.put(y0 + 1, x0 + 2, 'Nothing is running. Press Shift+F10 / F5 to run the current file.', t.attr('dim', 'panel_bg', 'i'))
+            self.put(y0 + 1, x0 + 2, tr('Nothing is running. Press Shift+F10 / F5 to run the current file.'), t.attr('dim', 'panel_bg', 'i'))
             return None
         # wrap lines, walking back from the end only as far as the viewport needs
         def wrap(segs):
@@ -1444,6 +1461,7 @@ class App(FeaturesMixin, RunMixin, GitMixin, ActionsMixin):
         self.put(y0, x0 + 1, clip(info, w - 30), t.attr(col, bg, 'b'))
         panes = [('frames', 'Frames'), ('vars', 'Variables'), ('console', 'Console')]
         px = x0 + w - 2 - sum(len(n) + 3 for _, n in panes)
+        panes = [(k_, tr(n_)) for k_, n_ in panes]
         for key, name in panes:
             a = t.attr('white', 'tab_active_bg', 'b') if s.pane == key else t.attr('dim', bg)
             self.put(y0, px, ' %s ' % name, a)
@@ -1638,7 +1656,7 @@ class App(FeaturesMixin, RunMixin, GitMixin, ActionsMixin):
                    'Build': 'Build output will appear here (Ctrl+F9 to build).',
                    'Find': 'Use Alt+F7 (Find Usages) or Alt+Shift+F (Find in Files).',
                    'TODO': 'No TODO items found.'}.get(tab, '')
-            self.put(y0 + 1, x0 + 2, msg, t.attr('dim', 'panel_bg', 'i'))
+            self.put(y0 + 1, x0 + 2, trm(msg), t.attr('dim', 'panel_bg', 'i'))
             return
         sel = self.list_sel[tab] = max(0, min(self.list_sel[tab], len(items) - 1))
         top = self.list_top[tab]
@@ -1682,7 +1700,7 @@ class App(FeaturesMixin, RunMixin, GitMixin, ActionsMixin):
                 right_parts[-1] += ' (%d chars)' % chars
             right_parts += ['LF' if b.eol == '\n' else 'CRLF', b.encoding.upper(), '4 spaces']
         lang = (b.lang if b and b.lang else None) or (self.project.config.get('lang') if self.project else None)
-        if lang in ('c', 'cpp', 'python', 'rust'):
+        if lang in ('c', 'cpp', 'python', 'rust', 'go', 'javascript', 'typescript', 'kotlin'):
             right_parts.append(self.toolchain_label(lang))
         elif self.java_version:
             right_parts.append('Java ' + (self.java_version.split('.')[0] if not self.java_version.startswith('1.') else self.java_version) +
@@ -1696,7 +1714,7 @@ class App(FeaturesMixin, RunMixin, GitMixin, ActionsMixin):
         x = 1
         if not self.bottom_visible:
             for name in ('Run', 'Problems', 'Terminal', 'Claude'):
-                s = '%s %s' % (BOTTOM_ICONS[name], name)
+                s = '%s %s' % (BOTTOM_ICONS[name], tr(name))
                 self.put(y, x, s, t.attr('dim', 'status_bg'))
                 self.click.append((y, x, x + swidth(s), lambda n=name: self.show_bottom(n, focus=True)))
                 x += swidth(s) + 2
@@ -1721,7 +1739,7 @@ class App(FeaturesMixin, RunMixin, GitMixin, ActionsMixin):
                     msg = '%s — not used anywhere else' % name
         if not msg and not self.status_text:
             msg, col = 'F10 menu · Ctrl+N go to class · Ctrl+Space complete · Alt+Enter fix · Shift+F10/F5 run', 'dim'
-        self.put(y, x, clip(msg, max(0, rx - x - 2)), t.attr(col, 'status_bg'))
+        self.put(y, x, clip(trm(msg), max(0, rx - x - 2)), t.attr(col, 'status_bg'))
 
     # ------------------------------------------------------------- input
     def handle_key(self, k):
@@ -1815,6 +1833,13 @@ class App(FeaturesMixin, RunMixin, GitMixin, ActionsMixin):
             if lang == 'python':
                 v = tool_version([python_exe() or 'python3', '--version'])
                 cache[lang] = v.replace('Python', 'Python').strip() or 'Python ?'
+            elif lang in ('go', 'javascript', 'typescript', 'kotlin'):
+                from .languages import go_exe, node_exe, kotlinc_exe
+                exe = {'go': go_exe, 'javascript': node_exe, 'typescript': node_exe, 'kotlin': kotlinc_exe}[lang]()
+                v = tool_version([exe, 'version' if lang == 'go' else '-version' if lang == 'kotlin' else '--version']) if exe else ''
+                m = _re.search(r'(\d+\.\d+(?:\.\d+)?)', v)
+                name = {'go': 'Go', 'javascript': 'Node', 'typescript': 'Node', 'kotlin': 'Kotlin'}[lang]
+                cache[lang] = ('%s %s' % (name, m.group(1))) if m else '%s (not installed)' % name
             elif lang == 'rust':
                 from .languages import rustc
                 rc_ = rustc()
