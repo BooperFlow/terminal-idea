@@ -357,7 +357,8 @@ def main():
         bad = os.path.join(rd, 'bad.rs')
         open(bad, 'w', encoding='utf-8').write('fn main() {\n    let x: i32 = "t";\n}\n')
         d = lint_rustc_file(bad, open(bad, encoding='utf-8').read(), {}, {})
-        check('rust type error', any(x.is_error and x.row == 1 for x in d), [(x.row, x.message) for x in d])
+        import tidea.lint as _lint
+        check('rust type error', any(x.is_error and x.row == 1 for x in d), ([(x.row, x.message) for x in d], _lint.LAST_RUSTC))
         app_rs = os.path.join(rd, 'app.rs')
         open(app_rs, 'w', encoding='utf-8').write(RUST)
         exe = os.path.join(rd, 'app' + ('.exe' if os.name == 'nt' else ''))

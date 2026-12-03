@@ -68,7 +68,6 @@ def lint_c_files(texts, lang, config, root):
             except (OSError, subprocess.TimeoutExpired):
                 continue
             lines = text.split('\n')
-            import re
             for line in r.stderr.splitlines():
                 m = re.match(r'^(.+?):(\d+):(\d+): (fatal error|error|warning): (.*)$', line)
                 if not m or os.path.realpath(m.group(1)) != os.path.realpath(shadow):
@@ -98,7 +97,6 @@ def lint_python_files(texts):
     for path, row, col, sev, msg in rows:
         lines = texts.get(path, '').split('\n')
         src = lines[row] if 0 <= row < len(lines) else ''
-        import re
         wm = re.match(r'[\w$]+', src[col:]) if col < len(src) else None
         diags.append(Diagnostic(sev, path, row, min(col, len(src)), len(wm.group()) if wm else 1, msg))
     return diags
@@ -139,6 +137,9 @@ def lint_project(project, open_texts, skip=()):
 # ------------------------------------------------------------------ Rust
 RUST_COPY = ('src', 'tests', 'examples', 'benches')
 RUST_FILES = ('Cargo.toml', 'Cargo.lock', 'build.rs', 'rust-toolchain', 'rust-toolchain.toml')
+
+
+LAST_RUSTC = ''     # last rustc output of lint_rustc_file (for diagnosing problems)
 
 
 def _unverbatim(p):
@@ -297,8 +298,11 @@ def lint_rustc_file(path, text, open_texts, config):
                '-o', os.path.join(tmp, 'meta.rmeta'), os.path.basename(shadow)]
         try:
             r = subprocess.run(cmd, capture_output=True, timeout=120, cwd=tmp)
-        except (OSError, subprocess.TimeoutExpired):
+        except (OSError, subprocess.TimeoutExpired) as e:
+            global LAST_RUSTC
+            LAST_RUSTC = str(e)
             return []
+        LAST_RUSTC = r.stderr.decode('utf-8', 'replace')[-1500:]
         rtmp = _norm(tmp)
 
         def path_of(fn):
