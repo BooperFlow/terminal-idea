@@ -67,6 +67,8 @@ def gcov_results(cov_dir, cwd):
     except (OSError, subprocess.TimeoutExpired) as e:
         return None, str(e)
     text = r.stdout.decode('utf-8', 'replace')
+    if r.returncode != 0 or not text.lstrip().startswith('{'):
+        return _gcov_text(gcov, gcdas, cwd)       # llvm-cov gcov (macOS) has no JSON output
     res = {}
     dec = json.JSONDecoder()
     i = 0
@@ -92,6 +94,37 @@ def gcov_results(cov_dir, cwd):
             res[p] = (lines, hits)
     if not res:
         return None, (r.stderr.decode('utf-8', 'replace').strip().splitlines() or ['gcov produced no data'])[-1]
+    return res, ''
+
+
+def _gcov_text(gcov, gcdas, cwd):
+    """Fallback: gcov -t (text to stdout), understood by GNU gcov and llvm-cov gcov."""
+    res = {}
+    for g in gcdas:
+        try:
+            r = subprocess.run([gcov, '-t', '-o', os.path.dirname(g), g], capture_output=True, cwd=cwd, timeout=120)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            return None, str(e)
+        cur = None
+        for line in r.stdout.decode('utf-8', 'replace').splitlines():
+            parts = line.split(':', 2)
+            if len(parts) < 3:
+                continue
+            count, num = parts[0].strip(), parts[1].strip()
+            if num == '0':
+                if parts[2].startswith('Source:'):
+                    p = parts[2][7:].strip()
+                    cur = os.path.realpath(p if os.path.isabs(p) else os.path.join(cwd, p))
+                    res.setdefault(cur, (set(), set()))
+                continue
+            if cur is None or not num.isdigit() or count == '-':
+                continue
+            row = int(num) - 1
+            res[cur][0].add(row)
+            if count.rstrip('*').isdigit() and int(count.rstrip('*')) > 0:
+                res[cur][1].add(row)
+    if not res:
+        return None, 'gcov produced no data'
     return res, ''
 
 

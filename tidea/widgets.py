@@ -220,7 +220,7 @@ class ListPopup(Popup):
         elif k == 'PgUp':
             self.sel = max(0, self.sel - 10)
         elif k == 'PgDn':
-            self.sel = min(len(self.view) - 1, self.sel + 10)
+            self.sel = max(0, min(len(self.view) - 1, self.sel + 10))
         elif k == 'Enter' or k == 'Tab':
             if self.view and 0 <= self.sel < len(self.view) and not self.view[self.sel].sep:
                 self.done = True
@@ -266,6 +266,7 @@ class ListPopup(Popup):
             self.top = self.sel
         if self.sel >= self.top + list_h:
             self.top = self.sel - list_h + 1
+        self.top = max(0, self.top)
         if not self.view:
             app.put(ly, x + 2, tr('Nothing found'), t.attr('dim', 'popup_bg', 'i'))
         q = self.edit.text if self.filterable else ''

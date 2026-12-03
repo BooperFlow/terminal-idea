@@ -148,6 +148,8 @@ class App(FeaturesMixin, LangMixin, RunMixin, GitMixin, ActionsMixin):
         self.r_project = self.r_editor = self.r_bottom = (0, 0, 0, 0)
         self.text_rect = (0, 0, 0, 0)
         self.gutter_w = 0
+        self.hover = self.hover_tip = None
+        self.screen_rows = []
         if path:
             self.open_project(path)
 

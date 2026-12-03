@@ -192,7 +192,7 @@ class LspApp:
 
 def lsp_tests(tmp):
     from tidea.lsp import LspManager, find_server
-    for lang, fn, text, word in (('cpp', 'm.cpp', 'int twice(int v) { return v * 2; }\nint main() {\n    int a = twice(3);\n    return a + missing;\n}\n', 'twice'),
+    for lang, fn, text, word in (('cpp', 'm.cpp', 'int twice(int v) { return v * 2; }\nint main() {\n    int a = twice(3);\n    int c = a * 2 + 1;\n    return c + missing;\n}\n', 'twice'),
                                  ('python', 'm.py', 'def twice(v):\n    return v * 2\n\nprint(twice(3))\n', 'twice')):
         if not find_server(lang):
             print('  skip  %s language server not installed' % lang)
@@ -255,12 +255,17 @@ def lsp_tests(tmp):
             except Exception as e:  # noqa: BLE001
                 hints = [str(e)]
             check('cpp: inlay hints (parameter names)', any('v' in str(h.get('label', '')) for h in hints if isinstance(h, dict)), hints)
-            try:
-                acts = c.request('textDocument/codeAction', {'textDocument': {'uri': path_to_uri(path)},
-                                                             'range': {'start': {'line': 2, 'character': 12}, 'end': {'line': 2, 'character': 20}},
-                                                             'context': {'diagnostics': []}})
-            except Exception as e:  # noqa: BLE001
-                acts = [str(e)]
+            acts = []
+            for rng in (((3, 12), (3, 17)), ((3, 4), (3, 22)), ((2, 12), (2, 20))):
+                try:
+                    acts = c.request('textDocument/codeAction', {'textDocument': {'uri': path_to_uri(path)},
+                                                                 'range': {'start': {'line': rng[0][0], 'character': rng[0][1]},
+                                                                           'end': {'line': rng[1][0], 'character': rng[1][1]}},
+                                                                 'context': {'diagnostics': []}}) or []
+                except Exception as e:  # noqa: BLE001
+                    acts = [str(e)]
+                if any(isinstance(a, dict) and a.get('title') for a in acts):
+                    break
             check('cpp: code actions (refactorings)', any(isinstance(a, dict) and a.get('title') for a in acts or []), acts)
         m.stop()
 
@@ -353,6 +358,20 @@ def coverage_tests(tmp):
         check('gcc coverage', 3 in lines and 3 not in hits and 4 in hits, (err, lines, hits, r.stderr))
     else:
         print('  skip  gcc coverage (gcc/gcov not installed)')
+    from tidea.languages import rustc, rustc_build_command
+    if rustc() and cov.llvm_tool('llvm-profdata') and cov.llvm_tool('llvm-cov'):
+        rd = os.path.join(tmp, 'rcov')
+        os.makedirs(rd)
+        rsrc = os.path.join(rd, 'main.rs')
+        open(rsrc, 'w', encoding='utf-8').write('fn f(x: i32) -> i32 {\n    if x > 5 {\n        return 1;\n    }\n    0\n}\n\nfn main() {\n    println!("{}", f(3));\n}\n')
+        exe = os.path.join(rd, 'main' + ('.exe' if os.name == 'nt' else ''))
+        r = subprocess.run(rustc_build_command(rsrc, exe, {}) + ['-C', 'instrument-coverage'], capture_output=True, text=True, cwd=rd)
+        subprocess.run([exe], capture_output=True, env=dict(os.environ, LLVM_PROFILE_FILE=os.path.join(rd, 'p-%p.profraw')))
+        data, err = cov.rust_results(rd, [exe], rd)
+        lines, hits = (data or {}).get(os.path.realpath(rsrc), (set(), set()))
+        check('rust coverage', 2 in lines and 2 not in hits and 4 in hits, (err, lines, hits, r.stderr[-300:]))
+    else:
+        print('  skip  rust coverage (llvm-tools not installed)')
     from tidea.gitx import parse_conflicts, resolve_text
     text = 'a\n<<<<<<< HEAD\nmine\n=======\ntheirs\n>>>>>>> feature\nb'
     segs = parse_conflicts(text)

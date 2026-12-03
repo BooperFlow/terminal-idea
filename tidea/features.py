@@ -1241,7 +1241,8 @@ class FeaturesMixin:
         ty, tx, th, tw = self.text_rect
         r1, _ = self.screen_to_pos(y, x)
         v1 = max(0, x - tx + b.hscroll)
-        lo, hi = sorted((r0, r1))
+        last = len(b.lines) - 1
+        lo, hi = sorted((min(r0, last), min(r1, last)))
         va, vb = (v0, v1)
         carets = []
         for r in range(lo, hi + 1):
