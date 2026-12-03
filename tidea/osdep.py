@@ -1,4 +1,5 @@
 """Platform differences (Linux/macOS vs Windows): processes, paths, executables, clipboard, file dialogs."""
+import glob
 import os
 import shutil
 import signal
@@ -103,6 +104,10 @@ def refresh_path():
             if n and n not in known:
                 known.add(n)
                 have.append(p.strip())
+    # gcc, gdb and nasm installed with winget are not always put into PATH
+    for p in glob.glob(os.path.join(os.environ.get('LOCALAPPDATA') or '', 'Microsoft', 'WinGet', 'Packages', 'BrechtSanders.WinLibs*', 'mingw*', 'bin')):
+        if os.path.normcase(p) not in known:
+            have.append(p)
     os.environ['PATH'] = os.pathsep.join(have)
 
 

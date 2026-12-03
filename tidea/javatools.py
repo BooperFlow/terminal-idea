@@ -11,6 +11,7 @@ import threading
 import time
 
 from . import textfile
+from .languages import INSTALL
 from .osdep import WINDOWS, bin_path, jdk_search_globs, kill_tree, popen_group_kwargs
 from .project import CACHE_HOME
 
@@ -189,7 +190,7 @@ def ensure_helper():
             return
         cmd = javac_cmd()
         if not cmd:
-            raise RuntimeError('No Java compiler found. Install a JDK: sudo apt install openjdk-21-jdk-headless')
+            raise RuntimeError('No Java compiler found. Install a JDK: ' + INSTALL['java'])
         os.makedirs(CACHE_HOME, exist_ok=True)
         tmp = tempfile.mkdtemp(prefix='helper-', dir=CACHE_HOME)
         try:
@@ -538,7 +539,7 @@ class Builder:
                 except RuntimeError as e:
                     cmd = javac_cmd()
                     if not cmd:
-                        raise RuntimeError('No Java compiler found. Install a JDK: sudo apt install openjdk-21-jdk-headless')
+                        raise RuntimeError('No Java compiler found. Install a JDK: ' + INSTALL['java'])
                     cp = project.compile_classpath()
                     full = cmd + ['-encoding', textfile.common_encoding(files), '-g', '-d', out] + project.compile_flags().split() + (['-cp', cp] if cp else []) + files
                     r = subprocess.run(full, capture_output=True, text=True, cwd=project.root)

@@ -1,5 +1,5 @@
-"""Install compilers and runtimes on Windows: tidea --install-languages java,python,go (the setup program runs this for the
-languages chosen there). Uses winget; Kotlin, which winget does not have, comes from its GitHub release."""
+"""Install compilers and runtimes: tidea --install-languages java,python,go (the Windows setup program runs this for the
+languages chosen there). Uses winget, apt or Homebrew; the Kotlin compiler comes from its GitHub release."""
 import hashlib
 import json
 import os
@@ -9,7 +9,7 @@ import tempfile
 import urllib.request
 import zipfile
 
-from . import asm, languages
+from . import asm, languages, langx
 from .i18n import lang
 
 KOTLIN_API = 'https://api.github.com/repos/JetBrains/kotlin/releases/latest'
@@ -43,7 +43,7 @@ def installed(key):
     """Can the IDE use this language already?"""
     found = {'java': has_jdk, 'kotlin': languages.kotlinc_exe, 'python': languages.python_exe, 'cpp': lambda: languages.compiler('cpp'),
              'asm': lambda: asm.nasm_exe() and languages.compiler('c'),
-             'rust': languages.rustc, 'go': languages.go_exe, 'javascript': languages.node_exe}[key]
+             'rust': languages.rustc, 'go': languages.go_exe, 'javascript': lambda: langx.ts_runner(languages.node_exe())}[key]
     return bool(found())
 
 
@@ -73,6 +73,19 @@ def winget(package, extra):
     return rc == 0 or rc & 0xFFFFFFFF in ALREADY
 
 
+def system_install(key):
+    """Linux and macOS: run the command the IDE suggests for the language."""
+    hint = languages.INSTALL['typescript' if key == 'javascript' else key].split()       # typescript brings node too
+    if hint[:3] == ['sudo', 'apt', 'install'] and shutil.which('apt-get'):
+        cmd = (['sudo'] if os.getuid() else []) + ['apt-get', 'install', '-y'] + hint[3:]
+    elif hint[0] in ('brew', 'xcode-select') and shutil.which(hint[0]):
+        cmd = hint
+    else:
+        return False
+    print('$ ' + ' '.join(cmd), flush=True)
+    return subprocess.call(cmd) == 0
+
+
 def install_kotlin(folder=None):
     """Download the compiler, verify its SHA-256 and unpack it where languages.kotlinc_exe looks."""
     folder = folder or languages.KOTLIN_HOME
@@ -99,6 +112,8 @@ def install_kotlin(folder=None):
             raise OSError('checksum mismatch')
         with zipfile.ZipFile(path) as z:
             z.extractall(tmp)
+        for name in os.listdir(os.path.join(tmp, 'kotlinc', 'bin')):          # zip files do not keep the execute permission
+            os.chmod(os.path.join(tmp, 'kotlinc', 'bin', name), 0o755)
         shutil.rmtree(folder, ignore_errors=True)
         os.replace(os.path.join(tmp, 'kotlinc'), folder)
     finally:
@@ -117,12 +132,12 @@ def install(keys, force=False, wait=False):
             say('Already installed.', 'Уже установлено.')
             continue
         try:
-            ok = winget(package, extra) if package else install_kotlin()
+            ok = install_kotlin() if key == 'kotlin' else winget(package, extra) if os.name == 'nt' else system_install(key)
         except (OSError, ValueError, KeyError, StopIteration, zipfile.BadZipFile) as e:
             print(e)
             ok = False
         refresh_path()
-        if not ok:
+        if not ok or not installed(key):             # a finished installer is not enough: the IDE has to find the tools
             failed.append((name, page))
     print()
     if failed:
@@ -141,11 +156,6 @@ def install(keys, force=False, wait=False):
 
 
 def main(text, force=False, wait=False):
-    if os.name != 'nt':
-        print('--install-languages works on Windows. Here use the package manager, for example:')
-        for hint in sorted(set(languages.INSTALL.values())):
-            print('  ' + hint)
-        return 2
     try:
         keys = parse(text)
     except ValueError as e:

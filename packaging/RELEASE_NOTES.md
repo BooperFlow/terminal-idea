@@ -10,6 +10,8 @@ wget https://github.com/BooperFlow/terminal-idea/releases/latest/download/termin
 sudo apt install ./terminal-idea_all.deb
 ```
 
+Java, Python, C, C++ and assembly work right away. More languages: `tidea --install-languages rust,go,javascript,kotlin`.
+
 Uses the system `python3` and JDK (`openjdk-25-jdk-headless`) from apt. The package adds a signed APT
 repository, so later versions arrive with `sudo apt upgrade`.
 

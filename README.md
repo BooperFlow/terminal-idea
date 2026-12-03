@@ -30,6 +30,8 @@ wget https://github.com/BooperFlow/terminal-idea/releases/latest/download/termin
 sudo apt install ./terminal-idea_all.deb
 ```
 
+Java, Python, C, C++ and assembly work right away. More languages: `tidea --install-languages rust,go,javascript,kotlin`.
+
 **Other Linux** (an AppImage with everything inside; for ARM take `aarch64`):
 
 ```sh

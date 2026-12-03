@@ -37,12 +37,12 @@ Section: devel
 Priority: optional
 Architecture: all
 Depends: python3 (>= 3.8), openjdk-25-jdk-headless | java-sdk-headless
-Recommends: openjdk-25-jdk-headless, openjdk-25-jre, gdb, python3-pyflakes, python3-jedi, zenity | kdialog, xclip | wl-clipboard
-Suggests: gcc, g++, git, clangd, python3-pylsp, rustc, cargo, rust-analyzer, rustfmt, maven, cmake, golang-go, gopls, nodejs, node-typescript
+Recommends: openjdk-25-jdk-headless, openjdk-25-jre, gcc, g++, gdb, nasm, git, python3-pyflakes, python3-jedi, zenity | kdialog, xclip | wl-clipboard
+Suggests: clangd, python3-pylsp, rustc, cargo, rust-analyzer, rustfmt, maven, cmake, golang-go, gopls, nodejs, node-typescript
 Installed-Size: $(du -sk "$PKG" | cut -f1)
 Maintainer: BooperFlow <357369894+BooperFlow@users.noreply.github.com>
 Homepage: https://github.com/BooperFlow/terminal-idea
-Description: IntelliJ-style IDE for Java, C, C++ and Python in the terminal
+Description: IntelliJ-style IDE for the terminal: Java, Python, C, C++, assembly and more
  Project view, tabs, Darcula highlighting, on-the-fly javac error analysis,
  type-aware completion with auto-import, live/postfix templates, quick fixes,
  Generate, Rename, Reformat, run with console input, a debugger (JDI, gdb,
