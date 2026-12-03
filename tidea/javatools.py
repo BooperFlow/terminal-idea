@@ -598,6 +598,9 @@ class RunSession:
 
     def start(self):
         extra = {'pass_fds': self.pass_fds} if self.pass_fds else {}
+        if getattr(self, 'remote_ok', False) and hasattr(self.app, 'remote') and self.app.remote():
+            self.cmd, self.cwd = self.app.remote_wrap(self.cmd, self.cwd, self.env)
+            self.console.write('(running on %s over ssh)\n' % self.app.remote()['host'], 'sys')
         self.proc = subprocess.Popen(self.cmd, cwd=self.cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                      stderr=subprocess.PIPE, env=self.env, **popen_group_kwargs(), **extra)
         readers = [threading.Thread(target=self._pump, args=(self.proc.stdout, 'out'), daemon=True),

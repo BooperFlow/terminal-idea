@@ -151,7 +151,9 @@ class ActionsMixin:
                   Field('Java preview features (--enable-preview):', choices=['on', 'off']),
                   Field('Updates:', choices=['ask before installing', 'install automatically', 'do not check']),
                   Field('Theme:', choices=list(THEMES)),
-                  Field('Interface language:', choices=['auto (system)', 'English', 'Русский'])]
+                  Field('Interface language:', choices=['auto (system)', 'English', 'Русский']),
+                  Field('Claude completions while typing (gray text, Tab accepts; uses your Claude plan):', choices=['off', 'on'])]
+        fields[9].choice = 1 if st.get('claude_completions') else 0
         fields[8].choice = {'en': 1, 'ru': 2}.get(st.get('ui_lang', 'auto'), 0)
         fields[7].choice = list(THEMES).index(st.get('theme', 'Darcula')) if st.get('theme', 'Darcula') in THEMES else 0
         fields[0].choice = langs.index(cur_lang)
@@ -161,7 +163,7 @@ class ActionsMixin:
         fields[6].choice = modes.index(st['update_mode'])
 
         def ok(vals):
-            lang, cstd, cxxstd, py, cflags, preview, upd, theme, ui = vals
+            lang, cstd, cxxstd, py, cflags, preview, upd, theme, ui, ghost = vals
             if py.strip() and not os.path.isfile(os.path.expanduser(py.strip())):
                 return 'Python interpreter not found: %s' % py
             old = (cfg.get('lang'), cfg.get('preview', True))
@@ -175,6 +177,7 @@ class ActionsMixin:
             s2 = updater.settings()
             s2['update_mode'] = modes[['ask before installing', 'install automatically', 'do not check'].index(upd)]
             s2['theme'] = theme
+            s2['claude_completions'] = ghost == 'on'
             updater.save_settings(s2)
             from .i18n import set_lang
             set_lang({'English': 'en', 'Русский': 'ru'}.get(ui, 'auto'))
@@ -650,6 +653,8 @@ class ActionsMixin:
                     self.history.record(b.path, b.text(), 'saved')
                 except OSError:
                     pass
+            if hasattr(self, 'plugin_event') and b.path:
+                self.plugin_event('save', b.path)
             return True
         except OSError as e:
             self.status('Cannot save %s: %s' % (b.name, e), error=True)
@@ -1978,6 +1983,8 @@ class ActionsMixin:
             if path.endswith('.java') and new.endswith('.java') and IDENT_RE.match(old[:-5]) and IDENT_RE.match(new[:-5]):
                 self.rename_class(old[:-5], new[:-5])
                 return None
+            if hasattr(self, 'will_rename_file'):
+                self.will_rename_file(path, dst)
             try:
                 os.rename(path, dst)
             except OSError as e:
@@ -2020,6 +2027,16 @@ class ActionsMixin:
             return
         if tab == 'Coverage' and hasattr(self, 'coverage_key') and self.coverage_key(k):
             return
+        if tab == 'Database' and self.database_key(k):
+            return
+        if tab == 'HTTP':
+            if k in ('Enter', 'F5') and getattr(self, 'http_last', None):
+                b_ = next((x for x in self.buffers if x.path == self.http_last[0]), None)
+                if b_:
+                    self.run_http_at(b_, self.http_last[1])
+                return
+            if k in ('PgUp', 'PgDn', 'Up', 'Down', 'Home', 'End'):
+                return
         if tab == 'Find' and getattr(self, 'fip_replace', None):
             if k == 'A':
                 self.fip_apply()
@@ -3075,6 +3092,7 @@ class ActionsMixin:
                     self.status('Process finished with exit code %d' % sess.exit_code, error=sess.exit_code != 0)
             self.run_session = RunSession(self, cmd, cwd, self.run_console, exited_other, env=env)
             try:
+                self.run_session.remote_ok = True
                 self.run_session.start()
             except OSError as e:
                 self.run_console.write('Cannot start: %s\n' % e, 'err')
@@ -3108,6 +3126,7 @@ class ActionsMixin:
         self.run_session = RunSession(self, cmd, self.rc_cwd(rc, self.project.root), self.run_console, exited,
                                       env=self.rc_env(rc) if rc.get('env') else None)
         try:
+            self.run_session.remote_ok = True
             self.run_session.start()
         except OSError as e:
             self.run_console.write('Cannot start: %s\n' % e, 'err')

@@ -1,6 +1,7 @@
 """Embedded terminal tool window: a shell on a pty plus a small VT100 subset emulator."""
 import codecs
 import os
+import shlex
 import shutil
 import signal
 import struct
@@ -224,6 +225,9 @@ class TerminalSession:
         self.master, slave = os.openpty()
         self._winsize(cols, rows)
         cmd = shell_command()
+        rem = self.app.remote() if hasattr(self.app, 'remote') else None
+        if rem:          # remote project: the terminal is a shell on the server, in the project folder
+            cmd = ['ssh', '-t', rem['host'], 'cd %s && exec "${SHELL:-/bin/sh}" -l' % shlex.quote(rem['path'])]
         if shutil.which('setsid'):
             cmd = ['setsid', '-c'] + cmd
         env = dict(os.environ, TERM='dumb', PAGER='cat', GIT_PAGER='cat', COLUMNS=str(cols), LINES=str(rows),

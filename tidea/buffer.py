@@ -662,6 +662,7 @@ class Buffer:
                     if d2 < 0:
                         end = e
                         break
+                end = min(end, len(self.lines) - 1)
                 if (r + 1, 0) != (r1, c1) or end != r2:
                     self.anchor, self.row, self.col = (r + 1, 0), end, 0
                     if (r + 1, 0) == s[0] and (end, 0) == s[1]:

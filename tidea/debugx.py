@@ -103,11 +103,15 @@ class WebSocket:
             pass
 
 
+def _js_escape(s):
+    return re.sub(r'([.*+?^${}()|\[\]\\/])', r'\\\1', s)
+
+
 def file_url(path):
     p = os.path.abspath(path).replace('\\', '/')
     if not p.startswith('/'):
         p = '/' + p
-    return 'file://' + quote(p)
+    return 'file://' + quote(p, safe='/:')
 
 
 def url_path(url):
@@ -218,7 +222,10 @@ class NodeBackend:
         return m.get('result', {})
 
     def _event(self, method, p):
-        if method == 'Debugger.scriptParsed':
+        if method == 'Runtime.executionContextDestroyed':
+            # the script has finished: Node waits for the debugger to disconnect before it exits
+            threading.Thread(target=self.ws.close, daemon=True).start()
+        elif method == 'Debugger.scriptParsed':
             path = url_path(p.get('url', ''))
             if path:
                 self.scripts[p['scriptId']] = path
@@ -248,7 +255,9 @@ class NodeBackend:
     def set_breakpoint(self, path, row, cond):
         self.remove_breakpoint(path, row)
         try:
-            r = self._req('Debugger.setBreakpointByUrl', lineNumber=row, url=file_url(path), condition=cond or '')
+            # match by folder + file name: the inspector's URL may spell the path differently (Windows short names, case)
+            pattern = '(^|/)' + _js_escape(os.path.basename(os.path.dirname(path))) + '/' + _js_escape(os.path.basename(path)) + '$'
+            r = self._req('Debugger.setBreakpointByUrl', lineNumber=row, urlRegex=pattern, condition=cond or '')
             self.bp_ids[(path, row)] = r.get('breakpointId')
             self.session.on_bp_state(path, row, 'verified' if r.get('locations') else 'pending')
         except DebugError as e:
@@ -479,6 +488,7 @@ class DapBackend:
                 largs = {'program': program, 'args': args, 'cwd': cwd, 'stopOnEntry': False}
                 if self.kind == 'dlv':
                     largs['mode'] = 'exec'
+                    largs['outputMode'] = 'remote'     # program output comes back as DAP output events
                 if env:
                     largs['env'] = {k: v for k, v in env.items() if k not in os.environ or os.environ[k] != v}
                 threading.Thread(target=lambda: self._launch_req(largs), daemon=True).start()

@@ -14,6 +14,8 @@ from .gitx import GitMixin
 from .runx import RunMixin
 from .langx import LangMixin
 from .debugx import DebugMixin
+from .tools import ToolsMixin
+from .extras import ExtrasMixin, WiringMixin
 from .buffer import Buffer
 from .codeinsight import class_name
 from .javatools import Console
@@ -35,9 +37,10 @@ TOKSTYLE = {
     'punct': ('keyword', ''), 'call': ('fg', ''), 'ident': ('fg', ''), 'op': ('fg', ''),
     'self': ('constant', ''), 'builtin': ('builtin', ''),
 }
-BOTTOM_TABS = ['Run', 'Debug', 'Karel', 'Build', 'Tests', 'Coverage', 'Problems', 'Find', 'TODO', 'Git', 'Terminal', 'Claude']
+BOTTOM_TABS = ['Run', 'Debug', 'Karel', 'Build', 'Tests', 'Coverage', 'Problems', 'Find', 'TODO', 'Git', 'HTTP', 'Database', 'Terminal', 'Claude']
+OPTIONAL_TABS = ('Karel', 'Coverage', 'HTTP', 'Database')
 BOTTOM_ICONS = {'Run': '▶', 'Build': '⚙', 'Problems': '●', 'Find': '⌕', 'TODO': '☑', 'Terminal': '$', 'Claude': '✦', 'Debug': '✱',
-                'Git': '⎇', 'Karel': '◆', 'Tests': '✓', 'Coverage': '◔'}
+                'Git': '⎇', 'Karel': '◆', 'Tests': '✓', 'Coverage': '◔', 'HTTP': '⇄', 'Database': '◇'}
 LINK_RE = re.compile(r'\(([\w$]+\.java):(\d+)\)|^([^\s:]+\.java):(\d+)')
 
 
@@ -80,7 +83,7 @@ class FindBar:
         return self.matches
 
 
-class App(FeaturesMixin, DebugMixin, LangMixin, RunMixin, GitMixin, ActionsMixin):
+class App(WiringMixin, ExtrasMixin, ToolsMixin, FeaturesMixin, DebugMixin, LangMixin, RunMixin, GitMixin, ActionsMixin):
     def __init__(self, scr, path=None):
         self.term = scr
         from .updater import settings as _settings
@@ -115,7 +118,7 @@ class App(FeaturesMixin, DebugMixin, LangMixin, RunMixin, GitMixin, ActionsMixin
         self.run_scroll = 0
         self.run_input = ''
         self.run_history = []
-        self.lists = {'Build': [], 'Problems': [], 'Find': [], 'TODO': [], 'Git': [], 'Tests': [], 'Coverage': []}
+        self.lists = {'Build': [], 'Problems': [], 'Find': [], 'TODO': [], 'Git': [], 'Tests': [], 'Coverage': [], 'Database': []}
         self.list_sel = {k: 0 for k in self.lists}
         self.list_top = {k: 0 for k in self.lists}
         self.find_title = ''
@@ -151,6 +154,12 @@ class App(FeaturesMixin, DebugMixin, LangMixin, RunMixin, GitMixin, ActionsMixin
         self.gutter_w = 0
         self.hover = self.hover_tip = None
         self.screen_rows = []
+        self.view_mode = None
+        self.http_console = None
+        try:
+            self.load_plugins()
+        except Exception:  # noqa: BLE001
+            self.log_error()
         if path:
             self.open_project(path)
 
@@ -192,6 +201,10 @@ class App(FeaturesMixin, DebugMixin, LangMixin, RunMixin, GitMixin, ActionsMixin
     # ------------------------------------------------------------------ loop
     def run(self):
         self.check_updates()
+        try:
+            self.sync_settings(quiet=True)
+        except Exception:  # noqa: BLE001
+            self.log_error()
         while not self.quit:
             try:
                 self.process_queue()
@@ -251,6 +264,8 @@ class App(FeaturesMixin, DebugMixin, LangMixin, RunMixin, GitMixin, ActionsMixin
         b = self.buf
         if b and b.lang and self.text_rect[2]:
             self.request_lsp_inlays(b, b.top, b.top + self.text_rect[2])
+            self.request_semantic(b)
+        self.ghost_tick()
         if getattr(self, 'karel_playing', False):
             now = time.time()
             if now - getattr(self, '_karel_tick', 0) >= getattr(self, 'karel_speed', 0.25):
@@ -310,16 +325,30 @@ class App(FeaturesMixin, DebugMixin, LangMixin, RunMixin, GitMixin, ActionsMixin
         H, W = self.H, self.W
         content_h = max(1, H - 3)
         bh = 0
-        if self.bottom_visible and self.project:
+        if self.bottom_visible and self.project and self.view_mode != 'presentation':
             bh = max(4, min(self.bottom_h, content_h - 5))
         main_h = content_h - bh
         pw = 0
-        if self.show_project and self.project and W >= 50:
+        if self.show_project and self.project and W >= 50 and not self.view_mode:
             pw = max(16, min(self.project_w, W // 2))
-        self.r_project = (2, 0, main_h, pw)
+        top = 2
+        if self.view_mode:
+            top = 0
+            content_h = max(1, H - 1)
+            main_h = content_h - bh
+        self.r_project = (top, 0, main_h, pw)
         ex = pw + 1 if pw else 0
-        self.r_editor = (2, ex, main_h, W - ex)
-        self.r_bottom = (2 + main_h, 0, bh, W)
+        ew = W - ex
+        self.r_structure = (0, 0, 0, 0)
+        if getattr(self, 'show_structure', False) and ew >= 90 and not self.view_mode:
+            sw = max(24, min(36, ew // 4))
+            self.r_structure = (top, W - sw, main_h, sw)
+            ew -= sw + 1
+        if self.view_mode:
+            cw_ = min(W, 104 if self.view_mode == 'zen' else 92)
+            ex, ew = (W - cw_) // 2, cw_
+        self.r_editor = (top, ex, main_h, ew)
+        self.r_bottom = (top + main_h, 0, bh, W)
 
     # ------------------------------------------------------------------ drawing
     def draw(self):
@@ -337,8 +366,14 @@ class App(FeaturesMixin, DebugMixin, LangMixin, RunMixin, GitMixin, ActionsMixin
             self.draw_welcome()
         else:
             self.layout()
-            self.draw_menubar()
-            self.draw_toolbar()
+            if not self.view_mode:
+                self.draw_menubar()
+                self.draw_toolbar()
+            else:
+                for yy in range(self.H):
+                    self.put(yy, 0, ' ' * self.W, t.attr('fg', 'bg'))
+            if self.r_structure[3]:
+                self.draw_structure(self.r_structure)
             if self.r_project[3]:
                 self.draw_project()
                 y, x, h, w = self.r_project
@@ -349,7 +384,8 @@ class App(FeaturesMixin, DebugMixin, LangMixin, RunMixin, GitMixin, ActionsMixin
                 c2 = self.draw_bottom()
                 if self.focus in ('bottom',) and c2:
                     cursor = c2
-            self.draw_status()
+            if self.view_mode != 'presentation':
+                self.draw_status()
             if self.completion and self.focus == 'editor' and cursor:
                 self.completion.draw(self, cursor[0], cursor[1])
         if self.project:
@@ -361,6 +397,8 @@ class App(FeaturesMixin, DebugMixin, LangMixin, RunMixin, GitMixin, ActionsMixin
         if not self.popups and self.focus in ('project',) or (self.popups and cursor is None):
             cursor = None
         self.screen.flush(cursor)
+        if self.popups and hasattr(self.popups[-1], 'after_flush'):
+            self.popups[-1].after_flush(self)
 
     def resync_terminal(self):
         """After a resize or an external full-screen program: let curses clear once, then repaint everything."""
@@ -665,6 +703,8 @@ class App(FeaturesMixin, DebugMixin, LangMixin, RunMixin, GitMixin, ActionsMixin
             ml = main_line(b.text(), b.lang)
             if ml is not None:
                 run_rows[ml] = 'file'
+        if self.is_http_file(b):
+            run_rows.update(self.http_run_rows(b))
         if b.is_java and self.intel:
             info = self.intel.file_context_lazy(b)
             for tp in info.all_types():
@@ -797,6 +837,14 @@ class App(FeaturesMixin, DebugMixin, LangMixin, RunMixin, GitMixin, ActionsMixin
                             self.put(y, cx_, ch if ch != '\t' else ' ', t.attr('bg', 'fg'))
             if inline and exec_row - 40 <= li <= exec_row and last_seg and not wrap:
                 self.draw_inline_values(b, li, y, tx, tw, inline)
+            if li == b.row and last_seg and self.focus == 'editor':
+                gt = self.ghost_text(b)
+                if gt:
+                    gx = tx + self.disp_col(b, li, b.col, hints) - b.hscroll
+                    first, _, rest = gt.partition('\n')
+                    if gx < tx + tw:
+                        self.put(y, gx, clip(first + ('  ⇥ +%d' % (rest.count('\n') + 1) if rest else '  ⇥'), tx + tw - gx),
+                                 t.attr('inlay_fg', 'bg', 'i'))
         # sticky lines: headers of the blocks around the first visible line
         sticky = self.sticky_rows(b) if not self.findbar else []
         for i, srow in enumerate(sticky):
@@ -1074,6 +1122,10 @@ class App(FeaturesMixin, DebugMixin, LangMixin, RunMixin, GitMixin, ActionsMixin
             for i in range(s, min(e, n)):
                 fg[i] = f
                 fl[i] = f2
+        for s0, e0, (sf, sfl) in self.semantic_spans(b, li):
+            for i in range(max(0, s0), min(e0, n)):
+                fg[i] = sf
+                fl[i] = sfl
         if depth0 is not None:
             d = depth0
             rb = ('rb1', 'rb2', 'rb3')
@@ -1257,8 +1309,9 @@ class App(FeaturesMixin, DebugMixin, LangMixin, RunMixin, GitMixin, ActionsMixin
         self.put(y0, x0, '─' * w, t.attr('border', 'header_bg' if focused else bgk))
         self.put(y0, x0, ' ' * w, t.attr('fg', 'header_bg' if focused else bgk))
         x = x0 + 1
-        for name in BOTTOM_TABS:
-            label = ' %s %s ' % (BOTTOM_ICONS[name], tr(name))
+        for name in self.visible_bottom_tabs():
+            icon = BOTTOM_ICONS.get(name) or getattr(self, 'plugin_windows', {}).get(name, ('▣',))[0]
+            label = ' %s %s ' % (icon, tr(name))
             cnt = ''
             if name == 'Problems':
                 e = sum(1 for ds in self.diagnostics.values() for d in ds if d.is_error)
@@ -1317,6 +1370,22 @@ class App(FeaturesMixin, DebugMixin, LangMixin, RunMixin, GitMixin, ActionsMixin
             return self.draw_console(body, self.build_console, alive=False)
         if tab == 'Tests' and getattr(self, 'show_test_output', False) and getattr(self, 'test_console', None):
             return self.draw_console(body, self.test_console, alive=False)
+        if tab == 'HTTP':
+            if self.http_console is None:
+                self.put(body[0] + 1, body[1] + 2, trm('Open a .http file and press ▶ in the gutter (or F5) to send a request.'),
+                         t.attr('dim', 'panel_bg', 'i'))
+                return None
+            return self.draw_console(body, self.http_console, alive=False)
+        if tab == 'Database' and not self.lists.get('Database'):
+            self.db_refresh()
+        if tab in getattr(self, 'plugin_windows', {}):
+            try:
+                lines = self.plugin_windows[tab][1]() or []
+            except Exception as e:  # noqa: BLE001
+                lines = ['Plugin error: %s' % e]
+            self.lists[tab] = [([(str(l), 'fg', '')], None) for l in lines]
+            self.list_sel.setdefault(tab, 0)
+            self.list_top.setdefault(tab, 0)
         self.draw_list(tab, body)
         return None
 
@@ -1820,11 +1889,28 @@ class App(FeaturesMixin, DebugMixin, LangMixin, RunMixin, GitMixin, ActionsMixin
         for key, idx in self.MENU_KEYS.items():
             km[key] = (lambda i=idx: self.open_menu(i))
         km.update(self.extra_keys())
+        km.update({'M-7': self.toggle_structure, 'M-S-z': self.toggle_zen, 'M-S-p': lambda: self.toggle_zen(True)})
+        km.update(getattr(self, 'plugin_keys', {}))
         for key, fn in self.custom_key_actions().items():
             km[key] = fn
         if self.focus == 'bottom' and self.bottom_tab == 'Terminal':
             km = {k: v for k, v in km.items() if k.startswith(('M-', 'F', 'S-F', 'C-F', 'S-Esc', 'C-M-')) or k == 'C-q'}
         return km
+
+    def visible_bottom_tabs(self):
+        tabs = []
+        for name in BOTTOM_TABS:
+            if name in OPTIONAL_TABS and name != self.bottom_tab:
+                if name == 'Karel' and not getattr(self, 'karel_frames', None):
+                    continue
+                if name == 'Coverage' and not getattr(self, 'coverage', None):
+                    continue
+                if name == 'HTTP' and self.http_console is None:
+                    continue
+                if name == 'Database' and not (self.project and self.databases()):
+                    continue
+            tabs.append(name)
+        return tabs + list(getattr(self, 'plugin_windows', {}))
 
     def toolchain_label(self, lang):
         cache = getattr(self, '_tool_labels', None)

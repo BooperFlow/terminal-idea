@@ -502,7 +502,7 @@ def new_language_debug_tests(tmp):
         os.makedirs(os.path.dirname(exe), exist_ok=True)
         r = subprocess.run(bcmd, capture_output=True, text=True, cwd=bcwd)
         check('go debug build', r.returncode == 0, r.stderr)
-        debug_scenario('go (delve)', lambda app, rc: debugx.DapBackend(app, rc, 'dlv', debugx.delve(), ('go',)), [exe], gd, src, 13)
+        debug_scenario('go (delve)', lambda app, rc: debugx.DapBackend(app, rc, 'dlv', debugx.delve(), ('go',)), [exe], gd, src, 14)
     else:
         print('  skip  go debugger (go or dlv not installed)')
     if L.kotlinc_exe() and java_bin():

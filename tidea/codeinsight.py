@@ -56,7 +56,7 @@ POSTFIX = {
 
 
 class Item:
-    __slots__ = ('label', 'kind', 'detail', 'right', 'insert', 'fqcn', 'params', 'score', 'prio', 'template', 'postfix', 'expr_start')
+    __slots__ = ('label', 'kind', 'detail', 'right', 'insert', 'fqcn', 'params', 'score', 'prio', 'template', 'postfix', 'expr_start', 'lsp')
 
     def __init__(self, label, kind, detail='', right='', insert=None, fqcn=None, params=-1, prio=5):
         self.label, self.kind, self.detail, self.right = label, kind, detail, right
@@ -66,6 +66,7 @@ class Item:
         self.template = None
         self.postfix = None
         self.expr_start = None
+        self.lsp = None
 
 
 class TypeRef:
@@ -928,6 +929,7 @@ class Intel:
                     kind = KIND.get(c.get('kind'), 'var')
                     it = Item(label, kind, '', (c.get('detail') or '')[:40], insert=insert.split('(')[0] if kind == 'method' else insert,
                               params=1 if kind == 'method' else -1, prio=0)
+                    it.lsp = (client, c)
                     items.append(it)
             except Exception:  # noqa: BLE001
                 items = []
