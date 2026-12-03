@@ -781,6 +781,137 @@ def index_tests():
     a.stop_services()
 
 
+# ================================================================ output: terminal, run console
+def output_tests():
+    from tidea.javatools import Console
+    from tidea.terminal import TermEmu
+
+    def text(con):
+        return [''.join(t for _, t in line) for line in con.snapshot()]
+    c = Console()
+    c.write('first\r')
+    c.write('\nsecond\n')
+    check('a line break split between two portions', text(c) == ['first', 'second'], text(c))
+    c = Console()
+    c.write('10%\r')
+    first = text(c)
+    c.write('20%\r')
+    second = text(c)
+    c.write('\n')
+    check('progress lines are shown and replaced', (first, second, text(c)) == (['10%'], ['20%'], ['20%']), (first, second, text(c)))
+    c = Console()
+    c.write('out\r', 'out')
+    c.write('err\n', 'err')
+    c.write('\n', 'out')
+    check('output and errors do not eat each other', 'outerr' in text(c)[0], text(c))
+
+    d = Dir()
+    d.write('a.txt', b'x')
+    a = make_app(d.root, ['a.txt'])
+    t = time.time()
+    for _ in range(640):
+        a.run_console.write('a' * 8192)
+    a.run_console.write('END')
+    a.bottom_visible, a.bottom_tab = True, 'Run'
+    for _ in range(5):
+        screen = screen_text(a)
+    check('a line of 5 MB', time.time() - t < 2 and 'aaaEND' in screen, time.time() - t)
+
+    class Slow(TermEmu):                # one character at a time: what the fast path has to equal
+        def _put_run(self, chars):
+            for ch in chars:
+                self._put(ch)
+    parts = ['a', 'hello world ', 'Привет', 'x' * 37, '┌──┐', '日本', '🙂', 'e\u0301', '\n', '\r\n', '\r', '\b', '\t', '\x1b[31m', '\x1b[0m', '\x1b[K',
+             '\x1b[1K', '\x1b[J', '\x1b[H', '\x1b[3;5H', '\x1b[2P', '\x1b[3@', '\x1b[4X', '\x1b[2L', '\x1b[M', '\x1b[2;4r', '\x1b[r', '\x1b[?7l', '\x1b[?7h',
+             '\x1b[?1049h', '\x1b[?1049l', '\x1b[5C', '\x1b[3D', '\x1b[A', '\x1b(0', '\x1b(B', 'lqk', '\x1b7', '\x1b8', '\x1bM', '\x1b[3b', '\x1b', '[']
+    rnd, bad = random.Random(3), None
+    for _ in range(3000):
+        size = rnd.choice([(5, 3), (10, 4), (40, 6)])
+        fast, slow = TermEmu(*size, scrollback=8), Slow(*size, scrollback=8)
+        seq = [''.join(rnd.choice(parts) for _ in range(rnd.randrange(1, 9))) for _ in range(4)]
+        for s in seq:
+            fast.feed(s)
+            slow.feed(s)
+        if (fast.main, fast.alt, fast.row, fast.col, fast.wrap_pending) != (slow.main, slow.alt, slow.row, slow.col, slow.wrap_pending):
+            bad = (size, seq)
+    check('terminal: runs of text equal single characters', bad is None, bad)
+    e = TermEmu(20, 3)
+    e.feed('日本\rab')
+    check('terminal: text over a wide character', ''.join(c[0] for c in e.main[0]) == 'ab本', e.main[0])
+    e = TermEmu(120, 20)
+    t = time.time()
+    e.feed('some text line here\r\n' * 50000)
+    check('terminal: a megabyte of output', time.time() - t < 2, time.time() - t)
+
+
+def settings_tests():
+    from tidea import project, updater
+    st = updater.settings()
+    st['theme'] = 'High Contrast'
+    check('settings: changes count only when saved', updater.settings().get('theme') != 'High Contrast')
+    updater.save_settings(st)
+    check('settings: saved at once', updater.settings()['theme'] == 'High Contrast')
+    reads = []
+    real = os.stat
+    project.os.stat = lambda *a, **k: reads.append(a) or real(*a, **k)
+    try:
+        for _ in range(500):
+            updater.settings()
+    finally:
+        project.os.stat = real
+    check('settings: the disk is not read for every question', len(reads) < 10, len(reads))
+    with open(updater.SETTINGS_FILE, 'w') as f:
+        f.write('{"theme": "Darcula", "from": "another window"}')
+    time.sleep(0.6)
+    check('settings: another window is noticed', updater.settings().get('from') == 'another window')
+    with open(updater.SETTINGS_FILE, 'w') as f:
+        f.write('{"theme": "Dar')
+    project.forget_json()
+    check('settings: a damaged file is no crash', updater.settings()['update_mode'] == 'ask')
+    os.remove(updater.SETTINGS_FILE)
+    project.forget_json()
+    check('settings: no file', updater.settings()['update_mode'] == 'ask')
+
+
+# ================================================================ search everywhere
+def search_tests():
+    d = Dir()
+    for i in range(200):
+        d.write('p%d/f%d.py' % (i % 5, i), ('def run_%d(a):\n    pass\n\nclass Thing%d:\n    def stop(self):\n        pass\n' % (i, i)).encode())
+    a = make_app(d.root, ['p1/f1.py'])
+    a.search_everywhere('Symbols')
+    p = a.popups[-1]
+    typed(a, 'run_1')
+    check('a big project: the search opens before the files are read', a._sym_busy and not p.view)
+    pump(a, lambda: not a._sym_busy)
+    check('and fills itself', len(p.view) > 100 and p.view[0].label == 'run_1', len(p.view))
+    keys(a, 'Down', 'Down')
+    chosen = p.view[p.sel].label
+    d.write('p0/new.py', b'def run_1a():\n    pass\n')
+    a._sym_time = 0
+    a.symbol_index()
+    pump(a, lambda: not a._sym_busy)
+    check('new symbols do not move the selection', p.view[p.sel].label == chosen and any(i.label == 'run_1a' for i in p.view), (chosen, p.view[p.sel].label))
+    typed(a, '99')
+    narrow = [i.label for i in p.view]
+    keys(a, 'Backspace', 'Backspace', 'Backspace')
+    wide = len(p.view)
+    typed(a, '199')
+    check('typing on and back', narrow == ['run_199'] == [i.label for i in p.view] and wide > 150, (narrow, wide))
+    keys(a, 'Enter')
+    check('Enter opens the symbol', a.buf.name == 'f199.py' and a.buf.row == 0)
+    a.buf.set_text('def unsaved_one():\n    pass\n')
+    a._sym_time = 0
+    a.symbol_index()
+    pump(a, lambda: not a._sym_busy)
+    check('unsaved text counts', any(s[0] == 'unsaved_one' for s in a.symbol_index()) and not any(s[0] == 'run_199' for s in a.symbol_index()))
+    small = Dir()
+    small.write('a.py', b'def only():\n    pass\n')
+    a = make_app(small.root, ['a.py'])
+    a.search_everywhere('Symbols')
+    check('a small project: symbols at once', [i.label for i in a.popups[-1].view] == ['only'])
+
+
 # ================================================================ debugger connections
 def connection_tests():
     import queue
@@ -849,7 +980,8 @@ def toolchain_tests():
 def main():
     for title, fn in (('Files on disk', format_tests), ('Changes by other programs', conflict_tests), ('Crash recovery', recovery_tests),
                       ('Project-wide edits', project_edit_tests), ('Git and encodings', git_encoding_tests), ('Undo', undo_tests), ('JSON, YAML, TOML, CSS, HTML', markup_tests), ('Vim mode', vim_tests),
-                      ('Interactive rebase', rebase_tests), ('Speed', speed_tests), ('Big projects', index_tests), ('Debugger connections', connection_tests), ('Compilers', toolchain_tests),
+                      ('Interactive rebase', rebase_tests), ('Speed', speed_tests), ('Big projects', index_tests), ('Program output and terminal', output_tests), ('Settings', settings_tests), ('Search everywhere', search_tests),
+                      ('Debugger connections', connection_tests), ('Compilers', toolchain_tests),
                       ('Russian', lambda: translation_tests.run(check))):
         print(title)
         fn()

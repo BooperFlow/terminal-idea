@@ -2,6 +2,7 @@
 recovery, inlay hints, language-server code actions, refactorings, context menus, hover documentation,
 Markdown preview, soft wrap / sticky lines and Claude inline edits / commit messages."""
 import hashlib
+import heapq
 import json
 import os
 import re
@@ -24,6 +25,7 @@ class SearchEverywhere(ListPopup):
         self.app = app
         self.tab = self.TABS.index(tab) if tab in self.TABS else 0
         self._cache = {}
+        self._matched = {}               # source -> (query, matching items)
         super().__init__('', [], self._pick, provider=self._provide, width=104,
                          placeholder='Type to search classes, files, symbols and actions · Tab switches the tab')
 
@@ -54,7 +56,11 @@ class SearchEverywhere(ListPopup):
         res = []
         for n in names:
             found = []
-            for it in self._source(n):
+            source = self._source(n)
+            last_q, matched = self._matched.get(n, (None, None))
+            if q and last_q and q.startswith(last_q):           # one more letter: only what matched before can match
+                source = matched
+            for it in source:
                 if not q:
                     if tab == 'All' and n in ('Symbols', 'Actions'):
                         continue
@@ -68,13 +74,23 @@ class SearchEverywhere(ListPopup):
                 if s is not None:
                     it.score = s
                     found.append(it)
-            found.sort(key=lambda it: (-it.score, it.label.lower()))
+            self._matched[n] = (q, found)
             limit = 8 if tab == 'All' else 300
+            found = heapq.nsmallest(limit, found, key=lambda it: (-it.score, it.label.lower()))
             if found:
                 if tab == 'All':
                     res.append(ListItem(n, sep=True))
-                res += found[:limit]
+                res += found
         return res
+
+    def reload(self):
+        """The background search for symbols has found more."""
+        old = self.view[self.sel] if 0 <= self.sel < len(self.view) else None
+        self._cache, self._matched = {}, {}
+        self.refilter()
+        if old is not None:              # Enter must still open the item the user is looking at
+            self.sel = next((i for i, it in enumerate(self.view) if not it.sep and (it.label, it.right, it.value) == (old.label, old.right, old.value)),
+                            self.sel)
 
     def _pick(self, it):
         v = it.value
@@ -214,14 +230,20 @@ class FeaturesMixin:
     def se_symbols(self):
         res = []
         root = self.project.root
+        short = {}
+
+        def where(f):
+            if f not in short:
+                short[f] = rel(f, root)
+            return short[f]
         for name, q, f, t, info in self.project.classes():
             for m in t.members:
                 if m.kind in ('method', 'ctor', 'field'):
                     res.append(ListItem(m.label() if m.kind != 'field' else m.name, t.name, (f, m.line, m.col),
-                                        'method' if m.kind != 'field' else 'field', right=rel(f, root)))
+                                        'method' if m.kind != 'field' else 'field', right=where(f)))
         for name, kind, f, r, c in self.symbol_index():
             if kind not in ('class', 'struct', 'enum', 'trait', 'interface', 'type'):
-                res.append(ListItem(name, kind, (f, r, c), 'method' if kind == 'function' else 'field', right=rel(f, root)))
+                res.append(ListItem(name, kind, (f, r, c), 'method' if kind == 'function' else 'field', right=where(f)))
         return res
 
     def se_actions(self):
@@ -252,29 +274,79 @@ class FeaturesMixin:
         ('function', re.compile(r'^(?!\s*(?:return|else|if|for|while|switch|case|#)\b)[\w:*&<>\s]+?\b(\w+)\s*\([^;]*\)\s*(?:const\s*)?\{?\s*$')),
     ]
 
+    def scan_symbols(self, lines):
+        """[(name, kind, row, col)] of the top-level declarations in a source file."""
+        res = []
+        for r, line in enumerate(lines[:20000]):
+            if not line or line[0] in ' \t' and not line.lstrip().startswith(('def ', 'fn ', 'pub fn', 'func ', 'fun ', 'async def', 'class ')):
+                continue
+            for kind, rx in self._SYM_RX:
+                m = rx.match(line)
+                if m:
+                    name = m.group(m.lastindex)
+                    if name in refactor.KEYWORDS:
+                        break
+                    res.append((name, m.group(1) if kind == 'struct' else kind, r, max(0, line.find(name))))
+                    break
+        return res
+
     def symbol_index(self):
-        """[(name, kind, path, row, col)] of top-level declarations in non-Java sources (cached ~10 s)."""
-        cache = getattr(self, '_sym_index', None)
-        if cache and time.time() - cache[0] < 10:
-            return cache[1]
+        """[(name, kind, path, row, col)] of top-level declarations in non-Java sources. In big projects the files are read
+        in the background; until then the result is what is known already."""
+        project = self.project
+        if getattr(self, '_sym_project', None) is not project:
+            self._sym_project, self._sym_files, self._sym_time, self._sym_busy, self._sym_list = project, {}, 0, False, []
+        if time.time() - self._sym_time < 10 or self._sym_busy:
+            return self._sym_list
         from .languages import EXTS
         exts = tuple(e for lang, ex in EXTS.items() if lang != 'java' for e in ex)
-        res = []
-        for f in self.project.walk_files(None, exts, limit=3000):
-            for r, line in enumerate(self._file_lines(f)[:20000]):
-                if not line or line[0] in ' \t' and not line.lstrip().startswith(('def ', 'fn ', 'pub fn', 'func ', 'fun ', 'async def', 'class ')):
+        known = self._sym_files
+        texts = {b.path: (('buf', b.uid, b.version), list(b.lines)) for b in self.buffers if b.path and b.path.endswith(exts)}
+
+        def work(files):
+            new = {}
+            for f in files:
+                try:
+                    if f in texts:
+                        stamp = texts[f][0]
+                    else:
+                        st = os.stat(f)
+                        stamp = (st.st_mtime_ns, st.st_size)
+                    hit = known.get(f)
+                    new[f] = hit if hit and hit[0] == stamp else \
+                        (stamp, self.scan_symbols(texts[f][1] if f in texts else textfile.read(f)[0].split('\n')))
+                except OSError:
                     continue
-                for kind, rx in self._SYM_RX:
-                    m = rx.match(line)
-                    if m:
-                        name = m.group(m.lastindex)
-                        if name in refactor.KEYWORDS:
-                            break
-                        k = m.group(1) if kind == 'struct' else kind
-                        res.append((name, k, f, r, max(0, line.find(name))))
-                        break
-        self._sym_index = (time.time(), res)
-        return res
+            return new, [(name, kind, f, r, c) for f, (_, found) in new.items() for name, kind, r, c in found]
+
+        def take(result):
+            self._sym_files, self._sym_list = result
+            self._sym_time, self._sym_busy = time.time(), False
+
+        def ready(result):
+            if self.project is not project:
+                return
+            changed = result[1] != self._sym_list
+            take(result)
+            for p in self.popups if changed else ():
+                if isinstance(p, SearchEverywhere):
+                    p.reload()
+            self.dirty = True
+
+        def background():
+            try:
+                result = work(files or project.walk_files(None, exts, limit=3000))
+            except Exception:  # noqa: BLE001 - the next search tries again
+                self.log_error()
+                result = known, self._sym_list
+            self.post(lambda: ready(result))
+        files = project.walk_files(None, exts, limit=3000) if not known else None
+        if files is not None and len(files) <= 150 or files is None and len(known) <= 150:
+            take(work(files if files is not None else project.walk_files(None, exts, limit=3000)))
+        else:
+            self._sym_busy = True
+            threading.Thread(target=background, daemon=True).start()
+        return self._sym_list
 
     # ================================================================ Find / Replace in Path
     def replace_in_path(self):

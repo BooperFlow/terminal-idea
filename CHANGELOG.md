@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.7.1
+- **The built-in terminal is about 5 times faster** with a lot of output; a program that prints megabytes in one line no longer freezes
+  the screen.
+- **Searching for symbols** in big projects does not hold up typing: files are read in the background.
+- Fixed: lines of program output could disappear (Windows line breaks); progress lines like `50%` were not shown in the Run window;
+  a letter was lost when text was printed over a wide character in the terminal.
+
 ## 2.7.0
 - **Big projects open at once**: 1500 Java files took 4 seconds and froze the screen for 1.5 seconds now and then; now 0.4 seconds
   and no pauses. Classes are read in the background and remembered for the next start.

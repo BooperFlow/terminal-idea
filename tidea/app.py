@@ -1485,22 +1485,31 @@ class App(VimMixin, RebaseMixin, OverlayMixin, RemoteMixin, MoreWiringMixin, Mor
             self.put(y0 + 1, x0 + 2, tr('Nothing is running. Press Shift+F10 / F5 to run the current file.'), t.attr('dim', 'panel_bg', 'i'))
             return None
         # wrap lines, walking back from the end only as far as the viewport needs
+        need = h + self.run_scroll + 1
+        room = max(1, w - 2)
+
         def wrap(segs):
+            skip = sum(len(text) for _, text in segs) - need * room
+            skip = skip // room * room if skip > 3 * need * room else 0        # a huge line: only its last rows
             out, cur, used = [], [], 0
             for kind, text in segs:
-                while text:
-                    room = w - 2 - used
-                    if room <= 0:
+                i = min(skip, len(text))
+                skip -= i
+                while i < len(text):
+                    if used >= room:
                         out.append(cur)
                         cur, used = [], 0
-                        room = w - 2
-                    part = clip(text, room) or text[0]
+                    part = clip(text[i:i + room], room - used)
+                    if not part:                                   # a wide character does not fit
+                        if used:
+                            used = room
+                            continue
+                        part = text[i]
                     cur.append((kind, part))
                     used += swidth(part)
-                    text = text[len(part):]
+                    i += len(part)
             out.append(cur)
             return out
-        need = h + self.run_scroll + 1
         rows = []
         tail = []
         if alive:
@@ -1774,22 +1783,21 @@ class App(VimMixin, RebaseMixin, OverlayMixin, RemoteMixin, MoreWiringMixin, Mor
         term.resize(max(10, w - 2), max(3, h))
         with term.lock:
             emu = term.emu
-            lines = [list(l) for l in emu.lines]
             cy, cx = emu.cy, emu.cx
-            alt = emu.alt is not None
             show_cursor = emu.cursor_visible
-        total = len(lines)
-        if alt:
-            term.scroll = 0
-        term.scroll = max(0, min(term.scroll, max(0, total - h)))
-        start = max(0, total - h - term.scroll)
+            total = len(emu.lines)
+            if emu.alt is not None:
+                term.scroll = 0
+            term.scroll = max(0, min(term.scroll, max(0, total - h)))
+            start = max(0, total - h - term.scroll)
+            lines = [list(l) for l in emu.lines[start:start + h]]
         cursor = None
         for i in range(h):
             idx = start + i
             if idx >= total:
                 break
             x = x0 + 1
-            line = lines[idx]
+            line = lines[i]
             j = 0
             while j < len(line) and x < x0 + w - 1:
                 style = line[j][1]

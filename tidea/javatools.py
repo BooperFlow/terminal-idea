@@ -575,14 +575,22 @@ class Console:
         self.lock = threading.Lock()
         self.max_lines = max_lines
         self.version = 0
+        self.held_cr = set()         # streams whose text ended with \r: the \n may be in the next portion
 
     def clear(self):
         with self.lock:
             self.lines, self.partial = [], []
+            self.held_cr.clear()
             self.version += 1
 
     def write(self, text, kind='out'):
         with self.lock:
+            if kind in self.held_cr and text:
+                self.held_cr.discard(kind)
+                text = '\r' + text
+            if text.endswith('\r'):
+                self.held_cr.add(kind)
+                text = text[:-1]
             text = text.replace('\r\n', '\n')
             pieces = text.split('\n')
             for i, piece in enumerate(pieces):
@@ -591,7 +599,8 @@ class Console:
                     piece = piece.rsplit('\r', 1)[1]
                 if piece:
                     piece = piece.replace('\t', '    ')
-                    if self.partial and self.partial[-1][0] == kind:
+                    # short segments: adding to a line of megabytes must not copy it every time
+                    if self.partial and self.partial[-1][0] == kind and len(self.partial[-1][1]) < 4096:
                         self.partial[-1] = (kind, self.partial[-1][1] + piece)
                     else:
                         self.partial.append((kind, piece))

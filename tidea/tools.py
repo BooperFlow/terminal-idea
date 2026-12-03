@@ -15,7 +15,7 @@ import urllib.parse
 import urllib.request
 
 from . import textfile
-from .project import CACHE_HOME, load_json, save_json
+from .project import CACHE_HOME, load_json, load_json_often, save_json
 from .util import clip, rel, swidth
 from .widgets import ConfirmDialog, Field, InputDialog, ListItem, ListPopup, TextViewer
 
@@ -244,7 +244,7 @@ class ToolsMixin:
         return os.path.join(self.project.cfg_dir, 'databases.json')
 
     def databases(self):
-        return load_json(self._db_file(), [])
+        return load_json_often(self._db_file(), [])
 
     def db_add(self):
         def ok(vals):

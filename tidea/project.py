@@ -23,12 +23,42 @@ def load_json(path, default):
         return default
 
 
+_json_texts = {}         # path -> (when checked, file stamp, text)
+
+
+def load_json_often(path, default):
+    """load_json for files asked for many times per second: the disk is looked at twice a second at most."""
+    now = time.monotonic()
+    hit = _json_texts.get(path)
+    if hit is None or now - hit[0] > 0.5:
+        try:
+            st = os.stat(path)
+            stamp = (st.st_mtime_ns, st.st_size)
+            if hit is None or hit[1] != stamp:
+                with open(path, encoding='utf-8') as f:
+                    hit = (now, stamp, f.read())
+        except (OSError, ValueError):
+            hit = (now, None, '')
+        hit = _json_texts[path] = (now,) + hit[1:]
+    try:
+        return json.loads(hit[2])            # a new object each time: callers change what they get
+    except ValueError:
+        return default
+
+
+def forget_json(path=None):
+    """The file was just written (without a path: any of them)."""
+    _json_texts.clear() if path is None else _json_texts.pop(path, None)
+
+
 def save_json(path, data):
+    forget_json(path)
     os.makedirs(os.path.dirname(path), exist_ok=True)
     tmp = path + '.tmp'
     with open(tmp, 'w', encoding='utf-8') as f:
         json.dump(data, f, indent=2, ensure_ascii=False)
     os.replace(tmp, path)
+    forget_json(path)
 
 
 def recent_projects():
