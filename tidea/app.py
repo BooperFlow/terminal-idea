@@ -10,7 +10,7 @@ import traceback
 from . import javaparse
 from .actions import ActionsMixin
 from .features import FeaturesMixin
-from .gitx import GitMixin
+from .gitx import GitMixin, RemoteMixin
 from .runx import RunMixin
 from .langx import LangMixin
 from .debugx import DebugMixin
@@ -85,7 +85,7 @@ class FindBar:
         return self.matches
 
 
-class App(MoreWiringMixin, MoreMixin, WiringMixin, ExtrasMixin, ToolsMixin, FeaturesMixin, DebugMixin, LangMixin, RunMixin, GitMixin, ActionsMixin):
+class App(RemoteMixin, MoreWiringMixin, MoreMixin, WiringMixin, ExtrasMixin, ToolsMixin, FeaturesMixin, DebugMixin, LangMixin, RunMixin, GitMixin, ActionsMixin):
     def __init__(self, scr, path=None):
         self.term = scr
         from .updater import settings as _settings

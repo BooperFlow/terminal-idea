@@ -4,6 +4,7 @@ import shutil
 import subprocess
 import re
 import tempfile
+import threading
 
 from .util import clip, pad, rel, swidth
 from .widgets import ConfirmDialog, Field, InputDialog, ListItem, ListPopup, Popup, TextViewer, draw_box
@@ -684,3 +685,74 @@ class GitMixin:
                 rc3, new, _ = g.run(['show', other + ':' + v])
                 self.popups.append(DiffPopup('%s: HEAD → %s' % (v, other), old if rc2 == 0 else '', new if rc3 == 0 else '', 'HEAD', other))
         self.popups.append(ListPopup('Compare HEAD with %s' % other, items, pick, width=100))
+
+
+class RemoteMixin:
+    """Push needs a remote: add one, or create the GitHub repository (gh) when the project has none."""
+
+    def git_push(self):
+        g = self.git_ok()
+        if not g:
+            return
+        rc, out, _ = g.run(['remote'])
+        if rc == 0 and not out.strip():
+            self.git_remote_dialog(then_push=True)
+            return
+        return super().git_push()
+
+    def git_remote_dialog(self, then_push=False):
+        g = self.git_ok()
+        if not g:
+            return
+        rc, out, _ = g.run(['remote', '-v'])
+        current = {}
+        for line in out.splitlines():
+            parts = line.split()
+            if len(parts) >= 2:
+                current[parts[0]] = parts[1]
+        name = os.path.basename(g.root)
+        items = []
+        for r, url in current.items():
+            items.append(ListItem('%s  →  %s' % (r, url), 'Enter: change the URL', ('edit', r, url), 'action'))
+        items.append(ListItem('+ Add a remote by URL…', 'e.g. https://github.com/you/repo.git', ('add', 'origin', ''), 'action'))
+        if shutil.which('gh'):
+            items.append(ListItem('+ Create a private GitHub repository "%s" and push' % name, 'gh repo create', ('gh', 'private', name), 'run'))
+            items.append(ListItem('+ Create a public GitHub repository "%s" and push' % name, 'gh repo create', ('gh', 'public', name), 'run'))
+
+        def pick(it):
+            kind, a, b = it.value
+            if kind == 'gh':
+                self._gh_create(g, a, b)
+                return
+
+            def ok(vals):
+                rname, url = vals[0].strip() or 'origin', vals[1].strip()
+                if not url:
+                    return 'Enter the repository URL'
+                args = ['remote', 'set-url', rname, url] if rname in current else ['remote', 'add', rname, url]
+                rc2, o2, e2 = g.run(args)
+                if rc2 != 0:
+                    return (e2 or o2).strip()[-200:]
+                self.status('Remote %s → %s' % (rname, url))
+                self.git_refresh()
+                if then_push:
+                    self.post(self.git_push)
+            self.popups.append(InputDialog('Git Remote', [Field('Name:', a), Field('URL:', b)], ok, width=80,
+                                           hint='GitHub: https://github.com/USER/REPO.git (sign in once with: gh auth login)'))
+        title = 'This project has no remote — where should Push send it?' if then_push else 'Git Remotes'
+        self.popups.append(ListPopup(title, items, pick, width=100))
+
+    def _gh_create(self, g, visibility, name):
+        self.status('Creating the GitHub repository %s…' % name)
+
+        def work():
+            try:
+                r = subprocess.run(['gh', 'repo', 'create', name, '--' + visibility, '--source', g.root, '--remote', 'origin', '--push'],
+                                   capture_output=True, text=True, cwd=g.root, timeout=300)
+                ok, msg = r.returncode == 0, (r.stdout + r.stderr).strip().splitlines()
+            except (OSError, subprocess.TimeoutExpired) as e:
+                ok, msg = False, [str(e)]
+            text = msg[-1] if msg else ''
+            self.post(lambda: (self.status(('Created and pushed: %s' % text) if ok else ('GitHub: %s' % text), error=not ok),
+                               self.git_refresh()))
+        threading.Thread(target=work, daemon=True).start()

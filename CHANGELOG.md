@@ -1,6 +1,8 @@
 # Changelog
 
 ## 2.4.0
+- **Push without a remote** asks where to send the project: a repository URL, or a new GitHub repository created
+  with `gh` (private or public); Git > Remotes… changes the address.
 - **Commit window** like IntelliJ: files with checkboxes, the diff of the selected file, the message, commit / commit and push /
   amend, ✦ Claude message and ✦ Claude review before committing, hunks and rollback (Ctrl+K).
 - **Input/output tests** for contest-style programs (Run > Input/Output Tests, Ctrl+Alt+F10): ✓/✗ per test, expected vs actual diff.

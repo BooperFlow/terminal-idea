@@ -1380,6 +1380,7 @@ class MoreWiringMixin:
                                         ('Field Watchpoints (Java)…', '', self.field_watch_dialog),
                                         ('Set Value…', 'F2 in Debug', self.set_value_dialog)])
         add('Code', 'Ask Claude…', [('✦ Attach Selection to Claude Chat', '', self.claude_attach_selection)])
+        add('Git', 'Branches…', [('Remotes…', '', self.git_remote_dialog)])
         add('Help', 'Live Templates', [('Tips…', '', lambda: self.tip_of_the_day(force=True)),
                                        ('Interactive Tour', '', self.start_tour), ('Terminal Check', '', self.terminal_check)])
         return menus
