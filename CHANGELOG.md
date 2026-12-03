@@ -6,7 +6,7 @@
 - **The Russian interface is complete**: messages, dialogs, questions and hints.
 - **Vim mode**: visual block (Ctrl+V) with I, A, c, d, y, p, r and $.
 - Fixed: Tab right after a word in Python inserted spaces instead of the suggestion (since 2.6.1); Open in Terminal in the project view
-  and terminal commands of plugins did nothing; an error when cutting or pasting without an open file.
+  and terminal commands of plugins did nothing; an error when cutting or pasting without an open file; on Windows the debugger waited up to 20 seconds after the program was stopped.
 
 ## 2.6.1
 - **Typing is fast in big files**: in a Python file of 1700 lines a letter took up to 0.7 s to appear, now about 0.01 s. Git marks,

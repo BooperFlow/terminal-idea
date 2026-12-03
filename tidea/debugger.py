@@ -469,6 +469,18 @@ class JavaBackend:
 
 
 # ====================================================================== Python (bdb helper)
+def lines_until_closed(rfile):
+    """Lines of a connection; on Windows a stopped program resets it instead of closing it."""
+    while True:
+        try:
+            line = rfile.readline()
+        except OSError:
+            return
+        if not line:
+            return
+        yield line
+
+
 class PythonBackend:
     HELPER = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'pydebug_helper.py')
 
@@ -512,7 +524,7 @@ class PythonBackend:
         return self.program
 
     def _read(self, rfile):
-        for line in rfile:
+        for line in lines_until_closed(rfile):
             try:
                 m = json.loads(line)
             except ValueError:

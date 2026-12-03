@@ -403,7 +403,10 @@ class DapBackend:
         while True:
             length = None
             while True:
-                line = rf.readline()
+                try:
+                    line = rf.readline()
+                except OSError:              # reset by the stopped program (Windows)
+                    line = b''
                 if not line:
                     for q in list(self.pending.values()):
                         q.put({'success': False, 'message': 'debug adapter exited'})
@@ -418,7 +421,7 @@ class DapBackend:
                 continue
             try:
                 m = json.loads(rf.read(length).decode('utf-8', 'replace'))
-            except ValueError:
+            except (OSError, ValueError):
                 continue
             t = m.get('type')
             if t == 'response':

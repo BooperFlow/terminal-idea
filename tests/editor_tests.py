@@ -781,6 +781,25 @@ def index_tests():
     a.stop_services()
 
 
+# ================================================================ debugger connections
+def connection_tests():
+    import queue
+    from tidea.debugger import PythonBackend
+    from tidea.debugx import DapBackend
+
+    class Reset:
+        def readline(self):
+            raise ConnectionResetError(10054, 'reset by the stopped program')
+
+    for cls, field in ((PythonBackend, 'error'), (DapBackend, 'message')):
+        backend = cls.__new__(cls)
+        answer = queue.Queue()
+        backend.pending = {1: answer}
+        backend.program = type('Program', (), {'finished': lambda self, code: None})()
+        (backend._read if cls is PythonBackend else backend._reader)(Reset())
+        check('%s: a reset connection ends the waiting' % cls.__name__, field in answer.get(timeout=1))
+
+
 # ================================================================ compilers
 def toolchain_tests():
     from tidea import javatools, toolchains
@@ -830,7 +849,7 @@ def toolchain_tests():
 def main():
     for title, fn in (('Files on disk', format_tests), ('Changes by other programs', conflict_tests), ('Crash recovery', recovery_tests),
                       ('Project-wide edits', project_edit_tests), ('Git and encodings', git_encoding_tests), ('Undo', undo_tests), ('JSON, YAML, TOML, CSS, HTML', markup_tests), ('Vim mode', vim_tests),
-                      ('Interactive rebase', rebase_tests), ('Speed', speed_tests), ('Big projects', index_tests), ('Compilers', toolchain_tests),
+                      ('Interactive rebase', rebase_tests), ('Speed', speed_tests), ('Big projects', index_tests), ('Debugger connections', connection_tests), ('Compilers', toolchain_tests),
                       ('Russian', lambda: translation_tests.run(check))):
         print(title)
         fn()
