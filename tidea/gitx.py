@@ -1,5 +1,7 @@
 """Git extras: three-way merge conflict resolver, committing selected hunks, stash, branch actions and compare."""
 import os
+import shutil
+import subprocess
 import re
 import tempfile
 
@@ -338,7 +340,11 @@ class GitMixin:
             else:
                 rc, out, err = g.commit(paths, msg, amend=amend)
             if rc != 0:
-                return (err or out).strip().splitlines()[-1][:200] if (err or out).strip() else 'git commit failed'
+                text = (err or out)
+                if 'tell me who you are' in text.lower() or 'auto-detect email' in text.lower() or 'autodetect email' in text.lower():
+                    self.post(lambda: self.git_identity_dialog(then=lambda: self.git_commit_dialog()))
+                    return 'git does not know your name and e-mail yet — set them in the next window'
+                return text.strip().splitlines()[-1][:200] if text.strip() else 'git commit failed'
             self.git_partial = {}
             self.status('Committed %d file%s%s' % (len(paths), '' if len(paths) == 1 else 's', ' (selected changes)' if partial else ''))
             self.git_refresh()
@@ -352,6 +358,40 @@ class GitMixin:
                              hint=('%d file%s with selected changes only' % (len(partial), '' if len(partial) == 1 else 's')) if partial else
                              'Ctrl+G: Claude writes the message from the diff')
         self.popups.append(dialog)
+
+    def git_identity_dialog(self, then=None):
+        """Set git user.name / user.email (global), suggesting the private GitHub no-reply address."""
+        g = self.git_ok(quiet=True)
+        run = g.run if g else None
+        name = run(['config', 'user.name'])[1].strip() if run else ''
+        email = run(['config', 'user.email'])[1].strip() if run else ''
+        if not email and shutil.which('gh'):
+            try:
+                r = subprocess.run(['gh', 'api', 'user', '--jq', '"\\(.id)+\\(.login)|\\(.name // .login)"'],
+                                   capture_output=True, text=True, timeout=15)
+                if r.returncode == 0 and '|' in r.stdout:
+                    idlogin, gname = r.stdout.strip().split('|', 1)
+                    email = '%s@users.noreply.github.com' % idlogin
+                    name = name or gname
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+
+        def ok(vals):
+            n, e, scope = vals[0].strip(), vals[1].strip(), vals[2]
+            if not n or '@' not in e:
+                return 'Enter a name and an e-mail address'
+            args = ['config'] + (['--global'] if scope.startswith('all') else [])
+            for k, v in (('user.name', n), ('user.email', e)):
+                rc, out, err = (run or (lambda a: (1, '', 'git not found')))(args + [k, v])
+                if rc != 0:
+                    return err.strip()[-200:] or 'git config failed'
+            self.status('Git identity: %s <%s>' % (n, e))
+            if then:
+                self.post(then)
+        self.popups.append(InputDialog('Git identity (shown in your commits)', [
+            Field('Name:', name), Field('E-mail:', email),
+            Field('Use for:', choices=['all repositories (git config --global)', 'this repository only'])], ok, width=80,
+            hint='Tip: the GitHub no-reply address (ID+login@users.noreply.github.com) keeps your real e-mail private'))
 
     def _commit_partial(self, g, paths, partial, msg, amend):
         """Stage whole files plus only the chosen hunks of partially selected files, then commit the index."""

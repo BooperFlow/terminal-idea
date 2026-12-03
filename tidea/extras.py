@@ -899,7 +899,8 @@ class WiringMixin:
                                          ('Add Library from Maven Central…', '', self.add_library)])
         add('Code', '✦ Edit with Claude…', [('✦ Fix All Problems with Claude', '', self.claude_fix_all),
                                              ('✦ Generate Tests with Claude', '', self.claude_generate_tests)])
-        add('Git', 'Branches…', [('Pull Requests (GitHub)…', '', self.pull_requests), ('Log of All Branches…', '', self.git_graph)])
+        add('Git', 'Branches…', [('Pull Requests (GitHub)…', '', self.pull_requests), ('Log of All Branches…', '', self.git_graph),
+                                 ('Name and E-mail for Commits…', '', self.git_identity_dialog)])
         add('Run', 'Run Tests', [('Run SQL Statement at Caret', '', self.run_sql_at_caret),
                                  ('Send HTTP Request at Caret', '', lambda: self.buf and self.run_http_at(self.buf, self.buf.row))])
         for menu, label, fn, shortcut in getattr(self, 'plugin_actions', []):

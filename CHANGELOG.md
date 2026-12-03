@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+- When git does not know your name and e-mail, the commit dialog opens **Git identity** (also Git > Name and E-mail
+  for Commits…) and suggests your private GitHub no-reply address.
+
 ## 2.3.0
 - **macOS build** (Apple silicon): `TerminalIDEA-macos-arm64.zip` in the release — unzip and run `tidea/tidea`.
 - **Built-in terminal is now xterm-compatible** (`TERM=xterm-256color`, truecolor): Starship and other prompts,
