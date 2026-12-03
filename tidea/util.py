@@ -240,3 +240,53 @@ def rel(path, root):
 def shorten_home(path):
     home = os.path.expanduser('~')
     return '~' + path[len(home):] if path.startswith(home) else path
+
+
+def edit_line(text, pos, k):
+    """Edit a one-line input: returns (text, pos) or None when the key is not an editing key."""
+    pos = max(0, min(pos, len(text)))
+    if isinstance(k, tuple) and k[0] == 'Paste':
+        s = k[1]
+        return text[:pos] + s + text[pos:], pos + len(s)
+    if not isinstance(k, str):
+        return None
+    if len(k) == 1 and k.isprintable():
+        return text[:pos] + k + text[pos:], pos + 1
+    if k == 'Backspace':
+        return (text[:pos - 1] + text[pos:], pos - 1) if pos else (text, pos)
+    if k == 'Del':
+        return text[:pos] + text[pos + 1:], pos
+    if k == 'Left':
+        return text, max(0, pos - 1)
+    if k == 'Right':
+        return text, min(len(text), pos + 1)
+    if k in ('Home', 'C-a'):
+        return text, 0
+    if k in ('End', 'C-e'):
+        return text, len(text)
+    if k in ('C-Left', 'M-b'):
+        p = pos
+        while p > 0 and not is_ident_char(text[p - 1]):
+            p -= 1
+        while p > 0 and is_ident_char(text[p - 1]):
+            p -= 1
+        return text, p
+    if k in ('C-Right', 'M-f'):
+        p = pos
+        while p < len(text) and not is_ident_char(text[p]):
+            p += 1
+        while p < len(text) and is_ident_char(text[p]):
+            p += 1
+        return text, p
+    if k in ('C-Backspace', 'C-w'):
+        p = pos
+        while p > 0 and text[p - 1] == ' ':
+            p -= 1
+        while p > 0 and text[p - 1] != ' ':
+            p -= 1
+        return text[:p] + text[pos:], p
+    if k == 'C-u':
+        return text[pos:], 0
+    if k == 'C-k':
+        return text[:pos], pos
+    return None

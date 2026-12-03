@@ -2089,18 +2089,22 @@ class ActionsMixin:
                 self.focus = 'editor'
             return
         self.run_scroll = 0
+        from .util import edit_line
+        pos = getattr(self, 'run_input_pos', len(self.run_input))
         if isinstance(k, tuple) and k[0] == 'Paste':
             parts = k[1].split('\n')
             for p in parts[:-1]:
-                self.submit_input(self.run_input + p)
-                self.run_input = ''
-            self.run_input += parts[-1]
+                self.submit_input(self.run_input[:pos] + p + self.run_input[pos:])
+                self.run_input, pos = '', 0
+            self.run_input = self.run_input[:pos] + parts[-1] + self.run_input[pos:]
+            self.run_input_pos = pos + len(parts[-1])
             return
         if k == 'Enter':
             self.submit_input(self.run_input)
             self.run_input = ''
-        elif k == 'Backspace':
-            self.run_input = self.run_input[:-1]
+            self.run_input_pos = 0
+        elif k not in ('C-d', 'C-c', 'Up', 'Down') and edit_line(self.run_input, pos, k) is not None:
+            self.run_input, self.run_input_pos = edit_line(self.run_input, pos, k)
         elif k == 'C-d':
             if self.run_input:
                 self.submit_input(self.run_input)
@@ -2110,8 +2114,7 @@ class ActionsMixin:
             self.action_stop()
         elif k == 'Up' and self.run_history:
             self.run_input = self.run_history[-1]
-        elif isinstance(k, str) and len(k) == 1:
-            self.run_input += k
+            self.run_input_pos = len(self.run_input)
 
     def submit_input(self, text):
         self.run_console.write(text + '\n', 'in')
@@ -4174,22 +4177,18 @@ class ActionsMixin:
             text = ch.input.strip()
             if text:
                 ch.input = ''
+                ch.input_pos = 0
                 self.claude_send(text)
-        elif isinstance(k, tuple) and k[0] == 'Paste':
-            ch.input += k[1]
-        elif k == 'Backspace':
-            ch.input = ch.input[:-1]
-        elif k in ('C-Backspace', 'C-w'):
-            ch.input = ch.input.rstrip()
-            ch.input = ch.input[:max(ch.input.rfind(' ') + 1, 0)] if ' ' in ch.input else ''
-        elif k == 'C-u':
-            ch.input = ''
         elif k == 'Up' and not ch.input:
             last = [e[1] for e in ch.snapshot() if e[0] == 'user']
             if last:
                 ch.input = last[-1]
-        elif isinstance(k, str) and len(k) == 1:
-            ch.input += k
+                ch.input_pos = len(ch.input)
+        else:
+            from .util import edit_line
+            r = edit_line(ch.input, getattr(ch, 'input_pos', len(ch.input)), k)
+            if r is not None:
+                ch.input, ch.input_pos = r
 
     def cycle_claude_mode(self):
         ch = self.claude_chat()

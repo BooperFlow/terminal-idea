@@ -4,6 +4,9 @@
 - **Built-in terminal is now xterm-compatible** (`TERM=xterm-256color`, truecolor): Starship and other prompts,
   vim, less, htop and mc work — alternate screen, scroll regions, background colors, line drawing, wide characters.
   Esc and function keys go to full-screen programs; the mouse wheel scrolls inside them.
+- Select text with the mouse in every bottom tool window (Run, Terminal, Claude, Debug, Build, Tests…): it is copied
+  to the clipboard; Ctrl+C copies the selection too.
+- The Run console input and the Claude input have a movable caret: ←/→, Home/End, Ctrl+←/→, Delete, Ctrl+K/U.
 - Settings sync: changing the repository URL re-clones it.
 
 ## 2.2.0

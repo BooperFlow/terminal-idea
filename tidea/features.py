@@ -1256,6 +1256,81 @@ class FeaturesMixin:
         b.anchor, b.row, b.col = primary
         self.follow_caret = True
 
+    # ================================================================ selecting text in the bottom tool windows
+    def bottom_body(self):
+        by, bx, bh, bw = self.r_bottom
+        return (by + 1, bx, bh - 1, bw) if bh > 1 else None
+
+    def bsel_range(self):
+        s = getattr(self, 'bsel', None)
+        if not s:
+            return None
+        a, b = sorted(s)
+        return a, b
+
+    def bsel_text(self):
+        r = self.bsel_range()
+        if not r:
+            return ''
+        (y1, x1), (y2, x2) = r
+        out = []
+        for y in range(y1, y2 + 1):
+            if not (0 <= y < len(self.screen.cells)):
+                continue
+            row = self.screen.cells[y]
+            a = x1 if y == y1 else 0
+            e = x2 + 1 if y == y2 else len(row)
+            out.append(''.join(c[0] for c in row[a:e]).rstrip())
+        return '\n'.join(out).strip('\n')
+
+    def bsel_copy(self):
+        text = self.bsel_text()
+        if text:
+            self.clipboard.set(text)
+            self.status('Copied %d characters' % len(text))
+        return bool(text)
+
+    def bsel_mouse(self, kind, y, x):
+        """kind: press / drag / release. Returns True when the event was used for a selection."""
+        body = self.bottom_body()
+        if kind == 'press':
+            self.bsel = None
+            inside = bool(body) and body[0] <= y < body[0] + body[2] and body[1] <= x < body[1] + body[3]
+            full_screen_app = self.bottom_tab == 'Terminal' and self.terminal and self.terminal.emu.alt is not None
+            if inside and not full_screen_app:
+                self.bsel_anchor = (y, x)
+            else:
+                self.bsel_anchor = None
+            return False
+        anchor = getattr(self, 'bsel_anchor', None)
+        if not anchor or not body:
+            return False
+        y = max(body[0], min(body[0] + body[2] - 1, y))
+        x = max(body[1], min(body[1] + body[3] - 1, x))
+        if (y, x) != anchor:
+            self.bsel = (anchor, (y, x))
+        if kind == 'release':
+            self.bsel_anchor = None
+            if self.bsel:
+                self.bsel_copy()
+                return True
+        return bool(self.bsel)
+
+    def draw_bsel(self):
+        r = self.bsel_range()
+        if not r:
+            return
+        (y1, x1), (y2, x2) = r
+        sel = self.theme.attr('white', 'selection')
+        for y in range(y1, y2 + 1):
+            if not (0 <= y < len(self.screen.cells)):
+                continue
+            row = self.screen.cells[y]
+            a = x1 if y == y1 else self.r_bottom[1]
+            e = x2 + 1 if y == y2 else self.r_bottom[1] + self.r_bottom[3]
+            for x in range(max(0, a), min(len(row), e)):
+                row[x] = (row[x][0], sel)
+
     def close_other_tabs(self):
         keep = self.buf
         for i in range(len(self.buffers) - 1, -1, -1):

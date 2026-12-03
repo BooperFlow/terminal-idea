@@ -389,6 +389,7 @@ class App(WiringMixin, ExtrasMixin, ToolsMixin, FeaturesMixin, DebugMixin, LangM
             if self.completion and self.focus == 'editor' and cursor:
                 self.completion.draw(self, cursor[0], cursor[1])
         if self.project:
+            self.draw_bsel()
             self.draw_hover()
         for p in self.popups:
             c = p.draw(self)
@@ -1452,7 +1453,8 @@ class App(WiringMixin, ExtrasMixin, ToolsMixin, FeaturesMixin, DebugMixin, LangM
             if link:
                 self.click.append((y0 + i, x0, x0 + w, lambda m=link: self.open_link(m)))
             if idx == len(rows) - 1 and alive and self.focus == 'bottom':
-                cursor = (y0 + i, min(x, x0 + w - 1))
+                back = swidth(self.run_input[getattr(self, 'run_input_pos', len(self.run_input)):])
+                cursor = (y0 + i, max(x0, min(x - back, x0 + w - 1)))
         if self.run_scroll:
             self.put(y0, x0 + w - 18, ' ↓ %d more lines ' % self.run_scroll, t.attr('yellow', 'panel_bg'))
         return cursor
@@ -1657,10 +1659,15 @@ class App(WiringMixin, ExtrasMixin, ToolsMixin, FeaturesMixin, DebugMixin, LangM
         ix = x0 + swidth(label)
         avail = x0 + w - 1 - ix
         if ch.input:
-            text = ch.input.replace('\n', ' ⏎ ')
-            shown = text[-avail:] if swidth(text) > avail else text
+            pos = max(0, min(getattr(ch, 'input_pos', len(ch.input)), len(ch.input)))
+            before = ch.input[:pos].replace('\n', ' ⏎ ')
+            after = ch.input[pos:].replace('\n', ' ⏎ ')
+            # keep the caret visible: show the text around it
+            while swidth(before) > avail - 1:
+                before = before[1:]
+            shown = clip(before + after, avail)
             self.put(iy, ix, shown, t.attr('bright', 'panel_bg'))
-            return (iy, ix + swidth(shown)) if focused else None
+            return (iy, ix + swidth(before)) if focused else None
         ctx = self.claude_context_label()
         verb = 'Ask about your code' if ch.mode == 'ask' else 'Tell Claude what to code or change'
         hint = '%s%s · Enter send · Tab mode · wheel/PgUp/PgDn scroll' % (verb, ' (' + ctx + ')' if ctx else '')
@@ -1847,6 +1854,13 @@ class App(WiringMixin, ExtrasMixin, ToolsMixin, FeaturesMixin, DebugMixin, LangM
         if self.focus == 'find' and self.findbar:
             if self.find_key(k):
                 return
+        if getattr(self, 'bsel', None) and not isinstance(k, curses.Mouse):
+            if k in ('C-c', 'C-S-c', 'C-Insert', 'M-w'):
+                self.bsel_copy()
+                self.bsel = None
+                return
+            if k not in ('FocusIn', 'FocusOut'):
+                self.bsel = None
         if self.focus == 'bottom' and self.bottom_tab == 'Terminal' and self.terminal:
             if self.terminal_key(k):
                 return
@@ -2132,6 +2146,8 @@ class App(WiringMixin, ExtrasMixin, ToolsMixin, FeaturesMixin, DebugMixin, LangM
         if bstate & curses.BUTTON1_RELEASED:
             if self.mouse_down and self.mouse_down[0] == 'editor':
                 self.editor_click(y, x, drag=True)
+            elif self.mouse_down and self.mouse_down[0] == 'bsel':
+                self.bsel_mouse('release', y, x)
             self.mouse_down = None
             return
         if motion and self.mouse_down:
@@ -2139,6 +2155,8 @@ class App(WiringMixin, ExtrasMixin, ToolsMixin, FeaturesMixin, DebugMixin, LangM
                 self.editor_click(y, x, drag=True)
             elif self.mouse_down[0] == 'column':
                 self.column_drag(y, x)
+            elif self.mouse_down[0] == 'bsel':
+                self.bsel_mouse('drag', y, x)
             elif self.mouse_down[0] == 'split':
                 self.project_w = max(16, min(self.W - 30, x))
             elif self.mouse_down[0] == 'hsplit':
@@ -2151,6 +2169,9 @@ class App(WiringMixin, ExtrasMixin, ToolsMixin, FeaturesMixin, DebugMixin, LangM
             return
         if not (press or dbl):
             return
+        self.bsel_mouse('press', y, x)
+        if getattr(self, 'bsel_anchor', None):
+            self.mouse_down = ('bsel',)
         for ry, x1, x2, cb in self.click:
             if ry == y and x1 <= x < x2:
                 cb()
