@@ -36,7 +36,7 @@ esac
 
 # Started from a file manager or the app menu (no terminal attached): open a terminal window.
 if { [ ! -t 0 ] || [ ! -t 1 ]; } && [ -z "$TIDEA_SPAWNED" ] && [ "$1" != "--selftest" ] && \
-   [ "$1" != "--version" ] && [ "$1" != "--help" ] && [ "$1" != "-h" ]; then
+   [ "$1" != "--version" ] && [ "$1" != "--install-languages" ] && [ "$1" != "--help" ] && [ "$1" != "-h" ]; then
     export TIDEA_SPAWNED=1
     for t in "$TERMINAL" kgx gnome-terminal konsole xfce4-terminal kitty alacritty foot wezterm \
              tilix mate-terminal terminator x-terminal-emulator xterm; do
