@@ -13,6 +13,8 @@ import time
 
 from harness import HOME, keys, make_app, screen_text, typed
 
+import translation_tests
+
 from tidea import textfile
 from tidea.buffer import Buffer
 
@@ -825,7 +827,8 @@ def toolchain_tests():
 def main():
     for title, fn in (('Files on disk', format_tests), ('Changes by other programs', conflict_tests), ('Crash recovery', recovery_tests),
                       ('Project-wide edits', project_edit_tests), ('Git and encodings', git_encoding_tests), ('Undo', undo_tests), ('JSON, YAML, TOML, CSS, HTML', markup_tests), ('Vim mode', vim_tests),
-                      ('Interactive rebase', rebase_tests), ('Speed', speed_tests), ('Big projects', index_tests), ('Compilers', toolchain_tests)):
+                      ('Interactive rebase', rebase_tests), ('Speed', speed_tests), ('Big projects', index_tests), ('Compilers', toolchain_tests),
+                      ('Russian', lambda: translation_tests.run(check))):
         print(title)
         fn()
     shutil.rmtree(HOME, ignore_errors=True)

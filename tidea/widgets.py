@@ -453,11 +453,11 @@ class InputDialog(Popup):
         for i, j in rows[self.top:self.top + view]:
             f, focused = self.fields[i], i == self.focus
             if j is None:
-                app.put(cy, x + 2, tr(f.label), t.attr('bright' if focused else 'fg', 'popup_bg', 'b' if focused else ''))
+                app.put(cy, x + 2, trm(f.label), t.attr('bright' if focused else 'fg', 'popup_bg', 'b' if focused else ''))
             elif f.choices:
                 sel = j == f.choice
                 a = t.attr('white', 'popup_sel' if focused else 'tab_active_bg') if sel else bg
-                app.put(cy, x + 2, pad(('● ' if sel else '○ ') + tr(f.choices[j]), w - 4), a)
+                app.put(cy, x + 2, pad(('● ' if sel else '○ ') + trm(f.choices[j]), w - 4), a)
             else:
                 cx = f.edit.draw(app, cy, x + 2, w - 4, t.attr('bright', 'bg'), t.attr('white', 'selection'))
                 if focused:
@@ -716,7 +716,7 @@ class ConfirmDialog(Popup):
             self._press(self.sel)
         elif isinstance(k, str) and len(k) == 1:
             for i, (label, _) in enumerate(self.buttons):
-                if label.lower().startswith(k.lower()):
+                if k.lower() in (label[:1].lower(), tr(label)[:1].lower()):
                     self._press(i)
                     break
         return True
@@ -732,7 +732,7 @@ class ConfirmDialog(Popup):
                 lines.append(para[:cut])
                 para = para[cut:].lstrip()
             lines.append(para)
-        btns = '   '.join('[ %s ]' % tr(b) for b, _ in self.buttons)
+        btns = '   '.join('[ %s ]' % trm(b) for b, _ in self.buttons)
         w = min(app.W - 4, max(40, max(swidth(l) for l in lines) + 6, len(btns) + 6, len(self.title) + 8))
         h = len(lines) + 5
         y, x = max(1, (app.H - h) // 3), (app.W - w) // 2
@@ -743,7 +743,7 @@ class ConfirmDialog(Popup):
         bx = x + w - 3 - len(btns)
         self.btn_pos = []
         for i, (b, _) in enumerate(self.buttons):
-            s = '[ %s ]' % tr(b)
+            s = '[ %s ]' % trm(b)
             sel = i == self.sel
             a = t.attr('white', ('red' if self.danger else 'popup_sel') if sel else 'tab_active_bg', 'b' if sel else '')
             app.put(y + h - 2, bx, s, a)
