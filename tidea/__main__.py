@@ -51,6 +51,10 @@ def selftest():
 
 
 def main():
+    if os.name == 'nt' and not sys.flags.utf8_mode and not getattr(sys, 'frozen', False):
+        # Windows: files and child processes must use UTF-8 (Cyrillic sources, javac/gcc output)
+        import subprocess
+        return subprocess.call([sys.executable, '-X', 'utf8', '-m', 'tidea'] + sys.argv[1:])
     parser = argparse.ArgumentParser(prog='tidea', description='Terminal IDEA - Java IDE for the terminal')
     parser.add_argument('path', nargs='?', help='project directory or a .java file (default: welcome screen)')
     parser.add_argument('--version', action='version', version='Terminal IDEA %s' % __version__)

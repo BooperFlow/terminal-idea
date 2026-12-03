@@ -146,6 +146,8 @@ jobs:
   windows:
     name: Windows (exe + installer, tested in a real console)
     runs-on: windows-latest
+    env:
+      PYTHONUTF8: '1'
     defaults:
       run:
         shell: bash

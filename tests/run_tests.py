@@ -168,7 +168,7 @@ def main():
     toks, _ = tokenize('#include <stdio.h>', 0, 'c')
     check('C lexer: preprocessor', toks[0][2] == 'annotation' and toks[1][2] == 'string')
     os.makedirs(os.path.join(tmp, 'py', 'src'))
-    open(os.path.join(tmp, 'py', 'src', 'a.py'), 'w').write(PY)
+    open(os.path.join(tmp, 'py', 'src', 'a.py'), 'w', encoding='utf-8').write(PY)
     check('detect python project', detect_project_language(os.path.join(tmp, 'py'))[0] == 'python')
     check('python __main__ detected', has_main(PY, 'python') and has_main(C, 'c'))
 
@@ -185,14 +185,14 @@ def main():
     print('Debugger: Python')
     pyd = os.path.join(tmp, 'pydbg')
     os.makedirs(pyd)
-    open(os.path.join(pyd, 'app.py'), 'w').write(PY)
+    open(os.path.join(pyd, 'app.py'), 'w', encoding='utf-8').write(PY)
     debug_scenario('python', PythonBackend, [sys.executable, '-u', os.path.join(pyd, 'app.py')], pyd,
                    os.path.join(pyd, 'app.py'), 10)
 
     print('Debugger: Java')
     jd = os.path.join(tmp, 'java')
     os.makedirs(os.path.join(jd, 'src'))
-    open(os.path.join(jd, 'src', 'App.java'), 'w').write(JAVA)
+    open(os.path.join(jd, 'src', 'App.java'), 'w', encoding='utf-8').write(JAVA)
     r = subprocess.run(javac_cmd() + ['-g', '-encoding', 'UTF-8', '-d', os.path.join(jd, 'out'), os.path.join(jd, 'src', 'App.java')],
                        capture_output=True, text=True)
     check('javac', r.returncode == 0, r.stderr)
@@ -204,7 +204,7 @@ def main():
         print('Debugger: C (gdb)')
         cd = os.path.join(tmp, 'c')
         os.makedirs(cd)
-        open(os.path.join(cd, 'app.c'), 'w').write(C)
+        open(os.path.join(cd, 'app.c'), 'w', encoding='utf-8').write(C)
         exe = os.path.join(cd, 'app' + ('.exe' if os.name == 'nt' else ''))
         r = subprocess.run(c_build_command(os.path.join(cd, 'app.c'), 'c', exe, {}), capture_output=True, text=True)
         check('gcc build', r.returncode == 0, r.stderr)
