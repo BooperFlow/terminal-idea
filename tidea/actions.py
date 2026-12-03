@@ -78,6 +78,8 @@ class ActionsMixin:
             if mains:
                 self.open_file(mains[0])
         self.status('Opened project %s' % shorten_home(self.project.root))
+        if hasattr(self, 'check_recovery'):
+            self.check_recovery()
 
     def select_jdk(self):
         """Pick the project SDK. Own setting > TIDEA_JAVA_HOME > system JDK (apt, /usr/lib/jvm) satisfying the
@@ -289,6 +291,8 @@ class ActionsMixin:
                 'breakpoints': [{'path': rel(p, self.project.root), 'line': r, 'cond': c}
                                 for p, rows in self.breakpoints.items() for r, c in sorted(rows.items())],
                 'break_on_exceptions': self.break_on_exceptions}
+        if hasattr(self, 'workspace_extra'):
+            data.update(self.workspace_extra())
         try:
             self.project.save_workspace(data)
         except OSError:
@@ -318,6 +322,8 @@ class ActionsMixin:
                     self.buffers.append(b)
         if self.buffers:
             self.cur = max(0, min(ws.get('active', 0), len(self.buffers) - 1))
+        if hasattr(self, 'restore_extra'):
+            self.restore_extra(ws)
 
     # ---------------------------------------------------------------- file choosers
     def gui_picker(self):
@@ -499,7 +505,8 @@ class ActionsMixin:
         if enc != 'utf-8':
             self.status('%s is %s; it will be converted to UTF-8 when saved' % (os.path.basename(path), enc), error=True)
         b = Buffer(path, text, enc)
-        b.line_shift_hook = lambda row, delta, b=b: (self.shift_breakpoints(b.path, row, delta), editorx.shift_folds(b, row, delta))
+        b.line_shift_hook = lambda row, delta, b=b: (self.shift_breakpoints(b.path, row, delta), editorx.shift_folds(b, row, delta),
+                                                     self.shift_bookmarks(b.path, row, delta) if hasattr(self, 'shift_bookmarks') else None)
         return b
 
     def open_file(self, path, row=None, col=None, focus=True, push=True):
@@ -1970,6 +1977,18 @@ class ActionsMixin:
             return
         if tab == 'Tests' and self.tests_key(k):
             return
+        if tab == 'Coverage' and hasattr(self, 'coverage_key') and self.coverage_key(k):
+            return
+        if tab == 'Find' and getattr(self, 'fip_replace', None):
+            if k == 'A':
+                self.fip_apply()
+                return
+            if k == 'Enter':
+                items_ = self.lists.get(tab, [])
+                sel_ = self.list_sel.get(tab, 0)
+                if 0 <= sel_ < len(items_) and items_[sel_][1]:
+                    self.fip_preview(items_[sel_][1][0])
+                return
         items = self.lists.get(tab, [])
         page = max(1, self.r_bottom[2] - 2)
         sel = self.list_sel.get(tab, 0)
@@ -2083,6 +2102,9 @@ class ActionsMixin:
             src = d.get('source', '')
             diags.append(Diagnostic(sev, path, row, col, length, d.get('message', '') + (' [%s]' % src if src else ''), code))
         self.lsp_diags[path] = diags
+        if not hasattr(self, 'lsp_raw'):
+            self.lsp_raw = {}
+        self.lsp_raw[path] = items
         self.diagnostics[path] = diags
         for b in self.buffers:
             if b.path == path:
@@ -2459,6 +2481,9 @@ class ActionsMixin:
         p = self.project
         b = self.buf
         fw = buildsys.detect_tests(p, lang or (b.lang if b else None))
+        sels = selector if isinstance(selector, list) else ([selector] if selector else [])
+        test_cov = getattr(self, '_tests_coverage', False)
+        self._tests_coverage = False
         if not fw:
             self.status('No tests found (JUnit tests in src/test/java, test_*.py for pytest, or a CMake project)')
             return
@@ -2468,30 +2493,39 @@ class ActionsMixin:
         cmds = None
         if fw == 'maven':
             exe = buildsys.tool('maven', root)
-            cmds = [[exe, '-B', 'test'] + (['-Dtest=' + selector, '-DfailIfNoTests=false', '-Dsurefire.failIfNoSpecifiedTests=false'] if selector else [])] if exe else None
+            cmds = [[exe, '-B', 'test'] + (['-Dtest=' + ','.join(sels), '-DfailIfNoTests=false', '-Dsurefire.failIfNoSpecifiedTests=false'] if sels else [])] if exe else None
             reports = lambda: glob_reports(os.path.join(root, 'target', 'surefire-reports', 'TEST-*.xml'))
         elif fw == 'gradle':
             exe = buildsys.tool('gradle', root)
-            cmds = [[exe, '--console=plain', 'test'] + (['--tests', selector.replace('#', '.')] if selector else [])] if exe else None
+            cmds = [[exe, '--console=plain', 'test'] + [a for s_ in sels for a in ('--tests', s_.replace('#', '.'))]] if exe else None
             reports = lambda: glob_reports(os.path.join(root, 'build', 'test-results', '**', '*.xml'))
         elif fw == 'pytest':
             py = python_exe()
             out = os.path.join(root, 'out', 'pytest.xml')
             os.makedirs(os.path.dirname(out), exist_ok=True)
-            cmds = [[py, '-m', 'pytest', '-q', '--junitxml=' + out] + ([selector] if selector else [])] if py else None
+            sel_args = sels if all(os.sep in s_ or '::' in s_ for s_ in sels) else (['-k', ' or '.join(sels)] if sels else [])
+            cov_out = os.path.join(root, 'out', 'coverage', 'pytest.json')
+            if test_cov:
+                from .coverage import PY_HELPER
+                os.makedirs(os.path.dirname(cov_out), exist_ok=True)
+                if os.path.exists(cov_out):
+                    os.remove(cov_out)
+                self._pending_test_cov = cov_out
+            pre = [py, '-u', PY_HELPER, cov_out, root] if test_cov else [py]
+            cmds = [pre + ['-m', 'pytest', '-q', '--junitxml=' + out] + sel_args] if py else None
             reports = lambda: [out] if os.path.exists(out) else []
         elif fw == 'ctest':
             ctest = shutil.which('ctest')
             out = os.path.join(root, 'out', 'ctest.xml')
             build = buildsys.build_commands('cmake', root) or []
             cmds = build + [[ctest, '--test-dir', os.path.join(root, 'out', 'cmake'), '--output-junit', out,
-                             '--output-on-failure'] + (['-R', selector] if selector else [])] if ctest else None
+                             '--output-on-failure'] + (['-R', '|'.join(re.escape(s_) for s_ in sels)] if sels else [])] if ctest else None
             reports = lambda: [out] if os.path.exists(out) else []
         elif fw == 'cargo':
             from .languages import cargo, cargo_root
             cg = cargo()
             cr = cargo_root(b.path if b and b.path and b.lang == 'rust' else root, root) or root
-            cmds = [[cg, 'test', '--color=never'] + ([selector] if selector else [])] if cg else None
+            cmds = [[cg, 'test', '--color=never'] + (['--'] + sels if sels else [])] if cg else None
             reports = lambda: None
             root = cr
         elif fw == 'junit':
@@ -2507,7 +2541,7 @@ class ActionsMixin:
             from .javatools import javac_cmd, java_bin
             cmds = [javac_cmd() + ['-encoding', 'UTF-8', '-g', '-d', out_test, '-cp', cp] + test_files,
                     [java_bin(), '-jar', jar, '--class-path', cp, '--reports-dir', rep, '--disable-banner',
-                     '--details=tree'] + (['--select-method', selector] if selector else ['--scan-class-path'])]
+                     '--details=tree'] + ([a for s_ in sels for a in ('--select-method', s_)] if sels else ['--scan-class-path'])]
             reports = lambda: glob_reports(os.path.join(rep, '*.xml'))
             for f in glob_reports(os.path.join(rep, '*.xml')):
                 os.remove(f)
@@ -2546,6 +2580,14 @@ class ActionsMixin:
             rows.append(([('✓ ' if ok else '✗ ', 'green' if ok else 'red', 'b'),
                           ('%d passed' % passed, 'green', ''), (', %d failed' % failed if failed else '', 'red', 'b'),
                           (', %d skipped' % skipped if skipped else '', 'dim', ''), ('   %.1f s   Enter: go to test · Space: details · o: output · R: rerun' % (ms / 1000.0), 'dim', '')], None))
+        cov_out = getattr(self, '_pending_test_cov', None)
+        if cov_out:
+            self._pending_test_cov = None
+            from . import coverage as _cov
+            data = _cov.python_results(cov_out, [f for f in self.project.walk_files(None, ('.py',), limit=2000)
+                                                  if not os.path.basename(f).startswith('test_') and '/tests/' not in f.replace(os.sep, '/')])
+            if data:
+                self.post(lambda: self.set_coverage(data, 'tests'))
         suite = None
         for i, (cls, name, status, t, msg, details, file) in enumerate(sorted(results, key=lambda r: (r[0], r[2] != 'failed'))):
             if cls != suite:
@@ -2932,13 +2974,16 @@ class ActionsMixin:
             env['PYTHONIOENCODING'] = 'utf-8'
             paths = [self.project.root] + [r for r in self.project.source_roots() if r != self.project.root]
             env['PYTHONPATH'] = os.pathsep.join(paths + ([env['PYTHONPATH']] if env.get('PYTHONPATH') else []))
-            return [py, '-u'] + vm + [src] + args, os.path.dirname(src), env
+            return [py, '-u'] + vm + [src] + args, self.rc_cwd(rc, os.path.dirname(src)), self.rc_env(rc, env)
         if rc['lang'] == 'rust':
             from .languages import cargo_root
             cr = cargo_root(src, self.project.root)
             env.setdefault('RUST_BACKTRACE', '1')
-            return [self.rust_exe_path(rc)] + args, cr or os.path.dirname(src), env
-        return [self.c_exe_path(rc)] + args, os.path.dirname(src), env
+            return [self.rust_exe_path(rc)] + args, self.rc_cwd(rc, cr or os.path.dirname(src)), self.rc_env(rc, env)
+        other = self.other_program_command(rc, src, args, vm, env) if hasattr(self, 'other_program_command') else None
+        if other:
+            return other
+        return [self.c_exe_path(rc)] + args, self.rc_cwd(rc, os.path.dirname(src)), self.rc_env(rc, env)
 
     def start_run(self, rc):
         if self.debug and not self.debug.active:
@@ -2991,7 +3036,8 @@ class ActionsMixin:
         def exited(sess):
             if sess is self.run_session:
                 self.status('Process finished with exit code %d' % sess.exit_code, error=sess.exit_code != 0)
-        self.run_session = RunSession(self, cmd, self.project.root, self.run_console, exited)
+        self.run_session = RunSession(self, cmd, self.rc_cwd(rc, self.project.root), self.run_console, exited,
+                                      env=self.rc_env(rc) if rc.get('env') else None)
         try:
             self.run_session.start()
         except OSError as e:
@@ -3010,7 +3056,7 @@ class ActionsMixin:
         cmd = [jb] + agent + vm + (['--enable-preview'] if self.project.preview else []) + \
             ['-Dfile.encoding=UTF-8', '-Dstdout.encoding=UTF-8', '-Dstderr.encoding=UTF-8',
              '-cp', self.project.run_classpath(), rc['main']] + args
-        return cmd, self.project.root, None
+        return cmd, self.rc_cwd(rc, self.project.root), (self.rc_env(rc) if rc.get('env') else None)
 
     def action_stop(self):
         if self.debug and self.debug.active:

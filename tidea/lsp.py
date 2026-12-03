@@ -24,6 +24,19 @@ if WINDOWS:
     INSTALL_HINT = {'c': 'winget install LLVM.LLVM (clangd)', 'cpp': 'winget install LLVM.LLVM (clangd)',
                     'python': 'pip install python-lsp-server', 'java': 'install Eclipse jdtls and put "jdtls" on PATH',
                     'rust': 'rustup component add rust-analyzer'}
+# inlay hints and other per-server settings
+INIT_OPTIONS = {
+    'java': {'settings': {'java': {'inlayHints': {'parameterNames': {'enabled': 'literals'}}}}},
+    'typescript': {'preferences': {'includeInlayParameterNameHints': 'literals', 'includeInlayVariableTypeHints': False}},
+    'javascript': {'preferences': {'includeInlayParameterNameHints': 'literals'}},
+    'go': {'hints': {'parameterNames': True, 'assignVariableTypes': False}},
+}
+SETTINGS = {
+    'go': {'gopls': {'hints': {'parameterNames': True}}},
+    'rust': {'rust-analyzer': {'inlayHints': {'parameterHints': {'enable': True}, 'typeHints': {'enable': True}}}},
+    'python': {'basedpyright.analysis': {'inlayHints': {'callArgumentNames': True}},
+               'python.analysis': {'inlayHints': {'callArgumentNames': 'partial'}}},
+}
 KIND = {1: 'var', 2: 'method', 3: 'method', 4: 'method', 5: 'field', 6: 'var', 7: 'class', 8: 'interface', 9: 'package',
         10: 'field', 12: 'var', 13: 'enum', 14: 'keyword', 15: 'template', 20: 'const', 21: 'const', 22: 'class', 25: 'class'}
 
@@ -89,9 +102,16 @@ class LspClient:
                         'signatureHelp': {'signatureInformation': {'documentationFormat': ['plaintext', 'markdown']}},
                         'definition': {}, 'references': {}, 'rename': {'prepareSupport': False},
                         'publishDiagnostics': {'relatedInformation': False},
+                        'codeAction': {'codeActionLiteralSupport': {'codeActionKind': {'valueSet': [
+                            '', 'quickfix', 'refactor', 'refactor.extract', 'refactor.inline', 'refactor.rewrite',
+                            'source', 'source.organizeImports']}}, 'resolveSupport': {'properties': ['edit']},
+                            'dataSupport': True, 'isPreferredSupport': True, 'disabledSupport': True},
+                        'inlayHint': {'dynamicRegistration': False},
                     },
-                    'workspace': {'workspaceEdit': {'documentChanges': True}, 'workspaceFolders': True},
-                }}, timeout=60)
+                    'workspace': {'workspaceEdit': {'documentChanges': True}, 'workspaceFolders': True,
+                                  'applyEdit': True, 'executeCommand': {'dynamicRegistration': False},
+                                  'configuration': True},
+                }, 'initializationOptions': INIT_OPTIONS.get(self.lang, {})}, timeout=60)
             self.capabilities = (res or {}).get('capabilities', {})
             self.notify('initialized', {})
             self.ready.set()
@@ -147,7 +167,12 @@ class LspClient:
         elif 'id' in msg:      # server requests (workspace/configuration, window/workDoneProgress/create, …)
             result = None
             if method == 'workspace/configuration':
-                result = [None for _ in msg.get('params', {}).get('items', [])]
+                result = [SETTINGS.get(self.lang, {}).get((it or {}).get('section', ''), None)
+                          for it in msg.get('params', {}).get('items', [])]
+            elif method == 'workspace/applyEdit':
+                edit = msg.get('params', {}).get('edit')
+                self.app.post(lambda: self.app.apply_workspace_edit(edit))
+                result = {'applied': True}
             try:
                 self._send({'jsonrpc': '2.0', 'id': msg['id'], 'result': result})
             except LspError:

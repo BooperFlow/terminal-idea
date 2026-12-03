@@ -248,6 +248,20 @@ def lsp_tests(tmp):
                 time.sleep(0.5)
             check('cpp: diagnostics pushed', any('missing' in d.get('message', '') for d in app.diags.get(os.path.realpath(path), [])),
                   app.diags)
+            from tidea.lsp import path_to_uri
+            try:
+                hints = c.request('textDocument/inlayHint', {'textDocument': {'uri': path_to_uri(path)},
+                                                            'range': {'start': {'line': 0, 'character': 0}, 'end': {'line': 5, 'character': 0}}})
+            except Exception as e:  # noqa: BLE001
+                hints = [str(e)]
+            check('cpp: inlay hints (parameter names)', any('v' in str(h.get('label', '')) for h in hints if isinstance(h, dict)), hints)
+            try:
+                acts = c.request('textDocument/codeAction', {'textDocument': {'uri': path_to_uri(path)},
+                                                             'range': {'start': {'line': 2, 'character': 12}, 'end': {'line': 2, 'character': 20}},
+                                                             'context': {'diagnostics': []}})
+            except Exception as e:  # noqa: BLE001
+                acts = [str(e)]
+            check('cpp: code actions (refactorings)', any(isinstance(a, dict) and a.get('title') for a in acts or []), acts)
         m.stop()
 
 
@@ -287,6 +301,64 @@ def git_tests(tmp):
     check('git log', len(g.log(p)) == 1)
     b = g.blame(p)
     check('git blame', b and len(b) == 3 and b[0], b)
+
+
+def refactor_tests():
+    from tidea import refactor as R
+    java = ['public class Main {', '    static int add(int a, int b) { return a + b; }',
+            '    public static void main(String[] args) {', '        int a = 3;', '        int b = 4;',
+            '        int sum = a + b;', '        System.out.println("sum " + (a + b));', '        System.out.println(sum * 2);', '    }', '}']
+    r = R.extract_variable(java, 'java', 6, java[6].index('a + b'), java[6].index('a + b') + 5, 'ab')
+    check('extract variable', not isinstance(r, str) and r[0][5] == '        var ab = a + b;' and r[2] == 2, r)
+    check('extract variable rejects statements', isinstance(R.extract_variable(java, 'java', 5, 8, 26, 'x'), str))
+    r = R.extract_method(java, 'java', 5, 6, 'compute')
+    check('extract method (java)', not isinstance(r, str) and '        int sum = compute(a, b);' in r[0]
+          and '    private static int compute(int a, int b) {' in r[0], r)
+    r = R.inline_variable(java, 'java', 5, 13)
+    check('inline variable', not isinstance(r, str) and '        System.out.println((a + b) * 2);' in r[0], r)
+    py = ['def main():', '    x = 2', '    y = x * 3', '    total = x + y', '    print(total)', '    print(y)']
+    r = R.extract_method(py, 'python', 2, 3, 'calc')
+    check('extract method (python, two results)', not isinstance(r, str) and '    y, total = calc(x)' in r[0] and '    return y, total' in r[0], r)
+    c = ['int f(int a, int b) {', '    return a - b;', '}', 'int main(void) {', '    return f(1, 2) + f(3, 4);', '}']
+    text, n = R.change_signature_text('\n'.join(c), 'c', 'f', 'g', ['int a', 'int b'], ['int b', 'int a', 'int k'], {'k': '0'},
+                                      decl_pos=4)
+    check('change signature', n == 2 and 'int g(int b, int a, int k) {' in text and 'g(2, 1, 0) + g(4, 3, 0)' in text, text)
+    idx = R.function_params_index(['def area(width, height):', '    return width * height'], 'python')
+    check('parameter index for hints', idx.get('area') == ['width', 'height'], idx)
+
+
+def coverage_tests(tmp):
+    from tidea import coverage as cov
+    d = os.path.join(tmp, 'pycov')
+    os.makedirs(d)
+    src = os.path.join(d, 'prog.py')
+    open(src, 'w', encoding='utf-8').write('def f(x):\n    if x > 5:\n        return 1\n    return 0\n\n\nprint(f(3))\n')
+    out = os.path.join(d, 'cov.json')
+    r = subprocess.run([sys.executable, cov.PY_HELPER, out, d, src], capture_output=True, text=True)
+    data = cov.python_results(out, [src])
+    lines, hits = data.get(os.path.realpath(src), (set(), set())) if data else (set(), set())
+    check('python coverage', r.returncode == 0 and 2 not in hits and 3 in hits and 6 in hits and 2 in lines, (r.stderr, lines, hits))
+    if shutil.which('gcc') and shutil.which('gcov'):
+        cd = os.path.join(tmp, 'ccov')
+        os.makedirs(os.path.join(cd, 'out'))
+        csrc = os.path.join(cd, 'main.c')
+        open(csrc, 'w', encoding='utf-8').write('#include <stdio.h>\nint f(int x) {\n    if (x > 5)\n        return 1;\n    return 0;\n}\n'
+                                                'int main(void) {\n    printf("%d\\n", f(3));\n    return 0;\n}\n')
+        exe = os.path.join(cd, 'out', 'main' + ('.exe' if os.name == 'nt' else ''))
+        cmd = c_build_command(csrc, 'c', exe, {})
+        r = subprocess.run(cmd[:1] + ['--coverage'] + cmd[1:], capture_output=True, text=True, cwd=cd)
+        subprocess.run([exe], capture_output=True)
+        data, err = cov.gcov_results(os.path.join(cd, 'out'), cd)
+        lines, hits = (data or {}).get(os.path.realpath(csrc), (set(), set()))
+        check('gcc coverage', 3 in lines and 3 not in hits and 4 in hits, (err, lines, hits, r.stderr))
+    else:
+        print('  skip  gcc coverage (gcc/gcov not installed)')
+    from tidea.gitx import parse_conflicts, resolve_text
+    text = 'a\n<<<<<<< HEAD\nmine\n=======\ntheirs\n>>>>>>> feature\nb'
+    segs = parse_conflicts(text)
+    check('merge: conflict parsing', resolve_text(segs, {0: 'theirs'}) == 'a\ntheirs\nb' and resolve_text(segs, {0: 'both'}) == 'a\nmine\ntheirs\nb')
+    from tidea.runx import parse_env
+    check('run configuration environment', parse_env('A=1; B="two words"') == {'A': '1', 'B': 'two words'})
 
 
 def main():
@@ -368,6 +440,10 @@ def main():
             debug_scenario('rust', GdbBackend, [exe], rd, app_rs, 10)
     else:
         print('  skip  rustc not installed')
+
+    print('Refactorings, coverage, merge')
+    refactor_tests()
+    coverage_tests(tmp)
 
     print('Language servers')
     lsp_tests(tmp)

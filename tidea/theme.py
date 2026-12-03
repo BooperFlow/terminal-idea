@@ -19,6 +19,9 @@ DARCULA = {
     'popup_bg': '#3C3F41', 'popup_sel': '#2F65CA', 'popup_border': '#646464', 'match': '#FFC66D',
     'tab_active_bg': '#4E5254', 'tab_bg': '#3C3F41', 'stdin': '#5FB760', 'link': '#589DF6',
     'white': '#FFFFFF', 'black': '#000000', 'status_bg': '#3C3F41',
+    'inlay_bg': '#3B3B3B', 'inlay_fg': '#8C8C8C', 'indent_guide': '#393B3C', 'sticky_bg': '#313335',
+    'rb1': '#E8BA36', 'rb2': '#D670D6', 'rb3': '#57A8F5', 'cov_hit': '#4E8A4E', 'cov_miss': '#A04848',
+    'tip_bg': '#4B4D4D', 'bookmark': '#C8A65A',
 }
 
 LIGHT = dict(DARCULA, **{
@@ -40,6 +43,9 @@ LIGHT = dict(DARCULA, **{
     'popup_bg': '#FFFFFF', 'popup_sel': '#D4E2FF', 'popup_border': '#B0B0B0', 'match': '#0033B3',
     'tab_active_bg': '#FFFFFF', 'tab_bg': '#ECECEC', 'stdin': '#2E8B2E', 'link': '#2F65CA',
     'status_bg': '#ECECEC',
+    'inlay_bg': '#EDEDED', 'inlay_fg': '#808080', 'indent_guide': '#E6E6E6', 'sticky_bg': '#F5F5F5',
+    'rb1': '#B8860B', 'rb2': '#A3249F', 'rb3': '#1E64C8', 'cov_hit': '#7CC47C', 'cov_miss': '#E58B8B',
+    'tip_bg': '#F7F7F7', 'bookmark': '#B08000',
 })
 
 HIGH_CONTRAST = dict(DARCULA, **{
@@ -54,6 +60,8 @@ HIGH_CONTRAST = dict(DARCULA, **{
     'error': '#FF4040', 'error_bg': '#600000', 'warning': '#FFD700', 'warning_bg': '#404000',
     'popup_bg': '#000000', 'popup_sel': '#1D5AFF', 'popup_border': '#FFFFFF',
     'tab_active_bg': '#1D5AFF', 'tab_bg': '#000000', 'status_bg': '#000000',
+    'inlay_bg': '#202020', 'inlay_fg': '#D0D0D0', 'indent_guide': '#404040', 'sticky_bg': '#101010',
+    'rb1': '#FFD700', 'rb2': '#FF80FF', 'rb3': '#66CCFF', 'cov_hit': '#00C000', 'cov_miss': '#FF4040', 'tip_bg': '#202020',
 })
 
 THEMES = {'Darcula': DARCULA, 'IntelliJ Light': LIGHT, 'High Contrast': HIGH_CONTRAST}

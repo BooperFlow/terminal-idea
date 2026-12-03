@@ -9,6 +9,9 @@ import traceback
 
 from . import javaparse
 from .actions import ActionsMixin
+from .features import FeaturesMixin
+from .gitx import GitMixin
+from .runx import RunMixin
 from .buffer import Buffer
 from .codeinsight import class_name
 from .javatools import Console
@@ -29,8 +32,9 @@ TOKSTYLE = {
     'punct': ('keyword', ''), 'call': ('fg', ''), 'ident': ('fg', ''), 'op': ('fg', ''),
     'self': ('constant', ''), 'builtin': ('builtin', ''),
 }
-BOTTOM_TABS = ['Run', 'Debug', 'Karel', 'Build', 'Tests', 'Problems', 'Find', 'TODO', 'Git', 'Terminal', 'Claude']
-BOTTOM_ICONS = {'Run': '▶', 'Build': '⚙', 'Problems': '●', 'Find': '⌕', 'TODO': '☑', 'Terminal': '$', 'Claude': '✦', 'Debug': '✱', 'Git': '⎇', 'Karel': '◆', 'Tests': '✓'}
+BOTTOM_TABS = ['Run', 'Debug', 'Karel', 'Build', 'Tests', 'Coverage', 'Problems', 'Find', 'TODO', 'Git', 'Terminal', 'Claude']
+BOTTOM_ICONS = {'Run': '▶', 'Build': '⚙', 'Problems': '●', 'Find': '⌕', 'TODO': '☑', 'Terminal': '$', 'Claude': '✦', 'Debug': '✱',
+                'Git': '⎇', 'Karel': '◆', 'Tests': '✓', 'Coverage': '◔'}
 LINK_RE = re.compile(r'\(([\w$]+\.java):(\d+)\)|^([^\s:]+\.java):(\d+)')
 
 
@@ -73,7 +77,7 @@ class FindBar:
         return self.matches
 
 
-class App(ActionsMixin):
+class App(FeaturesMixin, RunMixin, GitMixin, ActionsMixin):
     def __init__(self, scr, path=None):
         self.term = scr
         from .updater import settings as _settings
@@ -108,7 +112,7 @@ class App(ActionsMixin):
         self.run_scroll = 0
         self.run_input = ''
         self.run_history = []
-        self.lists = {'Build': [], 'Problems': [], 'Find': [], 'TODO': [], 'Git': [], 'Tests': []}
+        self.lists = {'Build': [], 'Problems': [], 'Find': [], 'TODO': [], 'Git': [], 'Tests': [], 'Coverage': []}
         self.list_sel = {k: 0 for k in self.lists}
         self.list_top = {k: 0 for k in self.lists}
         self.find_title = ''
@@ -198,7 +202,12 @@ class App(ActionsMixin):
                         self.spinner += 1
                         self.dirty = True
                     continue
+                if isinstance(k, curses.Mouse) and k.bstate & curses.HOVER:
+                    self.handle_mouse(k)
+                    continue
                 self.dirty = True
+                self.last_activity = time.time()
+                self.hover_tip = None
                 self.handle_key(k)
                 # handle the rest of a burst (wheel scrolling, key repeat, paste) before the next frame
                 deadline = time.time() + 0.04
@@ -206,6 +215,9 @@ class App(ActionsMixin):
                     k = self.term.read_key(0)
                     if k is None:
                         break
+                    if isinstance(k, curses.Mouse) and k.bstate & curses.HOVER:
+                        self.handle_mouse(k)
+                        continue
                     self.handle_key(k)
             except KeyboardInterrupt:
                 continue
@@ -229,6 +241,11 @@ class App(ActionsMixin):
     def periodic(self):
         if not self.project:
             return
+        self.autosave_tick()
+        self.hover_tick()
+        b = self.buf
+        if b and b.lang and self.text_rect[2]:
+            self.request_lsp_inlays(b, b.top, b.top + self.text_rect[2])
         if getattr(self, 'karel_playing', False):
             now = time.time()
             if now - getattr(self, '_karel_tick', 0) >= getattr(self, 'karel_speed', 0.25):
@@ -330,6 +347,8 @@ class App(ActionsMixin):
             self.draw_status()
             if self.completion and self.focus == 'editor' and cursor:
                 self.completion.draw(self, cursor[0], cursor[1])
+        if self.project:
+            self.draw_hover()
         for p in self.popups:
             c = p.draw(self)
             if p is self.popups[-1]:
@@ -539,6 +558,15 @@ class App(ActionsMixin):
         if sp and (sp['buf'] not in self.buffers or not self.buf):
             self.split = sp = None
         y, x, h, w = self.r_editor
+        b = self.buf
+        if b and getattr(b, 'md_preview', False) and w >= 50 and not sp:
+            wl = w // 2
+            self.r_editor = (y, x, h, wl)
+            cur = self.draw_editor()
+            for r in range(h):
+                self.put(y + r, x + wl, '│', self.theme.attr('border', 'bg'))
+            self.draw_md_preview((y, x + wl + 1, h, w - wl - 1), b)
+            return cur
         if not sp or w < 60:
             return self.draw_editor()
         wl = w // 2
@@ -645,78 +673,125 @@ class App(ActionsMixin):
             tw = max(1, tw - aw)
             self.text_rect = (ty, tx, th, tw)
         bps = self.breakpoints.get(b.path, {}) if b.path else {}
+        bp_props = getattr(self, 'bp_props', {})
+        muted = getattr(self, 'bp_muted', False)
         dbg = self.debug if self.debug and self.debug.active else None
         exec_row = dbg.location[1] if dbg and dbg.location and dbg.location[0] == b.path else None
         inline = dbg.inline_values() if exec_row is not None else {}
         has_folds = bool(editorx.folds(b))
-        vis = editorx.visible_rows(b, b.top, th) if has_folds else None
-        self.vis_rows = vis
+        wrap = getattr(b, 'soft_wrap', False)
+        if wrap:
+            b.hscroll = 0
+        vis = editorx.visible_rows(b, b.top, th) if has_folds else list(range(b.top, min(n, b.top + th)))
+        rows = []
+        for li in vis:
+            if wrap:
+                for c1, c2 in self.wrap_segments(b.lines[li], tw):
+                    rows.append((li, c1, c2))
+                    if len(rows) >= th:
+                        break
+            else:
+                rows.append((li, 0, None))
+            if len(rows) >= th:
+                break
+        self.screen_rows = rows
+        self.vis_rows = [r[0] for r in rows] if (has_folds or wrap) else None
         extra = editorx.carets(b)
+        guides = self.view_opt('indent_guides') and b.lang is not None
+        unit = self.indent_unit(b) if guides else 4
+        depths = self.bracket_depths(b) if self.view_opt('rainbow') and b.lang and n < 20000 else None
+        bms = self._bm().get(b.path, {}) if b.path else {}
         for r in range(th):
-            li = (vis[r] if r < len(vis) else n) if vis is not None else b.top + r
             y = ty + r
             self.put(y, x0, ' ' * gw, gbg)
-            if li >= n:
+            if r >= len(rows):
                 continue
-            fe = editorx.folds(b).get(li) if has_folds else None
-            if fe is not None:
-                self.put(y, x0 + gw - 1, '▸', t.attr('accent', 'gutter_bg', 'b'))
-                self.click.append((y, x0 + gw - 1, x0 + gw, lambda li=li: self.fold_toggle(li)))
-            elif b.lang and b.lines[li].rstrip().endswith(('{', ':')) and editorx.foldable(b, li) is not None:
-                self.put(y, x0 + gw - 1, '▾', t.attr('line_no', 'gutter_bg'))
-                self.click.append((y, x0 + gw - 1, x0 + gw, lambda li=li: self.fold_toggle(li)))
+            li, c1, c2 = rows[r]
+            last_seg = c2 is None or c2 >= len(b.lines[li])
             is_cur = li == b.row
-            num = str(li + 1).rjust(gw - 5)
-            self.put(y, x0 + 3, num, t.attr('line_no_cur' if is_cur else 'line_no', 'gutter_bg'))
+            fe = editorx.folds(b).get(li) if has_folds else None
             ds = diag_by_line.get(li)
-            if b.claude_marks and li in b.claude_marks and b.claude_marks_version == b.version:
-                self.put(y, x0 + 2, '▌', t.attr('green', 'gutter_bg'))
-            elif li in vcs:
-                self.put(y, x0 + 2, '▎', t.attr('vcs_add' if vcs[li] == 'add' else 'vcs_mod', 'gutter_bg'))
-            elif li in vcs_del:
-                self.put(y, x0 + 2, '▔', t.attr('vcs_del', 'gutter_bg'))
             if ds:
                 ds = [d for d in ds if d.is_error or not (d.code == 'unnecessary' or UNUSED_DIAG.search(d.message))] or None
-            if li in run_rows:
-                self.put(y, x0 + 1, '▶', t.attr('green', 'gutter_bg', 'b'))
-                self.click.append((y, x0 + 1, x0 + 2, lambda tp=run_rows[li]: self.action_run() if tp == 'file' else
-                                   self.run_test_at(self.buf, tp[1]) if isinstance(tp, tuple) else self.run_type_from_gutter(tp)))
-            elif ds:
-                err = any(d.is_error for d in ds)
-                self.put(y, x0 + 1, '●' if err else '▲', t.attr('red' if err else 'warning', 'gutter_bg'))
-            if li in bps:
-                state = dbg.bp_state.get((b.path, li)) if dbg else None
-                mark = '○' if state == 'invalid' else ('◉' if bps[li] else '●')
-                self.put(y, x0, mark, t.attr('bp', 'gutter_bg', 'b'))
-            if li == exec_row:
-                self.put(y, x0, '➜', t.attr('yellow', 'gutter_bg', 'b'))
-            line_bg = 'exec_bg' if li == exec_row else ('bp_bg' if li in bps else None)
+            if c1 == 0:
+                if fe is not None:
+                    self.put(y, x0 + gw - 1, '▸', t.attr('accent', 'gutter_bg', 'b'))
+                    self.click.append((y, x0 + gw - 1, x0 + gw, lambda li=li: self.fold_toggle(li)))
+                elif b.lang and b.lines[li].rstrip().endswith(('{', ':')) and editorx.foldable(b, li) is not None:
+                    self.put(y, x0 + gw - 1, '▾', t.attr('line_no', 'gutter_bg'))
+                    self.click.append((y, x0 + gw - 1, x0 + gw, lambda li=li: self.fold_toggle(li)))
+                num = str(li + 1).rjust(gw - 5)
+                self.put(y, x0 + 3, num, t.attr('line_no_cur' if is_cur else 'line_no', 'gutter_bg'))
+                cm = self.coverage_mark(b, li)
+                if cm:
+                    self.put(y, x0 + 2, '▌', t.attr('cov_hit' if cm == 'hit' else 'cov_miss', 'gutter_bg'))
+                elif b.claude_marks and li in b.claude_marks and b.claude_marks_version == b.version:
+                    self.put(y, x0 + 2, '▌', t.attr('green', 'gutter_bg'))
+                elif li in vcs:
+                    self.put(y, x0 + 2, '▎', t.attr('vcs_add' if vcs[li] == 'add' else 'vcs_mod', 'gutter_bg'))
+                elif li in vcs_del:
+                    self.put(y, x0 + 2, '▔', t.attr('vcs_del', 'gutter_bg'))
+                if li in run_rows:
+                    self.put(y, x0 + 1, '▶', t.attr('green', 'gutter_bg', 'b'))
+                    self.click.append((y, x0 + 1, x0 + 2, lambda tp=run_rows[li]: self.action_run() if tp == 'file' else
+                                       self.run_test_at(self.buf, tp[1]) if isinstance(tp, tuple) else self.run_type_from_gutter(tp)))
+                elif li in bms:
+                    self.put(y, x0 + 1, bms[li] or '⚑', t.attr('bookmark', 'gutter_bg', 'b'))
+                elif ds:
+                    err = any(d.is_error for d in ds)
+                    self.put(y, x0 + 1, '●' if err else '▲', t.attr('red' if err else 'warning', 'gutter_bg'))
+                if li in bps:
+                    state = dbg.bp_state.get((b.path, li)) if dbg else None
+                    pr = bp_props.get((b.path, li), {})
+                    off = muted or not pr.get('enabled', True)
+                    mark = '○' if state == 'invalid' or off else ('◉' if bps[li] or pr else '●')
+                    self.put(y, x0, mark, t.attr('dim' if off else 'bp', 'gutter_bg', 'b'))
+                if li == exec_row:
+                    self.put(y, x0, '➜', t.attr('yellow', 'gutter_bg', 'b'))
+            line_bg = 'exec_bg' if li == exec_row else ('bp_bg' if li in bps and not muted and bp_props.get((b.path, li), {}).get('enabled', True) else None)
+            hints = () if wrap else self.inlay_hints(b, li)
             self.draw_text_line(b, li, y, tx, tw, is_cur, sel, match_by_line.get(li), ds, braces, line_bg=line_bg,
-                                fades=fades.get(li), usages=usage_rows.get(li))
-            if fe is not None:
-                endx = tx + vcol(b.lines[li], len(b.lines[li])) - b.hscroll + 1
+                                fades=fades.get(li), usages=usage_rows.get(li), hints=hints, seg=(c1, c2) if wrap else None,
+                                guide=unit if guides else 0, depth0=depths[li] if depths and li < len(depths) else None)
+            if fe is not None and last_seg:
+                endx = tx + self.disp_col(b, li, len(b.lines[li]), hints) - b.hscroll + 1
+                if wrap:
+                    endx = tx + vcol(b.lines[li], len(b.lines[li])) - vcol(b.lines[li], c1) + 1
                 tail = b.lines[fe].strip()
                 tail = tail if len(tail) <= 3 and tail else ''
                 label = ' … %s ' % tail if tail else ' … '
                 if endx < tx + tw - len(label):
                     self.put(y, max(tx, endx), label, t.attr('dim', 'header_bg'))
                     self.click.append((y, max(tx, endx), max(tx, endx) + len(label), lambda li=li: self.fold_toggle(li)))
-            if extra:
+            if extra and not wrap:
                 line = b.lines[li]
                 for a, cr, cc in extra:
                     if a is not None and a[0] == li == cr and a[1] != cc:
-                        c1, c2 = sorted((a[1], cc))
-                        sx = tx + vcol(line, c1) - b.hscroll
-                        seg = line[c1:c2]
+                        e1, e2 = sorted((a[1], cc))
+                        sx = tx + self.disp_col(b, li, e1, hints) - b.hscroll
+                        seg = line[e1:e2]
                         if sx < tx + tw:
                             self.put(y, max(tx, sx), seg[max(0, tx - sx):], t.attr('fg', 'selection'))
                     if cr == li:
-                        cx_ = tx + vcol(line, cc) - b.hscroll
+                        cx_ = tx + self.disp_col(b, li, cc, hints) - b.hscroll
                         if tx <= cx_ < tx + tw:
                             ch = line[cc] if cc < len(line) else ' '
                             self.put(y, cx_, ch if ch != '\t' else ' ', t.attr('bg', 'fg'))
-            if inline and exec_row - 40 <= li <= exec_row:
+            if inline and exec_row - 40 <= li <= exec_row and last_seg and not wrap:
                 self.draw_inline_values(b, li, y, tx, tw, inline)
+        # sticky lines: headers of the blocks around the first visible line
+        sticky = self.sticky_rows(b) if not self.findbar else []
+        for i, srow in enumerate(sticky):
+            y = ty + i
+            self.put(y, x0, ' ' * gw, t.attr('line_no', 'sticky_bg'))
+            self.put(y, x0 + 3, str(srow + 1).rjust(gw - 5), t.attr('line_no', 'sticky_bg'))
+            self.put(y, tx, ' ' * tw, t.attr('fg', 'sticky_bg'))
+            self.draw_text_line(b, srow, y, tx, tw, False, None, None, None, {}, line_bg='sticky_bg', hints=(), seg=None, guide=0,
+                                depth0=depths[srow] if depths and srow < len(depths) else None, keep_hscroll=False)
+            self.click.append((y, x0, tx + tw, lambda srow=srow: (self.nav_push(), b.move_to(srow, len(b.lines[srow]) - len(b.lines[srow].lstrip())),
+                                                                  setattr(self, 'follow_caret', True))))
+        if sticky:
+            self.put(ty + len(sticky), tx, '', t.attr('fg', 'bg'))
         self.draw_scrollbar(b, ty, x0 + w - 1, th, occ)
         # inspection widget
         errs = sum(1 for d in b.diags if d.is_error)
@@ -734,10 +809,20 @@ class App(ActionsMixin):
             elif self.analyzer and not self.analyzer.running and not self.analyzer.error and b.path in self.analyzed_paths():
                 self.put(ty, x0 + w - 4, ' ✓ ', t.attr('green', 'bg', 'b'))
         if self.focus == 'editor':
-            cy = ty + (vis.index(b.row) if vis is not None and b.row in vis else (b.row - b.top if vis is None else -1))
-            cx = tx + vcol(b.lines[b.row], b.col) - b.hscroll
-            if ty <= cy < ty + th and tx <= cx < tx + tw + 1:
-                cursor = (cy, cx)
+            for r, (li, c1, c2) in enumerate(rows):
+                if li != b.row:
+                    continue
+                line = b.lines[li]
+                if c2 is not None and not (c1 <= b.col < c2 or (b.col == c2 and c2 >= len(line))):
+                    continue
+                if c2 is not None:
+                    cx = tx + vcol(line, b.col) - vcol(line, c1)
+                else:
+                    cx = tx + self.disp_col(b, li, b.col) - b.hscroll
+                cy = ty + r
+                if r >= len(sticky) and tx <= cx < tx + tw + 1:
+                    cursor = (cy, cx)
+                break
         return cursor
 
     def analyzed_paths(self):
@@ -828,6 +913,25 @@ class App(ActionsMixin):
     def ensure_visible(self, b, th, tw):
         while editorx.hidden_by(b, b.row) is not None:
             editorx.expand(b, b.row)
+        if getattr(b, 'soft_wrap', False):
+            b.hscroll = 0
+            if b.row < b.top:
+                b.top = b.row
+                return
+            segs = self.wrap_segments(b.lines[b.row], tw)
+            k = next((i for i, (s0, e0) in enumerate(segs) if s0 <= b.col < e0), len(segs) - 1)
+            need, li, guard = k + 1, b.top, 0
+            vis = editorx.visible_rows(b, b.top, max(1, b.row - b.top + 1)) if editorx.folds(b) else range(b.top, b.row)
+            counts = [len(self.wrap_segments(b.lines[r], tw)) for r in vis if r < b.row]
+            need += sum(counts)
+            i = 0
+            while need > th and i < len(counts):
+                need -= counts[i]
+                i += 1
+            if i:
+                vis = list(vis)
+                b.top = vis[i] if i < len(vis) else b.row
+            return
         if b.row < b.top:
             b.top = b.row
         elif editorx.folds(b) and b.row > b.top:
@@ -839,7 +943,7 @@ class App(ActionsMixin):
                 b.top = max(0, t)
         elif b.row >= b.top + th:
             b.top = b.row - th + 1
-        vc = vcol(b.lines[b.row], b.col)
+        vc = self.disp_col(b, b.row, b.col)
         if vc < b.hscroll:
             b.hscroll = max(0, vc - 8)
         elif vc >= b.hscroll + tw:
@@ -933,7 +1037,8 @@ class App(ActionsMixin):
                 return line[s0:e0]
         return None
 
-    def draw_text_line(self, b, li, y, x, w, is_cur, sel, matches, diags, braces, line_bg=None, fades=None, usages=None):
+    def draw_text_line(self, b, li, y, x, w, is_cur, sel, matches, diags, braces, line_bg=None, fades=None, usages=None,
+                       hints=(), seg=None, guide=0, depth0=None, keep_hscroll=True):
         t = self.theme
         line = b.lines[li]
         n = len(line)
@@ -941,7 +1046,8 @@ class App(ActionsMixin):
         fg = ['fg'] * (n + 1)
         fl = [''] * (n + 1)
         bg = [base_bg] * (n + 1)
-        for s, e, k in b.hl.tokens(li):
+        toks = b.hl.tokens(li)
+        for s, e, k in toks:
             st = TOKSTYLE.get(k, ('fg', ''))
             f, f2 = st
             if k in ('comment', 'doc') and ('TODO' in line[s:e] or 'FIXME' in line[s:e]):
@@ -949,6 +1055,18 @@ class App(ActionsMixin):
             for i in range(s, min(e, n)):
                 fg[i] = f
                 fl[i] = f2
+        if depth0 is not None:
+            d = depth0
+            rb = ('rb1', 'rb2', 'rb3')
+            for s, e, k in toks:
+                if k == 'op' and s < n:
+                    ch = line[s]
+                    if ch in '([{':
+                        fg[s] = rb[d % 3]
+                        d += 1
+                    elif ch in ')]}':
+                        d = max(0, d - 1)
+                        fg[s] = rb[d % 3]
         if fades:
             for s0, e0 in fades:
                 for i in range(max(0, s0), min(e0, n)):
@@ -985,18 +1103,41 @@ class App(ActionsMixin):
             if r == li and c < n:
                 bg[c] = 'brace_bg' if ok else 'error_bg'
                 fl[c] = 'b'
-        left = b.hscroll
+        c_from, c_to = (seg[0], seg[1]) if seg else (0, n)
+        left = vcol(line, c_from) if seg else (b.hscroll if keep_hscroll else 0)
         v = 0
         sx_end = x + w
         run_text, run_attr, run_x = [], None, None
+        hint_at = {}
+        for hc, text, kind in hints or ():
+            hint_at.setdefault(min(hc, n), []).append(text)
+        hint_attr = t.attr('inlay_fg', 'inlay_bg', 'i')
 
         def flush():
             if run_text:
                 self.put(y, run_x, ''.join(run_text), run_attr)
+
+        def put_hint(text, v):
+            sx = x + v - left
+            hw = swidth(text)
+            if sx + hw <= x or sx >= sx_end:
+                return
+            if sx < x:
+                text = text[x - sx:]
+                sx = x
+            self.put(y, sx, clip(text, sx_end - sx), hint_attr)
         for i in range(n):
+            if hint_at and i in hint_at:
+                flush()
+                run_text, run_attr, run_x = [], None, None
+                for text in hint_at[i]:
+                    put_hint(text, v)
+                    v += swidth(text)
             ch = line[i]
             wdt = TAB - v % TAB if ch == '\t' else cw(ch)
-            if v + wdt <= left:
+            if i >= c_to:
+                break
+            if v + wdt <= left or i < c_from:
                 v += wdt
                 continue
             sx = x + v - left
@@ -1016,15 +1157,33 @@ class App(ActionsMixin):
                 run_text.append(disp)
             v += wdt
         flush()
+        if hint_at and n in hint_at and c_to >= n:
+            for text in hint_at[n]:
+                put_hint(text, v)
+                v += swidth(text)
+        if seg:
+            v = vcol(line, min(c_to, n)) + (0 if c_to < n else 0)
         endx = x + max(0, v - left)
+        if guide and not seg or (guide and seg and c_from == 0):
+            lead = self.guide_level(b, li)
+            k = guide
+            while k < lead:
+                gx = x + k - left
+                if x <= gx < sx_end:
+                    ci = col_from_vcol(line, k)
+                    if ci >= n or line[ci] in ' \t':
+                        gbg = bg[min(ci, n)] if ci <= n else base_bg
+                        if gbg != 'selection':
+                            self.put(y, gx, '│', t.attr('indent_guide', gbg))
+                k += guide
         if endx < sx_end:
-            eol_bg = bg[n]
+            eol_bg = bg[n] if c_to >= n else base_bg
             if eol_bg == 'selection':
                 self.put(y, endx, ' ', t.attr('fg', 'selection'))
                 endx += 1
-            if base_bg in ('cur_line', 'exec_bg', 'bp_bg') and endx < sx_end:
+            if base_bg in ('cur_line', 'exec_bg', 'bp_bg', 'sticky_bg') and endx < sx_end:
                 self.put(y, endx, ' ' * (sx_end - endx), t.attr('fg', base_bg))
-            if diags and n == 0 or (diags and any(d.col >= n for d in diags) and endx < sx_end):
+            if c_to >= n and (diags and n == 0 or (diags and any(d.col >= n for d in diags) and endx < sx_end)):
                 if any(d.is_error and d.col >= n for d in diags):
                     self.put(y, max(x, endx), ' ', t.attr('fg', 'error_bg'))
 
@@ -1639,6 +1798,7 @@ class App(ActionsMixin):
         }
         for key, idx in self.MENU_KEYS.items():
             km[key] = (lambda i=idx: self.open_menu(i))
+        km.update(self.extra_keys())
         for key, fn in self.custom_key_actions().items():
             km[key] = fn
         if self.focus == 'bottom' and self.bottom_tab == 'Terminal':
@@ -1808,6 +1968,15 @@ class App(ActionsMixin):
         B5 = curses.BUTTON5_PRESSED
         press = bstate & (curses.BUTTON1_PRESSED | curses.BUTTON1_CLICKED)
         dbl = bstate & curses.BUTTON1_DOUBLE_CLICKED
+        if bstate & curses.HOVER:
+            if self.project and not self.popups:
+                self.on_hover(y, x)
+            return
+        self.hover = None
+        if bstate & curses.BUTTON3_PRESSED and self.project and not self.popups:
+            self.completion = None
+            self.context_menu(y, x)
+            return
         if self.popups:
             self.popups[-1].mouse(self, y, x, bstate)
             self.popups = [p for p in self.popups if not p.done]
@@ -1847,6 +2016,8 @@ class App(ActionsMixin):
         if motion and self.mouse_down:
             if self.mouse_down[0] == 'editor':
                 self.editor_click(y, x, drag=True)
+            elif self.mouse_down[0] == 'column':
+                self.column_drag(y, x)
             elif self.mouse_down[0] == 'split':
                 self.project_w = max(16, min(self.W - 30, x))
             elif self.mouse_down[0] == 'hsplit':
@@ -1892,8 +2063,8 @@ class App(ActionsMixin):
             self.focus = 'editor'
             ty, tx, th, tw = self.text_rect
             if self.buf and x < tx and ty <= y < ty + th and x != ex + 1:
-                vis = getattr(self, 'vis_rows', None)
-                row = (vis[y - ty] if y - ty < len(vis) else len(self.buf.lines)) if vis else self.buf.top + (y - ty)
+                rows = getattr(self, 'screen_rows', None)
+                row = (rows[y - ty][0] if y - ty < len(rows) else len(self.buf.lines)) if rows else self.buf.top + (y - ty)
                 if row < len(self.buf.lines):
                     self.toggle_breakpoint(row)
                 return
@@ -1907,6 +2078,8 @@ class App(ActionsMixin):
                 self.select_word()
             elif ctrl:
                 self.goto_declaration()
+            elif alt and not shift and self.buf:
+                self.column_start(y, x)
             else:
                 self.mouse_down = ('editor',)
             return
@@ -1946,16 +2119,9 @@ class App(ActionsMixin):
         if not b:
             return
         ty, tx, th, tw = self.text_rect
-        vis = getattr(self, 'vis_rows', None)
-        if vis:
-            r = vis[max(0, min(y - ty, len(vis) - 1))]
-        else:
-            r = b.top + max(0, min(y - ty, th - 1))
-        r = max(0, min(r, len(b.lines) - 1))
+        r, c = self.screen_to_pos(y, max(x, tx))
         if x < tx:
             c = 0
-        else:
-            c = col_from_vcol(b.lines[r], x - tx + b.hscroll)
         self.completion = None
         if drag:
             if b.anchor is None:

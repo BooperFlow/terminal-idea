@@ -23,6 +23,7 @@ REPORT_MOUSE_POSITION = 0x10000000
 BUTTON_SHIFT = 0x4000000
 BUTTON_CTRL = 0x1000000
 BUTTON_ALT = 0x8000000
+HOVER = 0x20000000          # mouse moved without a button pressed (any-motion tracking)
 
 
 class Mouse:
@@ -140,6 +141,8 @@ class Decoder:
             return self._coded(int(params[2]), _mods(params[1]))
         if final == 'Z':
             return 'S-Tab'
+        if not params and final in 'IO':
+            return 'FocusIn' if final == 'I' else 'FocusOut'
         mods = _mods(params[1]) if len(params) > 1 else ''
         if final == '~':
             base = _TILDE.get(params[0] if params else '')
@@ -188,7 +191,9 @@ class Decoder:
         if base == 65:
             return Mouse(x, y, BUTTON5_PRESSED | mod)
         if motion:
-            return Mouse(x, y, REPORT_MOUSE_POSITION | mod) if self.button_down else None
+            if self.button_down:
+                return Mouse(x, y, REPORT_MOUSE_POSITION | mod)
+            return Mouse(x, y, HOVER | mod) if base == 3 else None
         if base == 2:
             return Mouse(x, y, BUTTON3_PRESSED | mod) if press else None
         if base != 0:
@@ -211,12 +216,13 @@ class Decoder:
 SETUP = ('\x1b[?1049h'      # alternate screen
          '\x1b[22;0t'       # save window title
          '\x1b]0;Terminal IDEA\x07'
-         '\x1b[?1002h\x1b[?1006h'   # mouse: button events + drag, SGR coordinates
+         '\x1b[?1003h\x1b[?1006h'   # mouse: buttons, drag and hover, SGR coordinates
+         '\x1b[?1004h'      # focus in/out events (autosave when the terminal loses focus)
          '\x1b[?2004h'      # bracketed paste
          '\x1b[>4;1m'       # modifyOtherKeys: lets Ctrl+Shift+letter through where supported
          '\x1b[6 q'         # bar cursor
          '\x1b[?25l\x1b[2J')
-RESTORE = ('\x1b[?2004l\x1b[?1006l\x1b[?1002l\x1b[>4;0m\x1b[0 q\x1b[0m\x1b[?25h'
+RESTORE = ('\x1b[?2004l\x1b[?1004l\x1b[?1006l\x1b[?1003l\x1b[?1002l\x1b[>4;0m\x1b[0 q\x1b[0m\x1b[?25h'
            '\x1b[?1049l\x1b[23;0t')
 
 

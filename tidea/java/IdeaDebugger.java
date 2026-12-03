@@ -27,6 +27,12 @@ public class IdeaDebugger {
     static MethodExitRequest karelRequest;
     static final Set<String> KAREL_COMMANDS = Set.of("moveForward", "turnLeft", "turnRight", "turnAround",
             "pickBeeper", "dropBeeper", "openWorld", "move", "putBeeper");
+    // coverage mode: SUSPEND_NONE breakpoints on every line of the project's classes, removed after the first hit
+    static volatile boolean coverage;
+    static final Map<String, Set<Integer>> covLines = new ConcurrentHashMap<>();
+    static final Map<String, Set<Integer>> covHits = new ConcurrentHashMap<>();
+    static final List<String> covClasses = new ArrayList<>();
+    static final Set<ReferenceType> instrumented = ConcurrentHashMap.newKeySet();
     static final String[] STEP_EXCLUDES = {"java.*", "javax.*", "sun.*", "jdk.*", "com.sun.*", "kotlin.*"};
 
     static final class Bp {
@@ -162,6 +168,7 @@ public class IdeaDebugger {
                 rows.add(varRow(p[4], v == null ? "null" : v.type().name(), v, t));
             }
             case "KARELTRACE" -> karelTrace(p[2].equals("1"));
+            case "COVER" -> cover(p[2]);
             case "STOP" -> { try { vm.exit(1); } catch (Exception e) { /* already gone */ } }
             case "QUIT" -> { try { vm.dispose(); } catch (Exception e) { /* ignore */ } }
             default -> rows.add(new String[]{"X", "unknown command " + cmd});
@@ -216,6 +223,56 @@ public class IdeaDebugger {
             exceptionRequest.setSuspendPolicy(EventRequest.SUSPEND_ALL);
             exceptionRequest.enable();
         }
+    }
+
+    static void cover(String classes) {
+        coverage = true;
+        EventRequestManager m = vm.eventRequestManager();
+        for (String c : classes.split(",")) {
+            if (c.isEmpty()) continue;
+            covClasses.add(c);
+            for (String f : new String[]{c, c + "$*"}) {
+                ClassPrepareRequest r = m.createClassPrepareRequest();
+                r.addClassFilter(f);
+                r.setSuspendPolicy(EventRequest.SUSPEND_EVENT_THREAD);
+                r.enable();
+            }
+        }
+        for (ReferenceType t : vm.allClasses()) if (covered(t.name())) instrument(t);
+    }
+
+    static boolean covered(String n) {
+        for (String c : covClasses) if (n.equals(c) || n.startsWith(c + "$")) return true;
+        return false;
+    }
+
+    static void instrument(ReferenceType t) {
+        if (!instrumented.add(t)) return;
+        try {
+            Map<Integer, Location> first = new TreeMap<>();
+            for (Location l : t.allLineLocations()) first.putIfAbsent(l.lineNumber(), l);
+            for (Location l : first.values()) {
+                String sp;
+                try { sp = l.sourcePath(); } catch (AbsentInformationException e) { continue; }
+                covLines.computeIfAbsent(sp, k -> ConcurrentHashMap.newKeySet()).add(l.lineNumber());
+                BreakpointRequest r = vm.eventRequestManager().createBreakpointRequest(l);
+                r.setSuspendPolicy(EventRequest.SUSPEND_NONE);
+                r.putProperty("covsrc", sp);
+                r.enable();
+            }
+        } catch (AbsentInformationException | ClassNotPreparedException e) { /* no line info */ }
+    }
+
+    static void dumpCoverage() {
+        if (!coverage) return;
+        coverage = false;
+        for (Map.Entry<String, Set<Integer>> e : covLines.entrySet()) {
+            StringBuilder a = new StringBuilder(), b = new StringBuilder();
+            for (int n : new TreeSet<>(e.getValue())) a.append(a.length() > 0 ? "," : "").append(n);
+            for (int n : new TreeSet<>(covHits.getOrDefault(e.getKey(), Set.of()))) b.append(b.length() > 0 ? "," : "").append(n);
+            event("COV", e.getKey(), a.toString(), b.toString());
+        }
+        event("COVDONE");
     }
 
     /** Record Karel's world after every command (karel.Karel with a static "state" field that has toMap()). */
@@ -360,6 +417,7 @@ public class IdeaDebugger {
                         event("STARTED");
                     } else if (e instanceof ClassPrepareEvent cpe) {
                         ReferenceType t = cpe.referenceType();
+                        if (coverage && covered(t.name())) instrument(t);
                         for (Bp bp : breakpoints.values()) {
                             if (matches(t, bp.file, bp.pkg) && bp.requests.stream().noneMatch(r -> r.location().declaringType().equals(t))) {
                                 boolean before = bp.verified;
@@ -368,6 +426,12 @@ public class IdeaDebugger {
                             }
                         }
                     } else if (e instanceof BreakpointEvent be) {
+                        Object cs = be.request().getProperty("covsrc");
+                        if (cs != null) {
+                            covHits.computeIfAbsent((String) cs, k -> ConcurrentHashMap.newKeySet()).add(be.location().lineNumber());
+                            try { vm.eventRequestManager().deleteEventRequest(be.request()); } catch (Exception ex) { /* gone */ }
+                            continue;
+                        }
                         Bp bp = (Bp) be.request().getProperty("bp");
                         if (be.request() == runToRequest) {
                             vm.eventRequestManager().deleteEventRequest(runToRequest);
@@ -401,6 +465,7 @@ public class IdeaDebugger {
                     } else if (e instanceof MethodExitEvent me) {
                         karelEvent(me);
                     } else if (e instanceof VMDeathEvent || e instanceof VMDisconnectEvent) {
+                        dumpCoverage();
                         event("TERMINATED");
                         return;
                     }
@@ -408,6 +473,7 @@ public class IdeaDebugger {
                 if (resume) set.resume();
             }
         } catch (InterruptedException | VMDisconnectedException ex) {
+            dumpCoverage();
             event("TERMINATED");
         }
     }

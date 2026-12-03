@@ -374,3 +374,31 @@ def project_sessions(cwd, limit=20):
             out.append({'id': os.path.basename(f)[:-6], 'mtime': os.path.getmtime(f), 'title': title or '(untitled)',
                         'history': history})
     return out
+
+
+def oneshot(prompt, cwd, on_done, timeout=240):
+    """Ask Claude once (no session, read-only tools) on a worker thread; on_done(text, error) runs there."""
+    exe = find_claude()
+    if not exe:
+        on_done('', INSTALL_HINT)
+        return
+
+    def work():
+        env = dict(os.environ)
+        env.pop('ANTHROPIC_API_KEY', None)   # the user's Claude subscription login, not an API key
+        cmd = [exe, '-p', '--output-format', 'text', '--allowedTools', 'Read,Grep,Glob', '--permission-mode', 'default']
+        try:
+            r = subprocess.run(cmd, input=prompt.encode('utf-8'), capture_output=True, cwd=cwd, env=env, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            on_done('', 'no answer within %d s' % timeout)
+            return
+        except OSError as e:
+            on_done('', str(e))
+            return
+        out = r.stdout.decode('utf-8', 'replace')
+        if r.returncode != 0 and not out.strip():
+            err = r.stderr.decode('utf-8', 'replace').strip().splitlines()
+            on_done('', (err[-1] if err else 'exit code %d' % r.returncode) + ' (not logged in? Alt+Shift+A → /login)')
+            return
+        on_done(out, '')
+    threading.Thread(target=work, daemon=True).start()
