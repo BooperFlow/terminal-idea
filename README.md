@@ -30,7 +30,7 @@ wget https://github.com/BooperFlow/terminal-idea/releases/latest/download/termin
 sudo apt install ./terminal-idea_all.deb
 ```
 
-Java, Python, C, C++ and assembly work right away. More languages: `tidea --install-languages rust,go,javascript,kotlin`.
+Java, Python, C, C++ and assembly work right away; the others are [one command away](#languages).
 
 **Other Linux** (an AppImage with everything inside; for ARM take `aarch64`):
 
@@ -45,6 +45,28 @@ chmod +x Terminal_IDEA-x86_64.AppImage && ./Terminal_IDEA-x86_64.AppImage --inst
 brew tap booperflow/terminal-idea https://github.com/BooperFlow/terminal-idea
 brew install terminal-idea
 ```
+
+## Languages
+
+Terminal IDEA uses the compilers and runtimes installed on your computer. To add the missing ones, list them in one command:
+
+```sh
+tidea --install-languages rust,go,javascript,kotlin
+```
+
+| Language | Name in the command | On Debian and Ubuntu |
+|---|---|---|
+| Java | `java` | comes with the IDE |
+| Python | `python` | comes with the IDE |
+| C, C++ | `cpp` | comes with the IDE |
+| Assembly (NASM, GNU as) | `asm` | comes with the IDE |
+| Rust | `rust` | run the command |
+| Go | `go` | run the command |
+| JavaScript, TypeScript | `javascript` | run the command |
+| Kotlin | `kotlin` | run the command |
+
+On Windows the setup program offers all of them. What is already installed is skipped.
+The command uses `apt` on Debian and Ubuntu, `winget` on Windows and Homebrew on macOS; on other systems it shows where to download each language.
 
 ## Start
 
@@ -62,9 +84,7 @@ tidea src/Main.java    # open a file
 | Ctrl+K | Commit | Shift+F6 | Rename |
 | F10 | Menu | F1 | All shortcuts |
 
-Compilers and runtimes (a JDK, gcc, Python, Node.js, Go, Rust…) are the ones installed on your computer.
 Every feature is described in the [full guide (in Russian)](README.ru.md); what changed is in the [changelog](CHANGELOG.md).
-to install other languages, type tidea --install-languages rust,go,javascript,kotlin in your terminal.
 
 ## Development
 
