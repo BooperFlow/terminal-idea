@@ -1,4 +1,4 @@
-"""Darcula-like color theme mapped onto the terminal's 256-color palette."""
+"""Color themes (Darcula, IntelliJ Light, High Contrast) mapped onto truecolor / 256 / 16-color terminals."""
 
 DARCULA = {
     'bg': '#2B2B2B', 'fg': '#A9B7C6',
@@ -20,6 +20,43 @@ DARCULA = {
     'tab_active_bg': '#4E5254', 'tab_bg': '#3C3F41', 'stdin': '#5FB760', 'link': '#589DF6',
     'white': '#FFFFFF', 'black': '#000000', 'status_bg': '#3C3F41',
 }
+
+LIGHT = dict(DARCULA, **{
+    'bg': '#FFFFFF', 'fg': '#080808',
+    'gutter_bg': '#F5F5F5', 'line_no': '#ADADAD', 'line_no_cur': '#404040',
+    'cur_line': '#F5F8FE', 'selection': '#A6D2FF',
+    'panel_bg': '#F2F2F2', 'panel_fg': '#202020', 'panel_sel': '#D4E2FF', 'panel_sel_inactive': '#E4E4E4',
+    'header_bg': '#E6E6E6', 'border': '#C9C9C9', 'dim': '#7A7A7A', 'bright': '#000000',
+    'keyword': '#0033B3', 'string': '#067D17', 'number': '#1750EB', 'comment': '#8C8C8C',
+    'doc': '#8C8C8C', 'annotation': '#9E880D', 'method_decl': '#00627A', 'constant': '#871094',
+    'todo': '#008DDE', 'escape': '#0037A6', 'builtin': '#000080',
+    'exec_bg': '#C5D8F5', 'bp_bg': '#FAE3E3', 'bp': '#DB5C5C', 'inline_val': '#6E7A87',
+    'usage_bg': '#E5F2E5', 'usage_mark': '#5FA35F',
+    'diff_add_bg': '#D7F0D9', 'diff_del_bg': '#F5D5D5', 'vcs_add': '#5FA35F', 'vcs_mod': '#4B83CD', 'vcs_del': '#9A9A9A',
+    'blame': '#808080',
+    'error': '#E03030', 'error_bg': '#F7D4D4', 'warning': '#B08000', 'warning_bg': '#F6EBBC',
+    'brace_bg': '#99CCFF', 'search_bg': '#FFE48A', 'search_cur_bg': '#F5B731',
+    'accent': '#3574F0', 'green': '#2E8B2E', 'red': '#C9302C', 'blue': '#2F65CA', 'yellow': '#9E7A00',
+    'popup_bg': '#FFFFFF', 'popup_sel': '#D4E2FF', 'popup_border': '#B0B0B0', 'match': '#0033B3',
+    'tab_active_bg': '#FFFFFF', 'tab_bg': '#ECECEC', 'stdin': '#2E8B2E', 'link': '#2F65CA',
+    'status_bg': '#ECECEC',
+})
+
+HIGH_CONTRAST = dict(DARCULA, **{
+    'bg': '#000000', 'fg': '#FFFFFF',
+    'gutter_bg': '#000000', 'line_no': '#C0C0C0', 'line_no_cur': '#FFFFFF',
+    'cur_line': '#1A1A1A', 'selection': '#1D5AFF',
+    'panel_bg': '#000000', 'panel_fg': '#FFFFFF', 'panel_sel': '#1D5AFF', 'panel_sel_inactive': '#333333',
+    'header_bg': '#202020', 'border': '#FFFFFF', 'dim': '#D0D0D0', 'bright': '#FFFFFF',
+    'keyword': '#FFA500', 'string': '#7CFC00', 'number': '#66CCFF', 'comment': '#B0B0B0',
+    'doc': '#7CFC00', 'annotation': '#FFFF00', 'method_decl': '#FFD700', 'constant': '#FF80FF',
+    'builtin': '#99AAFF', 'inline_val': '#C0C0C0',
+    'error': '#FF4040', 'error_bg': '#600000', 'warning': '#FFD700', 'warning_bg': '#404000',
+    'popup_bg': '#000000', 'popup_sel': '#1D5AFF', 'popup_border': '#FFFFFF',
+    'tab_active_bg': '#1D5AFF', 'tab_bg': '#000000', 'status_bg': '#000000',
+})
+
+THEMES = {'Darcula': DARCULA, 'IntelliJ Light': LIGHT, 'High Contrast': HIGH_CONTRAST}
 
 _BASIC = [(0, 0, 0), (205, 0, 0), (0, 205, 0), (205, 205, 0), (0, 0, 238), (205, 0, 205), (0, 205, 205), (229, 229, 229)]
 _LEVELS = [0, 95, 135, 175, 215, 255]

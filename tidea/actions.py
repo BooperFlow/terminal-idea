@@ -8,7 +8,7 @@ import time
 
 import threading
 
-from . import codegen, javaparse, updater, __version__
+from . import codegen, javaparse, updater, __version__, editorx
 from .buffer import Buffer
 from .codeinsight import Intel, LIVE_TEMPLATES, POSTFIX, backward_expr, class_name
 from .highlight import tokenize, NORMAL, KEYWORDS
@@ -123,7 +123,15 @@ class ActionsMixin:
             how = ' Install it: sudo apt install openjdk-%d-jdk-headless openjdk-%d-jre' % (level, level) if shutil.which('apt') else ''
             self.status('Project needs Java %d but only Java %d was found.%s' % (level, chosen['major'], how), error=True)
 
+    def set_theme(self, name):
+        from .theme import THEMES, Theme
+        self.theme = Theme(THEMES.get(name, THEMES['Darcula']))
+        self.screen.theme = self.theme
+        self.screen.invalidate()
+        self.resync_terminal()
+
     def settings_dialog(self):
+        from .theme import THEMES
         from .languages import LANG_NAMES, set_python, python_exe
         p = self.project
         if not p:
@@ -139,7 +147,9 @@ class ActionsMixin:
                   Field('Python interpreter (empty = system python3):', cfg.get('python', '')),
                   Field('Extra C/C++ compiler flags:', cfg.get('cflags', '')),
                   Field('Java preview features (--enable-preview):', choices=['on', 'off']),
-                  Field('Updates:', choices=['ask before installing', 'install automatically', 'do not check'])]
+                  Field('Updates:', choices=['ask before installing', 'install automatically', 'do not check']),
+                  Field('Theme:', choices=list(THEMES))]
+        fields[7].choice = list(THEMES).index(st.get('theme', 'Darcula')) if st.get('theme', 'Darcula') in THEMES else 0
         fields[0].choice = langs.index(cur_lang)
         fields[1].choice = cstds.index(cfg['cstd']) if cfg.get('cstd') in cstds else 0
         fields[2].choice = cxxstds.index(cfg['cxxstd']) if cfg.get('cxxstd') in cxxstds else 0
@@ -147,7 +157,7 @@ class ActionsMixin:
         fields[6].choice = modes.index(st['update_mode'])
 
         def ok(vals):
-            lang, cstd, cxxstd, py, cflags, preview, upd = vals
+            lang, cstd, cxxstd, py, cflags, preview, upd, theme = vals
             if py.strip() and not os.path.isfile(os.path.expanduser(py.strip())):
                 return 'Python interpreter not found: %s' % py
             old = (cfg.get('lang'), cfg.get('preview', True))
@@ -160,14 +170,17 @@ class ActionsMixin:
             set_python(cfg['python'])
             s2 = updater.settings()
             s2['update_mode'] = modes[['ask before installing', 'install automatically', 'do not check'].index(upd)]
+            s2['theme'] = theme
             updater.save_settings(s2)
+            self.set_theme(theme)
             if old != (cfg['lang'], cfg['preview']):
                 self.restart_services()
             elif self.analyzer:
                 self.analyzer.schedule(0.2)
             self.status('Settings saved: %s project%s' % (lang, ', Python: ' + (python_exe() or '?') if cfg['lang'] == 'python' else ''))
         self.popups.append(InputDialog('Settings — %s' % p.name, fields, ok, width=72,
-                                       buttons=[('Java SDK… Ctrl+J', 'C-j', lambda d: self.project_sdk_popup())],
+                                       buttons=[('Java SDK… Ctrl+J', 'C-j', lambda d: self.project_sdk_popup()),
+                                                ('Keymap… Ctrl+K', 'C-k', lambda d: self.keymap_dialog())],
                                        hint='Language decides templates, build and the default run target; files keep their own syntax.'))
 
     def project_sdk_popup(self):
@@ -486,7 +499,7 @@ class ActionsMixin:
         if enc != 'utf-8':
             self.status('%s is %s; it will be converted to UTF-8 when saved' % (os.path.basename(path), enc), error=True)
         b = Buffer(path, text, enc)
-        b.line_shift_hook = lambda row, delta, b=b: self.shift_breakpoints(b.path, row, delta)
+        b.line_shift_hook = lambda row, delta, b=b: (self.shift_breakpoints(b.path, row, delta), editorx.shift_folds(b, row, delta))
         return b
 
     def open_file(self, path, row=None, col=None, focus=True, push=True):
@@ -520,6 +533,55 @@ class ActionsMixin:
             self.focus = 'editor'
         self.completion = None
         return b
+
+    # ---------------------------------------------------------------- split editor
+    @staticmethod
+    def _view(b):
+        return {'top': b.top, 'row': b.row, 'col': b.col, 'hscroll': b.hscroll, 'anchor': b.anchor}
+
+    @staticmethod
+    def _apply_view(b, v):
+        b.top, b.row, b.col, b.hscroll, b.anchor = v['top'], v['row'], v['col'], v['hscroll'], v['anchor']
+        b.clamp()
+        b.top = max(0, min(b.top, len(b.lines) - 1))
+
+    def split_editor(self):
+        """Two editor panes side by side (the other pane starts with the same file)."""
+        b = self.buf
+        if not b:
+            return
+        if getattr(self, 'split', None):
+            self.split_swap()
+            return
+        self.split = {'buf': b, 'state': self._view(b)}
+        self.status('Editor split: click a pane or press Alt+\\ to switch; View > Unsplit Editor closes it')
+
+    def unsplit_editor(self):
+        self.split = None
+
+    def split_swap(self):
+        sp = getattr(self, 'split', None)
+        if not sp:
+            return
+        if sp['buf'] not in self.buffers:
+            self.split = None
+            return
+        a = self.buf
+        a_state = self._view(a)
+        self.cur = self.buffers.index(sp['buf'])
+        self._apply_view(sp['buf'], sp['state'])
+        sp['buf'], sp['state'] = a, a_state
+        sp['left'] = not sp.get('left', False)
+        self.focus = 'editor'
+        self.completion = None
+
+    def move_tab(self, i, j):
+        """Reorder editor tabs (Alt+Shift+Left/Right or drag with the mouse)."""
+        if not self.buffers or not (0 <= i < len(self.buffers)) or not (0 <= j < len(self.buffers)) or i == j:
+            return
+        b = self.buffers.pop(i)
+        self.buffers.insert(j, b)
+        self.cur = j
 
     def switch_tab(self, i):
         if not self.buffers:
@@ -669,15 +731,80 @@ class ActionsMixin:
             self.project.expanded.add(path)
 
     # ================================================================ menus
+    # ---------------------------------------------------------------- keymap
+    def keymap_overrides(self):
+        """{'Menu > Item': 'Ctrl+Shift+X'} from keymap.json (global)."""
+        from .project import CONFIG_HOME, load_json
+        cache = getattr(self, '_keymap_cache', None)
+        path = os.path.join(CONFIG_HOME, 'keymap.json')
+        try:
+            mt = os.path.getmtime(path)
+        except OSError:
+            mt = None
+        if cache is None or cache[0] != mt:
+            self._keymap_cache = cache = (mt, load_json(path, {}) if mt else {})
+        return cache[1]
+
+    def custom_key_actions(self):
+        res = {}
+        over = self.keymap_overrides()
+        if not over:
+            return res
+        for title, items in self.menus_base():
+            for it in items:
+                if it and ('%s > %s' % (title, it[0])) in over:
+                    k = human_to_key(over['%s > %s' % (title, it[0])])
+                    if k:
+                        res[k] = it[2]
+        return res
+
+    def keymap_dialog(self):
+        from .project import CONFIG_HOME, save_json
+        over = dict(self.keymap_overrides())
+        items = []
+        for title, entries in self.menus_base():
+            for it in entries:
+                if it:
+                    name = '%s > %s' % (title, it[0])
+                    items.append(ListItem(name, over.get(name, it[1]) + (' (custom)' if name in over else ''), name, 'action'))
+
+        def pick(it):
+            def ok(vals):
+                v = vals[0].strip()
+                if v and not human_to_key(v):
+                    return 'Use e.g. Ctrl+Shift+K, Alt+F7, F6, Ctrl+Alt+L'
+                if v:
+                    over[it.value] = v
+                else:
+                    over.pop(it.value, None)
+                save_json(os.path.join(CONFIG_HOME, 'keymap.json'), over)
+                self._keymap_cache = None
+                self.status('Keymap: %s → %s' % (it.value, v or 'default'))
+            self.popups.append(InputDialog('Shortcut for %s' % it.value, [Field('Shortcut (empty = default):', over.get(it.value, ''))],
+                                           ok, width=70, hint='Saved to %s' % shorten_home(os.path.join(CONFIG_HOME, 'keymap.json'))))
+        self.popups.append(ListPopup('Keymap — Enter changes a shortcut', items, pick, width=90))
+
     def menus(self):
+        """Menus with shortcuts from keymap.json."""
+        over = self.keymap_overrides()
+        if not over:
+            return self.menus_base()
+        res = []
+        for title, items in self.menus_base():
+            res.append((title, [(it[0], over.get('%s > %s' % (title, it[0]), it[1]), it[2]) + tuple(it[3:]) if it else it for it in items]))
+        return res
+
+    def menus_base(self):
         return [
             ('File', [('New Project…', '', self.new_project_dialog), ('New Java Class…', 'Alt+Insert', self.new_class_dialog),
                       ('New File…', '', self.new_file_dialog), ('New Package / Directory…', '', self.new_dir_dialog), None,
                       ('Open Project…', '', self.open_project_dialog), ('Recent Projects…', '', self.recent_projects_popup), None,
                       ('Settings…', 'Ctrl+Alt+S', self.settings_dialog),
-                      ('Local History…', 'Alt+Shift+H', self.local_history),
+                      ('Local History…', 'Alt+Shift+H', self.local_history), ('Keymap…', '', self.keymap_dialog),
                       ('Project SDK (Java version)…', '', self.project_sdk_popup), None,
                       ('Save All', 'Ctrl+S', self.save_all), ('Reload from Disk', '', self.reload_from_disk),
+                      ('Move Tab Left', 'Alt+Shift+Left', lambda: self.move_tab(self.cur, self.cur - 1)),
+                      ('Move Tab Right', 'Alt+Shift+Right', lambda: self.move_tab(self.cur, self.cur + 1)),
                       ('Close Tab', 'Ctrl+F4', lambda: self.close_tab(self.cur)), None, ('Exit', 'Ctrl+Q (outside code)', self.action_exit)]),
             ('Edit', [('Undo', 'Ctrl+Z', lambda: self.edit('undo')), ('Redo', 'Alt+Shift+Z', lambda: self.edit('redo')), None,
                       ('Cut', 'Ctrl+X', self.cut), ('Copy', 'Ctrl+C', self.copy), ('Paste', 'Ctrl+V', self.paste),
@@ -689,7 +816,9 @@ class ActionsMixin:
                       ('Move Line Up', 'Alt+Shift+Up', lambda: self.edit('move_lines', -1)),
                       ('Move Line Down', 'Alt+Shift+Down', lambda: self.edit('move_lines', 1)),
                       ('Extend Selection', 'Ctrl+W', lambda: self.edit('extend_selection'))]),
-            ('View', [('Project', 'Alt+1', self.toggle_project), ('Run', 'Alt+4', lambda: self.toggle_bottom('Run')),
+            ('View', [('Split Editor Right', 'Ctrl+Alt+\\', self.split_editor), ('Unsplit Editor', '', self.unsplit_editor),
+                      ('Switch Editor Pane', 'Alt+\\', self.split_swap), None,
+                      ('Project', 'Alt+1', self.toggle_project), ('Run', 'Alt+4', lambda: self.toggle_bottom('Run')),
                       ('Problems', 'Alt+6', lambda: self.toggle_bottom('Problems')), ('Build', 'Alt+0', lambda: self.toggle_bottom('Build')),
                       ('Find', 'Alt+3', lambda: self.toggle_bottom('Find')), ('TODO', 'Alt+2', lambda: self.toggle_bottom('TODO')),
                       ('Terminal', 'Alt+F12 / Alt+T', lambda: self.toggle_bottom('Terminal')),
@@ -715,6 +844,11 @@ class ActionsMixin:
                       ('Comment with Line Comment', 'Ctrl+/', lambda: self.edit('toggle_comment')), None,
                       ('Rename…', 'Shift+F6', self.rename), ('Find Usages', 'Alt+F7', self.find_usages),
                       ('Quick Documentation', 'Ctrl+Q', self.quick_doc), ('Parameter Info', 'Ctrl+P', self.parameter_info), None,
+                      ('Collapse Block', 'Alt+-', lambda: self.editor_key('M--')), ('Expand Block', 'Alt+=', lambda: self.editor_key('M-=')),
+                      ('Collapse All', 'Alt+Shift+-', lambda: self.editor_key('M-_')), ('Expand All', 'Alt+Shift+=', lambda: self.editor_key('M-+')),
+                      ('Add Caret at Next Occurrence', 'Alt+J', lambda: self.editor_key('M-j')),
+                      ('Unselect Occurrence', 'Alt+Shift+J', lambda: self.editor_key('M-S-j')),
+                      ('Select All Occurrences', 'Ctrl+Alt+Shift+J', lambda: self.editor_key('C-M-S-j')), None,
                       ('Ask Claude…', 'Alt+A', self.ask_claude),
                       ('Explain Code with Claude', '', lambda: self.ask_claude('Explain this code: what does it do, step by step?')),
                       ('Find Bugs with Claude', '', lambda: self.ask_claude('Review this code: find bugs and risky places, and suggest fixes.')),
@@ -772,6 +906,86 @@ class ActionsMixin:
         self.follow_caret = True
 
     def editor_key(self, k):
+        """Multiple carets and folding around the single-caret editor."""
+        b = self.buf
+        if b is None:
+            return self.editor_key_single(k)
+        multi = editorx.carets(b)
+        if k in ('M-j',):
+            self.status(editorx.add_next_occurrence(b) or '%d carets' % (len(editorx.carets(b)) + 1))
+            return
+        if k in ('M-S-j',):
+            if not editorx.remove_last(b):
+                b.anchor = None
+            return
+        if k == 'C-M-S-j':
+            self.status(editorx.select_all_occurrences(b) or '%d carets' % (len(editorx.carets(b)) + 1))
+            return
+        if multi:
+            if k == 'Esc':
+                b.carets = []
+                b.anchor = None
+                return
+            ops = {'Backspace': lambda x: x.backspace() if (x.anchor or x.col > 0) else None,
+                   'Del': lambda x: x.delete() if (x.anchor or x.col < len(x.lines[x.row])) else None,
+                   'Left': lambda x: x.left(), 'Right': lambda x: x.right(), 'Home': lambda x: x.home(), 'End': lambda x: x.end(),
+                   'S-Left': lambda x: x.left(True), 'S-Right': lambda x: x.right(True), 'S-Home': lambda x: x.home(True),
+                   'S-End': lambda x: x.end(True), 'C-Left': lambda x: x.word_left(), 'C-Right': lambda x: x.word_right(),
+                   'C-S-Left': lambda x: x.word_left(True), 'C-S-Right': lambda x: x.word_right(True),
+                   'Up': lambda x: x.vertical(-1), 'Down': lambda x: x.vertical(1)}
+            if isinstance(k, str) and len(k) == 1:
+                editorx.apply(b, lambda x: x.type_char(k))
+                self.completion = None
+                return
+            if isinstance(k, tuple) and k[0] == 'Paste' and '\n' not in k[1]:
+                editorx.apply(b, lambda x: x.insert(k[1]))
+                return
+            if k in ops:
+                editorx.apply(b, ops[k])
+                return
+            if k not in ('C-c', 'C-s', 'C-z'):
+                b.carets = []
+        folds = editorx.folds(b)
+        if k in ('M--', 'C--', 'C-M--'):
+            self.status('Folded' if editorx.collapse(b, b.row) else 'Nothing to fold here')
+            return
+        if k in ('M-=', 'C-=', 'C-+', 'M-+') and k not in ('M-+',):
+            if not editorx.expand(b, b.row):
+                self.status('Nothing folded here')
+            return
+        if k in ('M-_', 'C-S--', 'C-_'):
+            editorx.collapse_all(b)
+            return
+        if k in ('M-+', 'C-S-=', 'C-S-+'):
+            editorx.expand_all(b)
+            return
+        self.editor_key_single(k)
+        if folds:
+            if k in ('Down', 'S-Down', 'PgDn', 'S-PgDn', 'Up', 'S-Up', 'PgUp', 'S-PgUp'):
+                s = editorx.hidden_by(b, b.row)
+                if s is not None:
+                    e = folds[s]
+                    if k.endswith('Down') or k.endswith('PgDn'):
+                        target = e + 1 if e + 1 < len(b.lines) else s
+                    else:
+                        target = s
+                    b.move_to(target, min(b.col, len(b.lines[target])), select=k.startswith('S-'), keep_pref=True)
+            editorx.validate_folds(b)
+            while editorx.hidden_by(b, b.row) is not None:
+                editorx.expand(b, b.row)
+
+    def fold_toggle(self, row):
+        b = self.buf
+        if not b:
+            return
+        if row in editorx.folds(b):
+            editorx.expand(b, row)
+        elif editorx.foldable(b, row) is not None:
+            editorx.folds(b)[row] = editorx.foldable(b, row)
+            if row < b.row <= editorx.folds(b)[row]:
+                b.move_to(row, min(b.col, len(b.lines[row])))
+
+    def editor_key_single(self, k):
         b = self.buf
         if b is None:
             if k == 'M-Insert':
@@ -4507,8 +4721,25 @@ class ActionsMixin:
             'Alt+F12 or Alt+T\tTerminal',
             'Alt+A\tClaude (Tab: Ask / Code / Full mode)',
             'Alt+Shift+A\tClaude Code full screen in the project',
+            'Alt+5 / Alt+8 / Alt+9\tDebug / Tests / Git',
             'Esc\tBack to the editor;  Shift+Esc hides the tool window',
-            'F10, Alt+F/E/V/N/C/B/U/H\tMain menu',
+            '',
+            '# Editor extras',
+            'Ctrl+Q / Ctrl+P\tQuick documentation / parameter info',
+            'Alt+J / Alt+Shift+J\tAdd caret at next occurrence / remove it;  Ctrl+Alt+Shift+J all occurrences',
+            'Alt+Shift+click\tAdd a caret;  Esc removes extra carets',
+            'Alt+- / Alt+=\tCollapse / expand block (or click ▾ ▸ in the gutter)',
+            'Alt+Shift+- / Alt+Shift+=\tCollapse all / expand all',
+            'Ctrl+Alt+\\ / Alt+\\\tSplit the editor / switch pane (View > Unsplit Editor)',
+            'Alt+Shift+Left/Right\tMove the editor tab (or drag it with the mouse)',
+            'Alt+Shift+H\tLocal history of the file (diff, revert)',
+            '',
+            '# Git, tests, Karel',
+            'Ctrl+K / Alt+Shift+K / Ctrl+T\tCommit / push / update (pull)',
+            'Git window\tSpace select · Enter diff · r rollback · B branches · L log',
+            'Ctrl+Alt+R\tRun tests (JUnit, pytest, CTest, cargo test); ▶ in the gutter runs one test',
+            'Ctrl+Alt+K\tRun a Karel program in the IDE: ←/→ steps, Space plays',
+            'F10, Alt+F/E/V/N/C/B/U/G/H\tMain menu (File > Keymap… changes shortcuts)',
             'Ctrl+S\tSave all;  Ctrl+Q exit',
             '',
             '# Run console',
@@ -4531,6 +4762,35 @@ class ActionsMixin:
 
 
 # ---------------------------------------------------------------- helpers
+def human_to_key(s):
+    """'Ctrl+Shift+F' -> 'C-S-f', 'Alt+F7' -> 'M-F7'."""
+    parts = [p.strip() for p in s.replace(' ', '').split('+') if p.strip()]
+    if not parts:
+        return None
+    mods, key = parts[:-1], parts[-1]
+    m = {'ctrl': 'C-', 'control': 'C-', 'alt': 'M-', 'option': 'M-', 'meta': 'M-', 'shift': 'S-'}
+    pre = ''
+    for want in ('C-', 'M-', 'S-'):
+        if any(m.get(x.lower()) == want for x in mods):
+            pre += want
+    if any(x.lower() not in m for x in mods):
+        return None
+    names = {'enter': 'Enter', 'tab': 'Tab', 'esc': 'Esc', 'escape': 'Esc', 'space': ' ', 'up': 'Up', 'down': 'Down',
+             'left': 'Left', 'right': 'Right', 'home': 'Home', 'end': 'End', 'pgup': 'PgUp', 'pageup': 'PgUp',
+             'pgdn': 'PgDn', 'pagedown': 'PgDn', 'insert': 'Insert', 'ins': 'Insert', 'delete': 'Del', 'del': 'Del',
+             'backspace': 'Backspace'}
+    low = key.lower()
+    if low in names:
+        key = names[low]
+    elif len(low) > 1 and low[0] == 'f' and low[1:].isdigit() and 1 <= int(low[1:]) <= 12:
+        key = 'F' + low[1:]
+    elif len(key) == 1:
+        key = key.lower() if pre else key
+    else:
+        return None
+    return pre + key
+
+
 def glob_reports(pattern):
     import glob as _g
     return sorted(_g.glob(pattern, recursive=True))

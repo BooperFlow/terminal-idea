@@ -18,6 +18,7 @@ from .terminal import ansi_hex
 from .screen import Screen
 from .theme import Theme
 from .usages import UNUSED_DIAG
+from . import editorx
 from .util import Clipboard, clip, pad, swidth, vcol, col_from_vcol, cw, TAB
 from .widgets import LineEdit, CompletionPopup, ICONS
 
@@ -75,7 +76,9 @@ class FindBar:
 class App(ActionsMixin):
     def __init__(self, scr, path=None):
         self.term = scr
-        self.theme = Theme()
+        from .updater import settings as _settings
+        from .theme import THEMES
+        self.theme = Theme(THEMES.get(_settings().get('theme', 'Darcula')))
         # curses only reads input; frames are drawn by our own renderer (see screen.py)
         self.screen = Screen(self.theme, sys.stdout.fileno())
         self.H, self.W = scr.size()
@@ -319,7 +322,7 @@ class App(ActionsMixin):
                 y, x, h, w = self.r_project
                 for r in range(h):
                     self.put(y + r, x + w, '│', t.attr('border', 'panel_bg'))
-            cursor = self.draw_editor()
+            cursor = self.draw_editors()
             if self.r_bottom[2]:
                 c2 = self.draw_bottom()
                 if self.focus in ('bottom',) and c2:
@@ -530,6 +533,39 @@ class App(ActionsMixin):
         return '≡', 'dim'
 
     # -------------------------------------------------------------- editor view
+    def draw_editors(self):
+        """One editor, or two panes when the editor is split."""
+        sp = getattr(self, 'split', None)
+        if sp and (sp['buf'] not in self.buffers or not self.buf):
+            self.split = sp = None
+        y, x, h, w = self.r_editor
+        if not sp or w < 60:
+            return self.draw_editor()
+        wl = w // 2
+        left, right = (y, x, h, wl), (y, x + wl + 1, h, w - wl - 1)
+        inactive, active = (left, right) if sp.get('left') else (right, left)
+        a = self.buf
+        a_state = self._view(a)
+        saved = (self.cur, self.focus, self.findbar, self.completion, self.follow_caret)
+        other = sp['buf']
+        self.cur = self.buffers.index(other)
+        self._apply_view(other, sp['state'])
+        self.focus, self.findbar, self.completion, self.follow_caret = 'none', None, None, False
+        self.r_editor = inactive
+        nclick = len(self.click)
+        self.draw_editor()
+        sp['state'] = self._view(other)
+        del self.click[nclick:]
+        iy, ix, ih, iw = inactive
+        for r in range(ih):
+            self.click.append((iy + r, ix, ix + iw, self.split_swap))
+        self.cur, self.focus, self.findbar, self.completion, self.follow_caret = saved
+        self._apply_view(a, a_state)
+        for r in range(h):
+            self.put(y + r, x + wl, '│', self.theme.attr('border', 'bg'))
+        self.r_editor = active
+        return self.draw_editor()
+
     def draw_editor(self):
         t = self.theme
         y0, x0, h, w = self.r_editor
@@ -612,12 +648,23 @@ class App(ActionsMixin):
         dbg = self.debug if self.debug and self.debug.active else None
         exec_row = dbg.location[1] if dbg and dbg.location and dbg.location[0] == b.path else None
         inline = dbg.inline_values() if exec_row is not None else {}
+        has_folds = bool(editorx.folds(b))
+        vis = editorx.visible_rows(b, b.top, th) if has_folds else None
+        self.vis_rows = vis
+        extra = editorx.carets(b)
         for r in range(th):
-            li = b.top + r
+            li = (vis[r] if r < len(vis) else n) if vis is not None else b.top + r
             y = ty + r
             self.put(y, x0, ' ' * gw, gbg)
             if li >= n:
                 continue
+            fe = editorx.folds(b).get(li) if has_folds else None
+            if fe is not None:
+                self.put(y, x0 + gw - 1, '▸', t.attr('accent', 'gutter_bg', 'b'))
+                self.click.append((y, x0 + gw - 1, x0 + gw, lambda li=li: self.fold_toggle(li)))
+            elif b.lang and b.lines[li].rstrip().endswith(('{', ':')) and editorx.foldable(b, li) is not None:
+                self.put(y, x0 + gw - 1, '▾', t.attr('line_no', 'gutter_bg'))
+                self.click.append((y, x0 + gw - 1, x0 + gw, lambda li=li: self.fold_toggle(li)))
             is_cur = li == b.row
             num = str(li + 1).rjust(gw - 5)
             self.put(y, x0 + 3, num, t.attr('line_no_cur' if is_cur else 'line_no', 'gutter_bg'))
@@ -646,6 +693,28 @@ class App(ActionsMixin):
             line_bg = 'exec_bg' if li == exec_row else ('bp_bg' if li in bps else None)
             self.draw_text_line(b, li, y, tx, tw, is_cur, sel, match_by_line.get(li), ds, braces, line_bg=line_bg,
                                 fades=fades.get(li), usages=usage_rows.get(li))
+            if fe is not None:
+                endx = tx + vcol(b.lines[li], len(b.lines[li])) - b.hscroll + 1
+                tail = b.lines[fe].strip()
+                tail = tail if len(tail) <= 3 and tail else ''
+                label = ' … %s ' % tail if tail else ' … '
+                if endx < tx + tw - len(label):
+                    self.put(y, max(tx, endx), label, t.attr('dim', 'header_bg'))
+                    self.click.append((y, max(tx, endx), max(tx, endx) + len(label), lambda li=li: self.fold_toggle(li)))
+            if extra:
+                line = b.lines[li]
+                for a, cr, cc in extra:
+                    if a is not None and a[0] == li == cr and a[1] != cc:
+                        c1, c2 = sorted((a[1], cc))
+                        sx = tx + vcol(line, c1) - b.hscroll
+                        seg = line[c1:c2]
+                        if sx < tx + tw:
+                            self.put(y, max(tx, sx), seg[max(0, tx - sx):], t.attr('fg', 'selection'))
+                    if cr == li:
+                        cx_ = tx + vcol(line, cc) - b.hscroll
+                        if tx <= cx_ < tx + tw:
+                            ch = line[cc] if cc < len(line) else ' '
+                            self.put(y, cx_, ch if ch != '\t' else ' ', t.attr('bg', 'fg'))
             if inline and exec_row - 40 <= li <= exec_row:
                 self.draw_inline_values(b, li, y, tx, tw, inline)
         self.draw_scrollbar(b, ty, x0 + w - 1, th, occ)
@@ -665,7 +734,7 @@ class App(ActionsMixin):
             elif self.analyzer and not self.analyzer.running and not self.analyzer.error and b.path in self.analyzed_paths():
                 self.put(ty, x0 + w - 4, ' ✓ ', t.attr('green', 'bg', 'b'))
         if self.focus == 'editor':
-            cy = ty + b.row - b.top
+            cy = ty + (vis.index(b.row) if vis is not None and b.row in vis else (b.row - b.top if vis is None else -1))
             cx = tx + vcol(b.lines[b.row], b.col) - b.hscroll
             if ty <= cy < ty + th and tx <= cx < tx + tw + 1:
                 cursor = (cy, cx)
@@ -689,6 +758,7 @@ class App(ActionsMixin):
         while sum(widths[start:self.cur + 1]) > w and start < self.cur:
             start += 1
         x = x0
+        self.tab_spans = []
         for i, icon, col, name in tabs[start:]:
             tw = swidth(name) + 7
             if x + tw > x0 + w:
@@ -701,8 +771,9 @@ class App(ActionsMixin):
             self.put(y, x + 1, icon, t.attr(col, bg, 'b'))
             self.put(y, x + 3, name, t.attr('red' if errs else ('white' if active else 'panel_fg'), bg, 'u' if active else ''))
             self.put(y, x + tw - 3, '×', t.attr('dim', bg))
-            self.click.append((y, x, x + tw - 3, lambda i=i: self.switch_tab(i)))
+            self.click.append((y, x, x + tw - 3, lambda i=i: (self.switch_tab(i), setattr(self, 'mouse_down', ('tab', i)))))
             self.click.append((y, x + tw - 3, x + tw, lambda i=i: self.close_tab(i)))
+            self.tab_spans.append((y, x, x + tw, i))
             x += tw
             self.put(y, x - 1, '│', t.attr('border', 'tab_bg'))
 
@@ -755,8 +826,17 @@ class App(ActionsMixin):
         return -1
 
     def ensure_visible(self, b, th, tw):
+        while editorx.hidden_by(b, b.row) is not None:
+            editorx.expand(b, b.row)
         if b.row < b.top:
             b.top = b.row
+        elif editorx.folds(b) and b.row > b.top:
+            if b.row not in editorx.visible_rows(b, b.top, th):
+                t, cnt = b.row, 1
+                while cnt < th and t > 0:
+                    t = editorx.prev_visible(b, t)
+                    cnt += 1
+                b.top = max(0, t)
         elif b.row >= b.top + th:
             b.top = b.row - th + 1
         vc = vcol(b.lines[b.row], b.col)
@@ -1539,6 +1619,8 @@ class App(ActionsMixin):
             'M-0': lambda: self.toggle_bottom('Build'), 'M-3': lambda: self.toggle_bottom('Find'),
             'M-2': lambda: self.toggle_bottom('TODO'),
             'M-a': lambda: self.toggle_bottom('Claude'), 'M-S-a': self.claude_fullscreen,
+            'M-\\': self.split_swap, 'C-M-\\': self.split_editor,
+            'M-S-Left': lambda: self.move_tab(self.cur, self.cur - 1), 'M-S-Right': lambda: self.move_tab(self.cur, self.cur + 1),
             'M-9': lambda: self.toggle_bottom('Git'), 'C-M-k': self.run_karel, 'C-M-r': lambda: self.run_tests(),
             'M-8': lambda: self.toggle_bottom('Tests'), 'C-k': self.git_commit_dialog, 'M-S-k': self.git_push,
             'C-t': self.git_pull, 'M-S-h': self.local_history,
@@ -1557,6 +1639,8 @@ class App(ActionsMixin):
         }
         for key, idx in self.MENU_KEYS.items():
             km[key] = (lambda i=idx: self.open_menu(i))
+        for key, fn in self.custom_key_actions().items():
+            km[key] = fn
         if self.focus == 'bottom' and self.bottom_tab == 'Terminal':
             km = {k: v for k, v in km.items() if k.startswith(('M-', 'F', 'S-F', 'C-F', 'S-Esc', 'C-M-')) or k == 'C-q'}
         return km
@@ -1767,6 +1851,11 @@ class App(ActionsMixin):
                 self.project_w = max(16, min(self.W - 30, x))
             elif self.mouse_down[0] == 'hsplit':
                 self.bottom_h = max(4, min(self.H - 8, self.H - 1 - y))
+            elif self.mouse_down[0] == 'tab':
+                for ty_, x1, x2, j in getattr(self, 'tab_spans', []):
+                    if x1 <= x < x2 and j != self.cur:
+                        self.move_tab(self.cur, j)
+                        break
             return
         if not (press or dbl):
             return
@@ -1803,13 +1892,17 @@ class App(ActionsMixin):
             self.focus = 'editor'
             ty, tx, th, tw = self.text_rect
             if self.buf and x < tx and ty <= y < ty + th and x != ex + 1:
-                row = self.buf.top + (y - ty)
+                vis = getattr(self, 'vis_rows', None)
+                row = (vis[y - ty] if y - ty < len(vis) else len(self.buf.lines)) if vis else self.buf.top + (y - ty)
                 if row < len(self.buf.lines):
                     self.toggle_breakpoint(row)
                 return
             ctrl = bstate & getattr(curses, 'BUTTON_CTRL', 0)
             shift = bstate & getattr(curses, 'BUTTON_SHIFT', 0)
-            self.editor_click(y, x, shift=bool(shift))
+            alt = bstate & getattr(curses, 'BUTTON_ALT', 0)
+            self._alt_shift_click = bool(shift and alt)
+            self.editor_click(y, x, shift=bool(shift) and not alt)
+            self._alt_shift_click = False
             if dbl:
                 self.select_word()
             elif ctrl:
@@ -1853,7 +1946,11 @@ class App(ActionsMixin):
         if not b:
             return
         ty, tx, th, tw = self.text_rect
-        r = b.top + max(0, min(y - ty, th - 1))
+        vis = getattr(self, 'vis_rows', None)
+        if vis:
+            r = vis[max(0, min(y - ty, len(vis) - 1))]
+        else:
+            r = b.top + max(0, min(y - ty, th - 1))
         r = max(0, min(r, len(b.lines) - 1))
         if x < tx:
             c = 0
@@ -1864,6 +1961,9 @@ class App(ActionsMixin):
             if b.anchor is None:
                 b.anchor = (b.row, b.col)
             b.row, b.col = r, c
+        elif getattr(self, '_alt_shift_click', False):
+            editorx.add_caret(b, r, c)
         else:
+            b.carets = []
             b.move_to(r, c, select=shift)
         self.follow_caret = True

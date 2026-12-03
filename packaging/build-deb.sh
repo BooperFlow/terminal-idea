@@ -38,7 +38,7 @@ Priority: optional
 Architecture: all
 Depends: python3 (>= 3.8), openjdk-25-jdk-headless | java-sdk-headless
 Recommends: openjdk-25-jdk-headless, openjdk-25-jre, gdb, python3-pyflakes, python3-jedi, zenity | kdialog, xclip | wl-clipboard
-Suggests: gcc, g++, git
+Suggests: gcc, g++, git, clangd, python3-pylsp, rustc, cargo, rust-analyzer, rustfmt, maven, cmake
 Installed-Size: $(du -sk "$PKG" | cut -f1)
 Maintainer: BooperFlow <357369894+BooperFlow@users.noreply.github.com>
 Homepage: https://github.com/BooperFlow/terminal-idea

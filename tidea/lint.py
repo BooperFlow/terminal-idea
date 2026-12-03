@@ -141,6 +141,15 @@ RUST_COPY = ('src', 'tests', 'examples', 'benches')
 RUST_FILES = ('Cargo.toml', 'Cargo.lock', 'build.rs', 'rust-toolchain', 'rust-toolchain.toml')
 
 
+def _unverbatim(p):
+    return p[4:] if p.startswith('\\\\?\\') else p
+
+
+def _norm(p):
+    """Comparable absolute path (Windows: no \\\\?\\ prefix, long names, case-insensitive)."""
+    return os.path.normcase(os.path.realpath(_unverbatim(p)))
+
+
 def _rust_diag(d, path_of):
     """rustc JSON diagnostic -> Diagnostic (or None)."""
     lvl = d.get('level', '')
@@ -228,11 +237,12 @@ def lint_cargo(root, open_texts):
         return []
     out = r.stdout.decode('utf-8', 'replace')
 
+    rshadow = _norm(shadow)
+
     def path_of(fn):
-        p = fn if os.path.isabs(fn) else os.path.join(shadow, fn)
-        p = os.path.realpath(p)
-        if p.startswith(os.path.realpath(shadow) + os.sep):
-            return os.path.join(root, os.path.relpath(p, os.path.realpath(shadow)))
+        p = _norm(fn if os.path.isabs(_unverbatim(fn)) else os.path.join(shadow, fn))
+        if p.startswith(rshadow + os.sep):
+            return os.path.join(root, os.path.relpath(p, rshadow))
         return None          # dependency sources (~/.cargo/registry)
     diags, seen = [], set()
     for line in out.splitlines():
@@ -284,15 +294,15 @@ def lint_rustc_file(path, text, open_texts, config):
         shadow = os.path.join(tmp, os.path.basename(path))
         kind = 'bin' if has_main(text, 'rust') else 'lib'
         cmd = [rc, '--edition', rust_edition(config), '--error-format=json', '--emit=metadata', '--crate-type', kind,
-               '-o', os.path.join(tmp, '.meta.rmeta'), shadow]
+               '-o', os.path.join(tmp, 'meta.rmeta'), os.path.basename(shadow)]
         try:
             r = subprocess.run(cmd, capture_output=True, timeout=120, cwd=tmp)
         except (OSError, subprocess.TimeoutExpired):
             return []
-        rtmp = os.path.realpath(tmp)
+        rtmp = _norm(tmp)
 
         def path_of(fn):
-            p = os.path.realpath(fn if os.path.isabs(fn) else os.path.join(tmp, fn))
+            p = _norm(fn if os.path.isabs(_unverbatim(fn)) else os.path.join(tmp, fn))
             if p.startswith(rtmp + os.sep):
                 return os.path.join(folder, os.path.relpath(p, rtmp))
             return None

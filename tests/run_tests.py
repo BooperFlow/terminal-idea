@@ -192,7 +192,7 @@ class LspApp:
 
 def lsp_tests(tmp):
     from tidea.lsp import LspManager, find_server
-    for lang, fn, text, word in (('cpp', 'm.cpp', 'int twice(int v) { return v * 2; }\nint main() { return twice(3) + missing; }\n', 'twice'),
+    for lang, fn, text, word in (('cpp', 'm.cpp', 'int twice(int v) { return v * 2; }\nint main() {\n    int a = twice(3);\n    return a + missing;\n}\n', 'twice'),
                                  ('python', 'm.py', 'def twice(v):\n    return v * 2\n\nprint(twice(3))\n', 'twice')):
         if not find_server(lang):
             print('  skip  %s language server not installed' % lang)
@@ -281,7 +281,7 @@ def git_tests(tmp):
     check('git gutter marks', marks.get(1) == 'mod' and marks.get(3) == 'add', marks)
     open(p, 'w', encoding='utf-8').write('1\n2\nthree\n')
     header, items = g.status()
-    check('git status', any(x[1] == p for x in items), items)
+    check('git status', any(os.path.realpath(x[1]) == os.path.realpath(p) for x in items), items)
     rc, _, err = g.rollback(p)
     check('git rollback', rc == 0 and open(p, encoding='utf-8').read() == '1\n2\n3\n', err)
     check('git log', len(g.log(p)) == 1)

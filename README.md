@@ -1,9 +1,18 @@
 # Terminal IDEA
 
-IDE для **Java, C, C++ и Python** в терминале Linux с логикой и раскладкой в стиле IntelliJ IDEA:
-дерево проекта, вкладки, подсветка Darcula, анализ ошибок «на лету», автодополнение,
-quick fixes (Alt+Enter), Generate, рефакторинг Rename, запуск/сборка, консоль с вводом,
-встроенный терминал. Работает поверх `curses` (Python 3, без сторонних библиотек).
+IDE для **Java, C, C++, Python и Rust** в терминале Linux и Windows с логикой и раскладкой в стиле IntelliJ IDEA:
+дерево проекта, вкладки, темы (Darcula, IntelliJ Light, High Contrast), анализ ошибок «на лету», автодополнение,
+quick fixes (Alt+Enter), Generate, рефакторинг Rename, отладчик, Git, тесты, запуск/сборка, консоль с вводом,
+встроенный терминал и Claude. Python 3 без сторонних библиотек, собственный слой вывода (без curses).
+
+## Windows
+
+Скачайте `TerminalIDEA-Setup-x64.exe` со страницы
+[Releases](https://github.com/BooperFlow/terminal-idea/releases/latest) (установка для текущего пользователя,
+без прав администратора) или переносную `TerminalIDEA-windows-x64.zip`. Запускайте в **Windows Terminal**
+(`tidea` в PowerShell, или ярлык в меню «Пуск»). Нужен JDK 17+ (`winget install EclipseAdoptium.Temurin.25.JDK`);
+для C/C++ — `winget install BrechtSanders.WinLibs.POSIX.UCRT` (gcc, g++, gdb), для Rust — `winget install Rustlang.Rustup`.
+Обновления IDE скачиваются из релизов и ставятся сами (настройка в File → Settings).
 
 ## Установка (Debian / Ubuntu) — рекомендуется
 
@@ -14,7 +23,7 @@ tidea                       # или «Terminal IDEA» в меню прилож�
 ```
 
 Пакет весит ~100 КБ: в нём только сама IDE. Всё остальное — системные пакеты, которые обновляет
-`sudo apt upgrade`: `python3` (с curses/ncurses), `openjdk-25-jdk-headless` (компилятор и анализ кода),
+`sudo apt upgrade`: `python3`, `openjdk-25-jdk-headless` (компилятор и анализ кода),
 рекомендуемые `openjdk-25-jre` (окна Swing, например Karel), `zenity` (системный выбор папок), `xclip`.
 Пакет подключает APT-репозиторий https://booperflow.github.io/terminal-idea (подписан ключом
 `/usr/share/keyrings/terminal-idea-archive-keyring.gpg`), поэтому новые версии IDE тоже приходят
@@ -87,6 +96,10 @@ Karel, который подключается как `import static karel.Karel
 
 ## Karel (Stanford)
 
+**Run → Run Karel in IDE (Ctrl+Alt+K)** запускает программу без окна и записывает каждую команду: в окне
+**Karel** видно поле с роботом и бипперами, ←/→ — шаги, Space — проигрывание, +/- — скорость, g — целевой мир.
+Точки останова при этом работают.
+
 1. Создайте проект: экран приветствия → **New Project** → шаблон **Karel (Stanford)**
    (или откройте существующую папку с заданием).
 2. Положите `karel.jar` в `lib/` (или в корень проекта), миры (`*.w`) — в `worlds/`.
@@ -104,12 +117,25 @@ Karel, который подключается как `import static karel.Karel
 
 ## Языки
 
-Java, C, C++, Python: подсветка, отступы и комментарии по правилам языка, ошибки на лету (javac; gcc/g++;
+Java, C, C++, Python, Rust: подсветка, отступы и комментарии по правилам языка, ошибки на лету (javac; gcc/g++;
 Python — синтаксис и pyflakes), подсказки (Java — по типам; Python — jedi; C/C++ — по словам, ключевым словам и
 стандартной библиотеке), переход к объявлению, шаблоны (`main`, `fori`, `cout`, `pf`, `ifm`…), запуск по F5.
 C/C++: файл с `main()` собирается вместе с остальными `.c/.cpp` из той же папки (`-g -O0 -Wall -Wextra`,
 стандарт и флаги — в настройках), бинарник в `out/build/`. Python запускается системным `python3`
 (или выбранным интерпретатором) из папки скрипта.
+
+**Rust**: внутри пакета с `Cargo.toml` — `cargo build/run/test` (ошибки на лету через `cargo check` по
+несохранённому тексту), одиночный файл — `rustc -g`. Отладка через gdb (rust-gdb, если есть), форматирование —
+rustfmt (Ctrl+Alt+L), тесты `#[test]` — значок ▶ в гуттере. Установка: `sudo apt install rustc cargo` или rustup.
+
+**Языковые серверы (LSP)**: если установлены clangd (C/C++), pylsp или pyright (Python), rust-analyzer (Rust)
+или jdtls (Java), IDE использует их для дополнения, перехода к объявлению, поиска использований, переименования
+по всему проекту, документации (Ctrl+Q), подсказки параметров (Ctrl+P) и ошибок. Без них работают встроенные
+средства. Например: `sudo apt install clangd python3-pylsp rust-analyzer`.
+
+**Сборка и тесты**: Maven, Gradle, CMake и Makefile определяются сами (Ctrl+F9 собирает ими, classpath Maven/Gradle
+подхватывается). **Ctrl+Alt+R** запускает тесты — JUnit 5 (console launcher в `lib/` или через Maven/Gradle),
+pytest, CTest, `cargo test`; результаты — в окне **Tests** (Alt+8) зелёным/красным деревом, Enter — к тесту.
 
 Язык проекта IDE определяет сама по файлам; если в папке несколько языков — спрашивает при открытии.
 В окне **Open Project** язык можно выбрать заранее, а сменить — в **File → Settings… (Ctrl+Alt+S)**: там же
@@ -117,7 +143,7 @@ C/C++: файл с `main()` собирается вместе с остальн�
 
 ## Отладчик
 
-**Shift+F9** — отладка текущего файла (Java — JDI, C/C++ — gdb, Python — встроенный отладчик на bdb).
+**Shift+F9** — отладка текущего файла (Java — JDI, C/C++/Rust — gdb, Python — встроенный отладчик на bdb).
 - Точки останова: **Ctrl+F8** или клик в гуттере слева от номера строки; условия — **Run → Breakpoint Condition…**,
   список — **Run → View Breakpoints…**; по умолчанию остановка и на необработанных исключениях (C/C++ — на сигналах вроде SIGSEGV).
 - **F8** шаг через, **F7** шаг внутрь, **Shift+F8** шаг наружу, **F9** продолжить, **Alt+F9** до курсора,
@@ -143,6 +169,23 @@ C/C++: файл с `main()` собирается вместе с остальн�
 - **Alt+Enter** на ошибке → «Ask Claude: explain this error»; меню **Code** → Explain Code / Find Bugs with Claude.
 - **⟲ Sessions** — продолжить разговор, начатый в Claude Code в этой папке (ответвляется, исходный не трогается).
 - **Alt+Shift+A** — полноэкранный Claude Code в проекте; после выхода IDE перечитывает изменённые файлы.
+- После ответа, в котором Claude менял файлы, IDE предлагает **Review**: дифф каждого файла, Keep / Revert
+  (или Revert All). Прежние версии остаются в локальной истории. Окно чата прокручивается колесом мыши и PgUp/PgDn.
+
+## Git и локальная история
+
+Изменённые строки отмечены в гуттере (зелёным — новые, синим — изменённые, ▔ — удалённые). Окно **Git** (Alt+9):
+список изменений, Space — отметить, Enter — дифф, **Ctrl+K** — коммит (или «Commit and Push», «Amend»),
+**Alt+Shift+K** — push, **Ctrl+T** — pull, ветки, история файла и проекта, **Git → Annotate** (blame),
+откат файла. **File → Local History** (Alt+Shift+H): снимки при каждом сохранении, перед откатом и правками
+Claude, с диффом и возвратом к любой версии.
+
+## Редактор
+
+Несколько кареток (**Alt+J** — следующее вхождение, **Alt+Shift+клик** — ещё каретка), сворачивание блоков
+(**Alt+-/Alt+=**, все — с Shift, или ▾/▸ в гуттере), разделение редактора (**Ctrl+Alt+\\**, переключение **Alt+\\**),
+перестановка вкладок (перетаскивание мышью или Alt+Shift+←/→), документация **Ctrl+Q** и параметры **Ctrl+P**.
+Темы и раскладка клавиш — в **File → Settings… / File → Keymap…** (`keymap.json` в папке настроек).
 
 ## Основные клавиши (как в IntelliJ)
 

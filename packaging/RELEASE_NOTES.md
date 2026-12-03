@@ -1,4 +1,4 @@
-Terminal IDEA — IntelliJ-style IDE for Java, C, C++ and Python that runs in a terminal.
+Terminal IDEA — IntelliJ-style IDE for Java, C, C++, Python and Rust that runs in a terminal (Linux and Windows).
 
 ## Debian / Ubuntu (recommended, ~100 KB)
 
@@ -16,6 +16,26 @@ repository, so later versions arrive with `sudo apt upgrade`.
 chmod +x Terminal_IDEA-x86_64.AppImage && ./Terminal_IDEA-x86_64.AppImage --install
 ```
 Bundles Python and Java 25 but prefers a system JDK when one is installed; updates itself from these releases.
+
+## Windows
+
+`TerminalIDEA-Setup-x64.exe` (per-user installer, no admin rights) or the portable `TerminalIDEA-windows-x64.zip`.
+Run it in Windows Terminal. Needs a JDK 17+ (`winget install EclipseAdoptium.Temurin.25.JDK`).
+
+### 2.0.0
+- **Windows port**: own terminal layer (no curses), installer and portable zip, Java/C/C++/Python debugging,
+  built-in terminal (ConPTY), clipboard, file dialogs, self-update.
+- **Rust**: highlighting, cargo/rustc builds, live diagnostics (cargo check on unsaved text), run, gdb debugging,
+  `cargo test`, rustfmt, templates and new-project wizard.
+- **Language servers** (clangd, pylsp/pyright, rust-analyzer, jdtls): completion, go to declaration, usages,
+  project-wide rename, Ctrl+Q documentation, Ctrl+P parameter info, diagnostics.
+- **Git**: gutter change marks, Git window, commit/push/pull, branches, file and project history, blame, rollback.
+- **Local history** with a diff viewer; **review Claude's edits** (Keep / Revert) after each answer.
+- **Karel in the IDE**: every command is recorded and replayed step by step on a board view.
+- **Tests and build tools**: JUnit 5, pytest, CTest, cargo test with a pass/fail tree; Maven, Gradle, CMake, Make.
+- **Editor**: multiple carets (Alt+J, Alt+Shift+click), code folding, split editor, tab drag & reorder,
+  themes (Darcula, IntelliJ Light, High Contrast), custom keymap.
+- The mouse wheel scrolls the Claude window; Cyrillic names and strings show correctly in the gdb debugger.
 
 ### 1.5.0
 - New frame renderer: no more black blocks or jerks while scrolling (ncurses' hardware scrolling is gone; frames are
