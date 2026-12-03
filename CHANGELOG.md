@@ -1,5 +1,8 @@
 # Changelog
 
+## Unreleased
+- **Settings** and other tall dialogs scroll when they do not fit in the terminal (mouse wheel, PgUp/PgDn, Tab).
+
 ## 2.4.0
 - **Push without a remote** asks where to send the project: a repository URL, or a new GitHub repository created
   with `gh` (private or public); Git > Remotes… changes the address.
