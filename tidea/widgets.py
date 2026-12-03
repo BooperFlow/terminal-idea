@@ -356,8 +356,18 @@ class InputDialog(Popup):
         self.buttons = buttons or []   # [(label, key, fn(dialog))]
         self.btn_pos = []
         self.rect = (0, 0, 0, 0)
+        self.top, self.max_top, self.page = 0, 0, 1   # scrolling, when the fields do not fit on the screen
+        self.follow = True   # keep the focused field visible (off while scrolling by hand)
+
+    def _scroll(self, d):
+        self.top = max(0, min(self.max_top, self.top + d))
+        self.follow = False
 
     def key(self, app, k):
+        if k in ('PgUp', 'PgDn'):
+            self._scroll(self.page if k == 'PgDn' else -self.page)
+            return True
+        self.follow = True
         f = self.fields[self.focus]
         if k == 'Esc':
             self.done = True
@@ -416,8 +426,23 @@ class InputDialog(Popup):
 
     def draw(self, app):
         t = app.theme
-        h = 2 + sum(1 + (len(f.choices) if f.choices else 1) for f in self.fields) + 1 + (1 if self.error or self.hint else 0) + \
-            (2 if self.buttons else 0)
+        rows = []   # (field index, None = label / -1 = text / choice index)
+        for i, f in enumerate(self.fields):
+            rows.append((i, None))
+            rows += [(i, j) for j in range(len(f.choices))] if f.choices else [(i, -1)]
+        footer = 1 + (1 if self.error or self.hint else 0) + (2 if self.buttons else 0)
+        h = max(3 + footer, min(app.H - 2, 2 + len(rows) + footer))
+        self.page = view = h - 2 - footer
+        self.max_top = max(0, len(rows) - view)
+        if self.follow:
+            f = self.fields[self.focus]
+            first = rows.index((self.focus, None))
+            last = first + (len(f.choices) if f.choices else 1)
+            current = first + 1 + (f.choice if f.choices else 0)
+            # the whole field if it fits, otherwise at least its current value
+            for row in (last, first, current):
+                self.top = min(max(self.top, row - view + 1), row)
+        self.top = max(0, min(self.max_top, self.top))
         w = min(app.W - 4, self.width)
         y, x = max(1, (app.H - h) // 3), (app.W - w) // 2
         self.rect = (y, x, h, w)
@@ -425,21 +450,21 @@ class InputDialog(Popup):
         bg = t.attr('fg', 'popup_bg')
         cy = y + 1
         cursor = None
-        for i, f in enumerate(self.fields):
-            focused = i == self.focus
-            app.put(cy, x + 2, tr(f.label), t.attr('bright' if focused else 'fg', 'popup_bg', 'b' if focused else ''))
-            cy += 1
-            if f.choices:
-                for j, c in enumerate(f.choices):
-                    sel = j == f.choice
-                    a = t.attr('white', 'popup_sel' if focused else 'tab_active_bg') if sel else bg
-                    app.put(cy, x + 2, pad(('● ' if sel else '○ ') + tr(c), w - 4), a)
-                    cy += 1
+        for i, j in rows[self.top:self.top + view]:
+            f, focused = self.fields[i], i == self.focus
+            if j is None:
+                app.put(cy, x + 2, tr(f.label), t.attr('bright' if focused else 'fg', 'popup_bg', 'b' if focused else ''))
+            elif f.choices:
+                sel = j == f.choice
+                a = t.attr('white', 'popup_sel' if focused else 'tab_active_bg') if sel else bg
+                app.put(cy, x + 2, pad(('● ' if sel else '○ ') + tr(f.choices[j]), w - 4), a)
             else:
                 cx = f.edit.draw(app, cy, x + 2, w - 4, t.attr('bright', 'bg'), t.attr('white', 'selection'))
                 if focused:
                     cursor = (cy, cx)
-                cy += 1
+            cy += 1
+        if self.max_top:
+            app.put(y + 1 + self.top * (view - 1) // self.max_top, x + w - 1, '┃', t.attr('bright', 'popup_bg'))
         if self.buttons:
             bx = x + 2
             self.btn_pos = []
@@ -461,6 +486,12 @@ class InputDialog(Popup):
 
     def mouse(self, app, y, x, bstate):
         py, px, h, w = self.rect
+        if bstate & getattr(curses, 'BUTTON4_PRESSED', 0):
+            self._scroll(-3)
+            return True
+        if bstate & getattr(curses, 'BUTTON5_PRESSED', 1 << 21):
+            self._scroll(3)
+            return True
         if bstate & (curses.BUTTON1_PRESSED | curses.BUTTON1_CLICKED):
             for by, x1, x2, fn in self.btn_pos:
                 if y == by and x1 <= x < x2:

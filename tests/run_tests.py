@@ -590,7 +590,47 @@ def terminal_emulator_tests():
           key_to_bytes(('Paste', 'x'), e) == '\x1b[200~x\x1b[201~')
 
 
+def dialog_scroll_tests():
+    from types import SimpleNamespace
+    from tidea import term
+    from tidea.widgets import Field, InputDialog
+
+    class Screen:
+        W, H = 80, 24
+        theme = SimpleNamespace(attr=lambda *a: 0)
+
+        def put(self, y, x, text, attr=0):
+            self.rows.append((y, text))
+
+        def render(self, d):
+            self.rows = []
+            d.draw(self)
+            return '\n'.join(text for y, text in self.rows)
+
+    app = Screen()
+    d = InputDialog('Settings', [Field('Label%d:' % i, choices=['a%d' % i, 'b%d' % i, 'c%d' % i]) for i in range(10)] + [Field('Last:', 'end')],
+                    lambda v: None, hint='hint', buttons=[('Button', 'C-j', lambda d: None)])
+    text = app.render(d)
+    check('tall dialog: fits the screen, footer visible', 'Label0:' in text and 'Last:' not in text and 'hint' in text and 'Button' in text
+          and max(y for y, _ in app.rows) < app.H)
+    seen = []
+    for i in range(11):
+        seen.append(d.fields[d.focus].label in app.render(d))
+        d.key(app, 'Tab')
+    check('tall dialog: Tab keeps the focused field visible', all(seen), seen)
+    app.render(d)
+    for _ in range(30):
+        d.mouse(app, 5, 20, term.BUTTON5_PRESSED)
+        text = app.render(d)
+    check('tall dialog: the wheel scrolls to the end', 'Last:' in text and 'Label0:' not in text)
+    for _ in range(5):
+        d.key(app, 'PgUp')
+        text = app.render(d)
+    check('tall dialog: PgUp scrolls back', 'Label0:' in text)
+
+
 def more_tests(tmp):
+    dialog_scroll_tests()
     from tidea.more import convert_theme
     th = os.path.join(tmp, 'mytheme.json')
     open(th, 'w', encoding='utf-8').write('{"name": "My Dark", "colors": {"editor.background": "#101820", "editor.foreground": "#E0E0E0"},\n'
