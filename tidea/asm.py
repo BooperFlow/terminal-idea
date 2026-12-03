@@ -87,6 +87,11 @@ def tokenize(line, state, gas=False):
             toks.append((i, j, 'string'))
             i = j
             continue
+        if c == "'" and i + 1 < n:                # GNU as: a character, the closing quote may be missing
+            m = re.compile(r"'(?:\\.|.)'?").match(line, i)
+            toks.append((i, m.end(), 'string'))
+            i = m.end()
+            continue
         m = _NUMBER.match(line, i)
         if m:
             toks.append((i, m.end(), 'number'))
@@ -316,6 +321,12 @@ def parse_output(text, base_dir):
 # ======================================================================== new projects
 def hello():
     """(file name, text) of a program for this computer."""
+    from .asmedit import reformat
+    name, text = _hello()
+    return name, '\n'.join(reformat(text.split('\n'), is_gas(name)))
+
+
+def _hello():
     if ARM:
         u = '_' if MAC else ''
         load = (lambda r, s: '    adrp %s, %s@PAGE\n    add %s, %s, %s@PAGEOFF\n' % (r, s, r, r, s)) if MAC else \

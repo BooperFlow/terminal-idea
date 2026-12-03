@@ -961,7 +961,7 @@ class FeaturesMixin:
         if not b or not b.lang:
             return
         if b.lang == 'asm':
-            self.status('This refactoring is not available for assembly (Rename is)')
+            self.status('This refactoring is not available for assembly (Rename and Extract Method are)')
             return
         s = b.sel()
         if not s:
@@ -1003,12 +1003,30 @@ class FeaturesMixin:
             self.status('Extracted variable %s (%d occurrence%s replaced)' % (name, count, '' if count == 1 else 's'))
         self.popups.append(InputDialog('Extract Variable — %s' % clip(expr, 40), fields, ok, width=64))
 
+    def extract_procedure(self, b):
+        """Assembly: the selected instructions become a procedure that is called in their place."""
+        from . import asm, asmedit
+        if not b.sel():
+            self.status('Select the instructions to extract first', error=True)
+            return
+        r1, r2 = b.sel_rows()
+
+        def ok(vals):
+            res = asmedit.extract(b.lines, r1, r2, vals[0].strip(), asm.is_gas(b.path))
+            if isinstance(res, str):
+                return res
+            b.set_text('\n'.join(res[0]))
+            b.move_to(res[1], len(asmedit.INDENT))
+            self.status('Extracted %s — line %d' % (vals[0].strip(), res[2] + 1))
+        self.popups.append(InputDialog('Extract Procedure — lines %d-%d' % (r1 + 1, r2 + 1), [Field('Name:', 'procedure')], ok, width=70,
+                                       hint='Registers keep their values: the procedure works with the same ones'))
+
     def extract_method_action(self):
         b = self.buf
         if not b or not b.lang:
             return
         if b.lang == 'asm':
-            self.status('This refactoring is not available for assembly (Rename is)')
+            self.extract_procedure(b)
             return
         s = b.sel()
         if not s:
@@ -1039,7 +1057,7 @@ class FeaturesMixin:
         if not b or not b.lang:
             return
         if b.lang == 'asm':
-            self.status('This refactoring is not available for assembly (Rename is)')
+            self.status('This refactoring is not available for assembly (Rename and Extract Method are)')
             return
         res = refactor.inline_variable(b.lines, b.lang, b.row, b.col)
         if isinstance(res, str):
@@ -1054,7 +1072,7 @@ class FeaturesMixin:
         if not b or not b.lang:
             return
         if b.lang == 'asm':
-            self.status('This refactoring is not available for assembly (Rename is)')
+            self.status('This refactoring is not available for assembly (Rename and Extract Method are)')
             return
         d = refactor.declaration_at(b.lines, b.row, b.lang)
         if not d:

@@ -837,6 +837,41 @@ def asm_tests(tmp):
         run('start', {'s.asm': NASM_START}, 'old style', 3)
         run('32 bits', {'s.asm': 'bits 32\n' + NASM_START.replace('mov eax, 4\n', 'push dword 4\n    pop eax\n')}, 'old style', 3)
         run('include', {'i.asm': '%include "c.inc"\nglobal main\nsection .text\nmain:\n    mov eax, CODE\n    ret\n', 'c.inc': 'CODE equ 9\n'}, '', 9)
+    from tidea import asmedit
+    rnd = __import__('random').Random(1)
+
+    def code_of(text, gas):
+        d = tempfile.mkdtemp(dir=tmp)
+        f = os.path.join(d, 'a.s' if gas else 'a.asm')
+        with open(f, 'w', encoding='utf-8') as fh:
+            fh.write(text)
+        cmd = [L.compiler('c'), '-c', '-o', 'a.o', f] if gas else [nasm, '-f', asm._format(False), '-o', 'a.o', f]
+        r = subprocess.run(cmd, capture_output=True, text=True, cwd=d)
+        return open(os.path.join(d, 'a.o'), 'rb').read().replace(os.fsencode(d), b'') if r.returncode == 0 else r.stderr
+
+    for gas in [True] + [False] * bool(nasm):
+        text = GAS if gas else asm._hello()[1] + "extra db ';', \"a  ,b\", `\\n` ,1\n%define A   5\n  mov  eax ,A\n"
+        same = []
+        for _ in range(12):
+            rough = '\n'.join(x if '"' in x or '%' in x else rnd.choice(['', ' ', '\t']) + x.strip().replace(' ', rnd.choice([' ', '   ', '\t'])) if x[:1].isspace() else x
+                              for x in text.split('\n'))
+            same.append(isinstance(code_of(rough, gas), bytes) and code_of(rough, gas)[200:] == code_of('\n'.join(asmedit.reformat(rough.split('\n'), gas)), gas)[200:])
+        check('assembly: formatting keeps the machine code (%s)' % ('GNU' if gas else 'NASM'), all(same), same)
+        # extract the lines that call printf with a floating point number: it crashes when the stack is not aligned
+        if gas or linux:
+            pre, post = ('.intel_syntax noprefix\n.global main\n.data\nf: .asciz "%.1f %d\\n"\nv: .double 2.5\n.text\n', '') if gas else \
+                ('default rel\nglobal main\nextern printf\nsection .data\nf: db "%.1f %d",10,0\nv: dq 2.5\nsection .text\n', '')
+            ref = (lambda n: n + '[rip]') if gas else (lambda n: '[%s]' % n)
+            args = ['lea rcx, ' + ref('f'), 'movsd xmm1, qword ptr ' + ref('v'), 'movq rdx, xmm1', 'mov r8d, ebx'] if os.name == 'nt' else \
+                ['lea rdi, ' + ref('f'), 'movsd xmm0, %s' % (('qword ptr ' if gas else 'qword ') + ref('v')), 'mov esi, ebx', 'mov eax, 1']
+            body = ['main:', '    push rbx', '    sub rsp, 32', '    mov ebx, 7'] + ['    ' + x for x in args] + ['    call printf', '    cmp ebx, 7', '    jne wrong',
+                    '    xor eax, eax', '    add rsp, 32', '    pop rbx', '    ret', 'wrong:', '    mov eax, 1', '    add rsp, 32', '    pop rbx', '    ret', '']
+            lines = (pre + '\n'.join(body)).split('\n')
+            first = lines.index('    ' + args[0])
+            res = asmedit.extract(lines, first, lines.index('    cmp ebx, 7'), 'show', gas)
+            check('assembly: extract a procedure (%s)' % ('GNU' if gas else 'NASM'), not isinstance(res, str), res)
+            if not isinstance(res, str):
+                run('extracted %s' % ('gnu' if gas else 'nasm'), {'p.s' if gas else 'p.asm': '\n'.join(res[0])}, '2.5 7')
     if nasm and linux and shutil.which('gdb'):           # the line numbers written for Windows, with a real listing
         fn, text = asm.hello()
         text = text.replace('    inc ebx', '    twice ebx\n    dec ebx').replace('section .data', '%macro twice 1\n    inc %1\n    inc %1\n%endmacro\nsection .data')

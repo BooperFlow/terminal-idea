@@ -934,6 +934,27 @@ def assembly_editor_tests():
     b.move_to(1, 0)
     keys(a, 'C-/')
     check('comments', (once, b.lines[1]) == (";    mov eax, 5 ; don't", "    mov eax, 5 ; don't"), (once, b.lines[1]))
+    b.set_text('section .text\nmain:mov   eax,5;c\n\tret')
+    a.reformat_code()
+    check('formatting', b.lines == ['section .text', 'main: mov eax, 5  ;c', '    ret'], b.lines)
+    keys(a, 'C-z')
+    check('undoing it', b.lines[1] == 'main:mov   eax,5;c')
+    b.set_text('section .text\nmain:\n    mov eax, 5\n    inc eax\n    dec eax\n    ret')
+    b.anchor, b.row, b.col = (3, 0), 4, 4
+    keys(a, 'C-M-m')
+    if asm.ARM:
+        a.popups.clear()
+    else:
+        keys(a, 'C-u')
+        typed(a, 'main')
+        keys(a, 'Enter')
+        check('extract procedure: a used name is refused', a.popups and 'used' in a.popups[-1].error)
+        keys(a, 'C-u')
+        typed(a, 'work')
+        keys(a, 'Enter')
+        check('extract procedure', b.lines == ['section .text', 'main:', '    mov eax, 5', '    call work', '    ret', '', 'work:', '    inc eax', '    dec eax', '    ret'], b.lines)
+        keys(a, 'C-z')
+        check('one step to undo', b.lines[3] == '    inc eax')
     b.set_text(asm.hello()[1] if not asm.ARM else 'global main\nhello: db 1\nsection .text\nmain:\n.next:\n    jmp .next\n')
     a.file_structure()
     labels = [i.label for i in a.popups.pop().items]
@@ -947,7 +968,7 @@ def assembly_editor_tests():
     b.move_to(row, b.lines[row].index('next') + 1)
     a._rename_in_buffer(b, 'next', 'again')
     check('renaming a local label', '.again:' in b.text() and 'next' not in b.text(), b.text())
-    for fn in (a.reformat_code, a.extract_method_action, a.change_signature_action, a.surround_with, a.generate, a.quick_fix):
+    for fn in (a.reformat_code, a.change_signature_action, a.extract_variable_action, a.inline_action, a.surround_with, a.generate, a.quick_fix):
         before = b.text()
         fn()
         a.popups.clear()

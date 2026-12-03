@@ -559,7 +559,15 @@ class FixesMixin:
     def reformat_code(self):
         b = self.buf
         if b and b.lang == 'asm':
-            self.status('Reformat is not available for assembly')
+            from . import asm, asmedit
+            new = asmedit.reformat(b.lines, asm.is_gas(b.path))
+            if new == b.lines:
+                self.status('Code is already formatted')
+            else:
+                row = b.row
+                b.set_text('\n'.join(new))
+                b.move_to(row, len(new[row]) - len(new[row].lstrip()))
+                self.status('Code reformatted')
             return
         if b and b.lang == 'rust':
             from .languages import rust_edition
