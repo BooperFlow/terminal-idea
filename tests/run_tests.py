@@ -802,13 +802,8 @@ def asm_tests(tmp):
         src = os.path.join(d, next(iter(files)))
         steps, cwd, exe = langx.build_command('asm', src, d)
         os.makedirs(os.path.dirname(exe), exist_ok=True)
-        out = ''
-        for step in steps:
-            r = subprocess.run(step, capture_output=True, text=True, cwd=cwd)
-            out += r.stderr + r.stdout
-            if r.returncode:
-                return src, None, out
-        return src, exe, out
+        ok, out = langx.run_steps(steps, cwd)
+        return src, exe if ok else None, out
 
     def run(name, files, want, code=0):
         src, exe, out = build(name, files)
@@ -838,9 +833,25 @@ def asm_tests(tmp):
         run('start', {'s.asm': NASM_START}, 'old style', 3)
         run('32 bits', {'s.asm': 'bits 32\n' + NASM_START.replace('mov eax, 4\n', 'push dword 4\n    pop eax\n')}, 'old style', 3)
         run('include', {'i.asm': '%include "c.inc"\nglobal main\nsection .text\nmain:\n    mov eax, CODE\n    ret\n', 'c.inc': 'CODE equ 9\n'}, '', 9)
+    if nasm and linux and shutil.which('gdb'):           # the line numbers written for Windows, with a real listing
+        fn, text = asm.hello()
+        text = text.replace('    inc ebx', '    twice ebx\n    dec ebx').replace('section .data', '%macro twice 1\n    inc %1\n    inc %1\n%endmacro\nsection .data')
+        d = os.path.join(tmp, 'asm', 'lines')
+        os.makedirs(d)
+        m = os.path.join(d, 'lines.asm')                  # the labels must not clash with those of the table
+        with open(m, 'w', encoding='utf-8') as f:
+            f.write(text.replace('line:', 'lines:').replace('[line]', '[lines]'))
+        subprocess.run([nasm, '-f', 'elf64', '-l', d + '/m.lst', '-o', d + '/m.o', m], check=True)
+        with open(d + '/m.lst', encoding='utf-8') as f, open(d + '/t.s', 'w', encoding='utf-8') as t:
+            t.write(asm.line_table(m, f.read(), elf=True))
+        r = subprocess.run([L.compiler('c'), '-no-pie', '-Wl,-z,noexecstack', '-o', d + '/m', d + '/m.o', d + '/t.s'], capture_output=True, text=True)
+        with open(m, encoding='utf-8') as f:
+            at = next(i for i, line in enumerate(f, 1) if 'twice ebx' in line)
+        g = subprocess.run(['gdb', '-q', '-nx', '-batch', '-ex', 'break %s:%d' % (m, at), '-ex', 'run', '-ex', 'next', d + '/m'], capture_output=True, text=True)
+        check('assembly: line numbers from the listing', '%d\t    twice ebx\n%d\t    dec ebx' % (at, at + 1) in g.stdout, (r.stderr, g.stdout, g.stderr))
     if shutil.which('gdb'):
         programs = [('GNU', src, exe, 'call triple')]
-        if nasm and linux:
+        if nasm:
             fn, text = asm.hello()
             s, e, out = build('debug', {fn: text})
             programs.append(('NASM', s, e, 'inc ebx'))

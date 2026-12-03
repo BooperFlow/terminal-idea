@@ -615,7 +615,7 @@ class RunningMixin:
             diags = [Diagnostic(sev, p, row, col, 1, msg) for p, row, col, sev, msg in parse_gcc_output(output)]
         nerr = sum(1 for d in diags if d.is_error)
         items = [([('$ ', 'dim', ''), (' '.join(shlex.quote(c) for c in step), 'dim', '')], None)
-                 for step in (cmd if isinstance(cmd[0], list) else [cmd])]
+                 for step in (cmd if isinstance(cmd[0], list) else [cmd]) if not callable(step)]
         if ok:
             items.append(([('✓ ', 'green', 'b'), ('Compiled in %.1f s' % (ms / 1000.0), 'fg', ''),
                            ('  (%d warning%s)' % (len(diags), '' if len(diags) == 1 else 's') if diags else '', 'warning', '')], None))

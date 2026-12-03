@@ -172,8 +172,69 @@ def _need(gas):
     return nasm, cc
 
 
+# On Windows NASM writes line numbers only in Microsoft's format, which gdb cannot read. They are taken from the listing
+# and written as DWARF by GNU as.
+_LISTED = re.compile(r'\s*(\d+)(?: ([0-9A-F]{8}) (\S+))?\s*(<\d+>)?(.*)')
+
+
+def listed_code(listing):
+    """NASM listing -> ([(offset in .text, line)], end offset, {label: offset}); lines count from 1."""
+    rows, labels, waiting = [], {}, []
+    section, end, outer = '.text', 0, 0
+    for text in listing.splitlines():
+        m = _LISTED.match(text)
+        if not m:
+            continue
+        line, offset, code, nested, source = int(m.group(1)), m.group(2), m.group(3), m.group(4), m.group(5)
+        if not nested:                      # code of a macro or an included file belongs to the line that uses it
+            outer = line
+            s = re.match(r'\s*\[?\s*(?:section|segment)\s+([.\w]+)', source, re.I)
+            if s:
+                section, waiting = s.group(1), []
+        if section != '.text':
+            continue
+        label = re.match(r'\s*([A-Za-z_]\w*)\s*:', source)
+        if label:
+            waiting.append(label.group(1))
+        if offset and not code.startswith('<'):
+            at = int(offset, 16)
+            labels.update((name, at) for name in waiting)
+            waiting = []
+            if not rows or rows[-1][1] != outer:
+                rows.append((at, outer))
+            end = at + len(re.sub(r'[^0-9A-F]', '', code)) // 2
+    return rows, end, labels
+
+
+def line_table(src, listing, elf=False):
+    """GNU as source with the DWARF line numbers of a NASM file, '' when it has no code to point at."""
+    rows, end, labels = listed_code(listing)
+    exported = re.findall(r'^\s*\[?\s*global\s+(\w+)', _read(src), re.M | re.I)
+    base = next((n for n in exported if n in labels), None)
+    if not rows or base is None:
+        return ''
+    ref = '.long' if elf else '.secrel32'
+    flags = '"",@progbits' if elf else '"dr"'
+    folder, name = (x.replace(os.sep, '/').replace('"', '') for x in os.path.split(src))
+
+    def at(offset):
+        return '%s%+d' % (base, offset - labels[base])
+    out = ['.section .debug_abbrev,' + flags, '.Labbrev:', '.uleb128 1, 0x11', '.byte 0',
+           '.uleb128 0x10, 0x17, 0x11, 1, 0x12, 7, 3, 8, 0x1b, 8, 0x13, 5, 0, 0, 0',
+           '.section .debug_info,' + flags, '.long .Linfo_end - .Linfo', '.Linfo: .short 4', ref + ' .Labbrev', '.byte 8', '.uleb128 1', ref + ' .Llines',
+           '.quad ' + at(rows[0][0]), '.quad %d' % (end - rows[0][0]), '.asciz "%s"' % name, '.asciz "%s"' % folder, '.short 0x8001', '.Linfo_end:',
+           '.section .debug_line,' + flags, '.Llines: .long .Llines_end - .Llines_start', '.Llines_start: .short 2', '.long .Lprogram - .Lheader',
+           '.Lheader: .byte 1, 1, 0xfb, 14, 10, 0, 1, 1, 1, 1, 0, 0, 0, 1, 0', '.asciz "%s"' % name, '.byte 0, 0, 0, 0',
+           '.Lprogram: .byte 0, 9, 2', '.quad ' + at(rows[0][0])]
+    pc, line = rows[0][0], 1
+    for offset, number in rows:
+        out += ['.byte 2', '.uleb128 %d' % (offset - pc), '.byte 3', '.sleb128 %d' % (number - line), '.byte 1']
+        pc, line = offset, number
+    return '\n'.join(out + ['.byte 2', '.uleb128 %d' % (end - pc), '.byte 0, 1, 1', '.Llines_end:', ''])
+
+
 def build_steps(src, exe):
-    """[argv, …] to assemble and link a program with debug information."""
+    """Steps to assemble and link a program with debug information: argv lists, or functions to call in between."""
     gas = is_gas(src)
     nasm, cc = _need(gas)
     files = sources_for(src)
@@ -187,6 +248,16 @@ def build_steps(src, exe):
             steps.append([nasm, '-f', _format(bits32), '-g'] + ([] if WINDOWS or MAC else ['-F', 'dwarf']) +
                          ['-I', os.path.dirname(f) + os.sep, '-o', obj, f])
             objects.append(obj)
+            if WINDOWS and not bits32:
+                steps[-1][1:1] = ['-l', obj[:-2] + '.lst']
+
+                def lines(f=f, stem=obj[:-2]):
+                    with open(stem + '.lst', encoding='utf-8', errors='replace') as fh:
+                        table = line_table(f, fh.read())
+                    with open(stem + '-lines.s', 'w', encoding='utf-8') as fh:
+                        fh.write(table)
+                steps.append(lines)
+                objects.append(obj[:-2] + '-lines.s')
         if MAC:
             cc = [cc, '-arch', 'x86_64']
     link = (cc if isinstance(cc, list) else [cc]) + ['-g'] + (['-m32'] if bits32 else [])

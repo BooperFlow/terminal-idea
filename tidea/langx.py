@@ -76,6 +76,20 @@ def build_command(lang, src, root):
     return None, None, None
 
 
+def run_steps(cmd, cwd):
+    """Run a build command or a list of steps (see asm.build_steps) -> (succeeded, output)."""
+    out = ''
+    for step in cmd if isinstance(cmd[0], list) else [cmd]:
+        if callable(step):
+            step()
+            continue
+        r = subprocess.run(step, capture_output=True, cwd=cwd, timeout=900)
+        out += (r.stderr + r.stdout).decode('utf-8', 'replace')
+        if r.returncode != 0:
+            return False, out
+    return True, out
+
+
 def run_command(lang, src, root, args, vm):
     """(argv, cwd) to run the program (after build_command, if any)."""
     from .osdep import EXE
@@ -224,13 +238,7 @@ class LangMixin:
             from .javatools import Diagnostic
             t0 = _t.time()
             try:
-                out, ok = '', True
-                for step in cmd if isinstance(cmd[0], list) else [cmd]:
-                    r = subprocess.run(step, capture_output=True, cwd=cwd, timeout=900)
-                    out += (r.stderr + r.stdout).decode('utf-8', 'replace')
-                    ok = r.returncode == 0
-                    if not ok:
-                        break
+                ok, out = run_steps(cmd, cwd)
             except (OSError, subprocess.TimeoutExpired) as e:
                 out, ok = str(e), False
             diags = [Diagnostic(sev, p, row, col, 1, msg) for p, row, col, sev, msg in parse_tool_output(lang, out, cwd)]
