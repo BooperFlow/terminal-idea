@@ -2618,7 +2618,7 @@ class ActionsMixin:
             rep = os.path.join(root, 'out', 'test-reports')
             cp = os.pathsep.join([p.out_dir, out_test, jar] + p.libs() + ([p.extra_cp] if p.extra_cp else []))
             from .javatools import javac_cmd, java_bin
-            cmds = [javac_cmd() + ['-encoding', 'UTF-8', '-g', '-d', out_test, '-cp', cp] + test_files,
+            cmds = [javac_cmd() + ['-encoding', 'UTF-8', '-g', '-d', out_test, '-cp', cp] + p.processor_flags() + test_files,
                     [java_bin(), '-jar', jar, '--class-path', cp, '--reports-dir', rep, '--disable-banner',
                      '--details=tree'] + ([a for s_ in sels for a in ('--select-method', s_)] if sels else ['--scan-class-path'])]
             reports = lambda: glob_reports(os.path.join(rep, '*.xml'))
@@ -4124,7 +4124,7 @@ class ActionsMixin:
                 parts.append('JDK: Java %s at %s (its bin/ is first on PATH: plain `javac` and `java` use it)' % (
                     self.jdk['version'], self.jdk['home']))
             javac, jb = 'javac', 'java'
-            flags = p.compile_flags()
+            flags = ' '.join(shlex.quote(f) for f in p.compile_flags().split())
             parts.append('Source roots: %s' % ', '.join(rel(r, p.root) for r in p.main_source_roots()))
             target = rel(b.path, p.root) if b.is_java else ' '.join(
                 rel(f, p.root) for f in [x for _, x, _ in p.main_classes()][:1])

@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+- **Lombok** works: its processor runs during analysis, build and tests; completion and go to declaration know the
+  generated getters, setters, builders and loggers.
+
 ## 2.4.1
 - **Settings** and other tall dialogs scroll when they do not fit in the terminal (mouse wheel, PgUp/PgDn, Tab).
 

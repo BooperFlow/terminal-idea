@@ -42,7 +42,7 @@ GRADLE_INIT = '''allprojects {
     tasks.register("tideaClasspath") {
         doLast {
             def ss = project.extensions.findByName("sourceSets")
-            if (ss != null) println("TIDEA_CP=" + ss.main.runtimeClasspath.asPath)
+            if (ss != null) println("TIDEA_CP=" + (ss.main.runtimeClasspath + ss.main.compileClasspath).asPath)
         }
     }
 }

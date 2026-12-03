@@ -61,7 +61,7 @@ def clean(text):
 
 
 class Member:
-    __slots__ = ('kind', 'name', 'type', 'params', 'mods', 'off', 'line', 'col', 'open', 'close', 'owner', 'throws')
+    __slots__ = ('kind', 'name', 'type', 'params', 'mods', 'off', 'line', 'col', 'open', 'close', 'owner', 'throws', 'annots')
 
     def __init__(self, kind, name, type_='', params='', mods=(), off=0):
         self.kind, self.name, self.type, self.params = kind, name, type_, params
@@ -71,6 +71,7 @@ class Member:
         self.open = self.close = None
         self.owner = None
         self.throws = ''
+        self.annots = []   # annotation texts of a field
 
     @property
     def static(self):
@@ -97,6 +98,7 @@ class TypeInfo:
         self.types = []
         self.outer = None
         self.mods = set()
+        self.annots = []
         self.enum_done = False
         self.implicit = False  # Java 25 compact source file: top-level methods form an implicit class
 
@@ -248,6 +250,7 @@ def parse(text, name='Main'):
         obj.line, obj.col = info.pos(off)
 
     def add_field_decl(t, header, hoff):
+        annots = _ANNOT.findall(header)
         h = _blank_annotations(header)
         parts = split_top(h, ',')
         if not parts:
@@ -270,6 +273,7 @@ def parse(text, name='Main'):
         for name, noff in names:
             f = Member('field', name, typ, '', mods, noff)
             f.owner = t
+            f.annots = annots
             place(f, noff)
             t.members.append(f)
 
@@ -316,6 +320,7 @@ def parse(text, name='Main'):
                 if tm and '=' not in h[:tm.start('kind')] and 'new ' not in h[:tm.start('kind')]:
                     t = TypeInfo(tm.group('kind').lstrip('@'), tm.group('name'), hoff + tm.start('name'))
                     t.mods = set(tm.group('mods').split())
+                    t.annots = _ANNOT.findall(header)
                     place(t, t.off)
                     t.open = i
                     rest = tm.group('rest')
@@ -356,7 +361,7 @@ def parse(text, name='Main'):
                     if t_outer.kind == 'enum' and not t_outer.enum_done:
                         enum_constants(t_outer, h, hoff, done=False)
                     elif '=' in h.split('(')[0]:
-                        add_field_decl(t_outer, h, hoff)
+                        add_field_decl(t_outer, header, hoff)
                     else:
                         mm = _METHOD.match(h)
                         if mm and mm.group('name') not in _KW_NOT_METHOD:
@@ -395,13 +400,13 @@ def parse(text, name='Main'):
                 else:
                     h = _blank_annotations(header)
                     if '=' in h.split('(')[0]:
-                        add_field_decl(t, h, hoff)
+                        add_field_decl(t, header, hoff)
                     else:
                         mm = _METHOD.match(h)
                         if mm and mm.group('name') not in _KW_NOT_METHOD and mm.group('type'):
                             make_method(t, h, hoff, mm)
                         else:
-                            add_field_decl(t, h, hoff)
+                            add_field_decl(t, header, hoff)
             if paren == 0:
                 seg = i + 1
         i += 1
