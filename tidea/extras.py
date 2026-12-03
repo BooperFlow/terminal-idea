@@ -715,7 +715,7 @@ class ExtrasMixin:
                 self.post(lambda: (self._settings_applied() if pulled else None,
                                    None if quiet else self.status('Settings synced with %s' % url)))
             except (OSError, RuntimeError, subprocess.TimeoutExpired) as e:
-                self.post(lambda: None if quiet else self.status('Settings sync: %s' % e, error=True))
+                self.post(lambda e=str(e): None if quiet else self.status('Settings sync: %s' % e, error=True))
         threading.Thread(target=work, daemon=True).start()
 
     # ================================================================ plugins

@@ -193,6 +193,8 @@ class ToolsMixin:
         for r in reqs:
             if r[0] <= row:
                 req = r
+        if req is None and reqs:          # caret on a comment / ### line above the first request
+            req = reqs[0]
         if req is None:
             self.status('No request here: write e.g.  GET https://example.com', error=True)
             return
@@ -220,7 +222,7 @@ class ToolsMixin:
                 status, reason, hdrs, text, ms = do_request(method, url, headers, body)
             except (OSError, ValueError) as e:
                 con.write('Request failed: %s\n' % e, 'err')
-                self.post(lambda: self.status('HTTP: %s' % e, error=True))
+                self.post(lambda e=str(e): self.status('HTTP: %s' % e, error=True))
                 return
             con.write('HTTP %d %s  (%d ms)\n' % (status, reason, ms), 'out' if status < 400 else 'err')
             for k, v in hdrs:
@@ -420,7 +422,7 @@ class ToolsMixin:
                     else:
                         res = central_search(q)
                 except (OSError, ValueError) as e:
-                    self.post(lambda: self.status('Maven Central: %s' % e, error=True))
+                    self.post(lambda e=str(e): self.status('Maven Central: %s' % e, error=True))
                     return
                 self.post(lambda: self._pick_library(res))
             threading.Thread(target=work, daemon=True).start()
@@ -446,7 +448,7 @@ class ToolsMixin:
                         self.post(lambda: (self.status('Downloaded %s (verified with SHA-1) — it is on the classpath now' % rel(p, self.project.root)),
                                            self.project.invalidate_tree(), self.restart_services()))
                     except (OSError, RuntimeError) as e:
-                        self.post(lambda: self.status('Download failed: %s' % e, error=True))
+                        self.post(lambda e=str(e): self.status('Download failed: %s' % e, error=True))
                 threading.Thread(target=work, daemon=True).start()
         items = [ListItem('%s:%s' % (g, a), v, (g, a, v), 'package') for g, a, v in res]
         where = {'maven': 'pom.xml', 'gradle': 'build.gradle'}.get(tool, 'lib/')

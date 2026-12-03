@@ -751,7 +751,8 @@ class FeaturesMixin:
                 if isinstance(cmd, dict):
                     client.request('workspace/executeCommand', {'command': cmd.get('command'), 'arguments': cmd.get('arguments', [])}, timeout=30)
             except Exception as e:  # noqa: BLE001
-                self.post(lambda: self.status('%s: %s' % (client.name, e), error=True))
+                msg = str(e)
+                self.post(lambda: self.status('%s: %s' % (client.name, msg), error=True))
         threading.Thread(target=work, daemon=True).start()
 
     def quick_fix(self):

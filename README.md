@@ -197,6 +197,9 @@ pytest, CTest, `cargo test`; результаты — в окне **Tests** (Alt
 
 ## Отладчик
 
+Java, Kotlin, Python, C/C++/Rust (gdb, или lldb-dap где gdb нет), Go (Delve, если установлен `dlv`, иначе gdb),
+JavaScript и TypeScript (инспектор Node.js).
+
 **Shift+F9** — отладка текущего файла (Java — JDI, C/C++/Rust — gdb, Python — встроенный отладчик на bdb).
 - Точки останова: **Ctrl+F8** или клик в гуттере слева от номера строки; условия — **Run → Breakpoint Condition…**,
   список — **Run → View Breakpoints…**; по умолчанию остановка и на необработанных исключениях (C/C++ — на сигналах вроде SIGSEGV).
@@ -226,8 +229,25 @@ pytest, CTest, `cargo test`; результаты — в окне **Tests** (Alt
 - После ответа, в котором Claude менял файлы, IDE предлагает **Review**: дифф каждого файла, Keep / Revert
   (или Revert All). Прежние версии остаются в локальной истории. Окно чата прокручивается колесом мыши и PgUp/PgDn.
 
+## Инструменты
+
+* **HTTP-клиент**: файлы `.http` — `GET https://…`, заголовки, тело; ▶ у строки запроса или F5, ответ в окне HTTP,
+  переменные `{{host}}` из `http-client.env.json`.
+* **Базы данных**: SQLite и PostgreSQL (через `psql`), окно Database со списком таблиц; в `.sql` F5 выполняет запрос под курсором.
+* **Build → Maven / Gradle Tasks** и **Add Library from Maven Central** (в pom.xml, build.gradle или проверенный jar в lib/).
+* **File → Open Remote Project (SSH)**: папка монтируется через sshfs, запуск и терминал — на сервере.
+* **Git → Pull Requests**: список, описание и комментарии, изменения с комментариями к строкам, checkout, approve (нужен `gh`).
+* **Git → Log of All Branches**: граф коммитов; cherry-pick, revert, checkout, новая ветка.
+* **Alt+7** — окно структуры файла; **Alt+Shift+Z** — без отвлечений; **Alt+Shift+P** — презентация.
+* Картинки (png, jpg, gif, svg) открываются прямо в терминалах kitty, Ghostty, WezTerm и iTerm2.
+* **File → Export / Import Settings**, **Settings Repository** — синхронизация настроек через git.
+* **Плагины** на Python в `~/.config/terminal-idea/plugins/*.py`: функция `register(ide)` добавляет команды
+  (`ide.add_action`), обработчики событий (`ide.on('save', …)`) и окна (`ide.add_tool_window`); пример — File → Plugins….
+
 ## Git и локальная история
 
+* Подсказки Claude при наборе (серый текст, Tab принимает) — выключены по умолчанию, включаются в настройках.
+* Code → **Fix All Problems with Claude**, **Generate Tests with Claude**.
 * Конфликты слияния: окно в три колонки (ваша версия / результат / их версия), ←/→ выбирают сторону, b — обе.
 * Коммит отдельных изменений файла (**h** в окне Git или «Select changes» в диалоге коммита).
 * Stash / unstash, действия с ветками: checkout, сравнение с текущей, merge, rebase, удаление.

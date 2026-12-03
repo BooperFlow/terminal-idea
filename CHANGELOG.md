@@ -1,5 +1,20 @@
 # Changelog
 
+## 2.2.0
+- **Debugging** JavaScript and TypeScript (Node.js inspector), Kotlin (JDI), Go with Delve, and C/C++/Rust through
+  lldb-dap where gdb is missing (macOS) — via a Debug Adapter Protocol client.
+- **Language servers while typing**: completion adds imports, renaming a file updates references, semantic highlighting.
+- **Structure** tool window (Alt+7) that follows the caret.
+- **HTTP client** for `.http` files (▶ in the gutter, `{{variables}}` from http-client.env.json, response window).
+- **Database** window: SQLite and PostgreSQL (psql), tables, `.sql` statements run with F5, result tables.
+- **Maven / Gradle tasks** and **Add Library from Maven Central** (pom.xml, build.gradle or a verified jar in lib/).
+- **Remote projects over SSH** (sshfs): programs and the terminal run on the server.
+- **GitHub pull requests** (gh): list, description and comments, diff with line comments, checkout, approve.
+- **Log of all branches** as a graph with cherry-pick, revert, checkout, new branch.
+- **Claude**: fix all problems, generate tests; optional suggestions while typing (Settings, off by default).
+- **Settings** export / import and sync through a git repository; **plugins** in Python (~/.config/terminal-idea/plugins).
+- **Images** in kitty, Ghostty, WezTerm and iTerm2; **distraction-free** (Alt+Shift+Z) and **presentation** (Alt+Shift+P) modes.
+
 ## 2.1.0
 - **New languages**: Go (build, run, gdb debugging, go test, gofmt), JavaScript and TypeScript (Node.js, node --test),
   Kotlin (kotlinc); language servers gopls, typescript-language-server, kotlin-language-server when installed.
