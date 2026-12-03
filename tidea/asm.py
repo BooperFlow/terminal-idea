@@ -250,7 +250,7 @@ def build_steps(src, exe):
         objects = []
         for i, f in enumerate(files):
             obj = os.path.join(os.path.dirname(exe), '%s-%d.o' % (os.path.splitext(os.path.basename(exe))[0], i))
-            steps.append([nasm, '-f', _format(bits32), '-g'] + ([] if WINDOWS or MAC else ['-F', 'dwarf']) +
+            steps.append([nasm, '-f', _format(bits32)] + ([] if WINDOWS else ['-g'] if MAC else ['-g', '-F', 'dwarf']) +
                          (['-I', folder + os.sep] if not WINDOWS else []) + ['-o', short(obj), short(f)])
             objects.append(short(obj))
             if WINDOWS and not bits32:
@@ -283,17 +283,17 @@ def check(path, text):
         return []
     folder = os.path.dirname(path)
     with tempfile.TemporaryDirectory(prefix='tidea-asm-') as tmp:     # a failing assembler deletes its output file
-        name = os.path.basename(path)
-        with open(os.path.join(tmp, name), 'w', encoding='utf-8') as fh:
+        f, obj = os.path.join(tmp, os.path.basename(path)), os.path.join(tmp, 'check.o')
+        with open(f, 'w', encoding='utf-8') as fh:
             fh.write(text + ('' if text.endswith('\n') else '\n'))
-        cmd = [cc, '-c', '-I', folder] + (['-Wa,-I,' + folder] if ',' not in folder else []) + ['-o', 'check.o', name] if gas else \
-            [nasm, '-f', _format(bool(_BITS32.search(text))), '-I', folder + os.sep, '-o', 'check.o', name]
+        # included files are found through the working directory
+        cmd = [cc, '-c', '-I', '.', '-o', obj, f] if gas else [nasm, '-f', _format(bool(_BITS32.search(text))), '-o', obj, f]
         try:
-            r = subprocess.run(cmd, capture_output=True, cwd=tmp, timeout=20)
+            r = subprocess.run(cmd, capture_output=True, cwd=folder, timeout=20)
         except (OSError, subprocess.TimeoutExpired):
             return []
-        found = parse_output(r.stderr.decode('utf-8', 'replace'), tmp)
-        return [(path, row, col, sev, msg) for p, row, col, sev, msg in found if os.path.basename(p) == name]
+        found = parse_output(r.stderr.decode('utf-8', 'replace'), folder)
+        return [(path, row, col, sev, msg) for p, row, col, sev, msg in found if os.path.basename(p) == os.path.basename(f)]
 
 
 _DIAG = re.compile(r'^(?:\S*ld(?:\.\w+)?(?:\.exe)?: )?((?:[A-Za-z]:)?[^:]+):(\d+):(?:(\d+):)?(?:\(\.\w+\+\w+\):)?\s*'
