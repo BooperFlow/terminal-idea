@@ -1042,18 +1042,20 @@ def toolchain_tests():
     except ValueError as e:
         check('unknown language', str(e) == 'cobol')
     calls = []
-    saved = toolchains.winget, toolchains.installed, toolchains.install_kotlin
-    toolchains.winget = lambda package, extra: calls.append(package) or package != 'GoLang.Go'
-    toolchains.installed = lambda key: key == 'python'
+    saved = toolchains.winget, toolchains.installed, toolchains.install_kotlin, toolchains.system_install
+    ready = {'python'}
+    toolchains.winget = toolchains.system_install = lambda what, extra=None: calls.append(what) or what not in ('GoLang.Go', 'go')
+    toolchains.installed = lambda key: key in ready or (key == 'cpp' and len(calls) == 2)
 
     def broken():
         raise OSError('checksum mismatch')
     toolchains.install_kotlin = broken
     try:
         n = toolchains.install(['python', 'go', 'kotlin', 'cpp'])
+        check('installing languages: skips what is there, goes on after an error', n == 2 and len(calls) == 2, (n, calls))
+        check('installing languages: tools the IDE does not find are an error', toolchains.install(['asm']) == 1)
     finally:
-        toolchains.winget, toolchains.installed, toolchains.install_kotlin = saved
-    check('installing languages: skips what is there, goes on after an error', n == 2 and calls == ['GoLang.Go', 'BrechtSanders.WinLibs.POSIX.UCRT'], (n, calls))
+        toolchains.winget, toolchains.installed, toolchains.install_kotlin, toolchains.system_install = saved
     setup = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'packaging', 'windows', 'tidea.iss'), encoding='utf-8-sig').read()
     import re
     check('the setup program offers the same languages', set(re.findall(r"AddLanguage\(\d, '(\w+)'", setup)) == set(toolchains.LANGUAGES))

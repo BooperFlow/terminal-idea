@@ -64,7 +64,7 @@ def main():
     parser.add_argument('path', nargs='?', help='project directory or a .java file (default: welcome screen)')
     parser.add_argument('--version', action='version', version='Terminal IDEA %s' % __version__)
     parser.add_argument('--selftest', action='store_true', help='check Python, curses, Java and the compiler helper, then exit')
-    parser.add_argument('--install-languages', metavar='LIST', help='Windows: install compilers and runtimes, e.g. java,python,cpp,asm,rust,go,javascript,kotlin')
+    parser.add_argument('--install-languages', metavar='LIST', help='install compilers and runtimes, e.g. java,python,cpp,asm,rust,go,javascript,kotlin')
     parser.add_argument('--force', action='store_true', help=argparse.SUPPRESS)      # install even what is there (tests)
     parser.add_argument('--wait', action='store_true', help=argparse.SUPPRESS)       # keep the window open after an error (setup)
     args = parser.parse_args()

@@ -11,9 +11,26 @@ from .languages import (INSTALL, go_exe, go_module_root, kotlin_main_class, kotl
 NEW_LANGS = ('go', 'javascript', 'typescript', 'kotlin', 'asm')
 
 
+_node_ts = {}
+
+
+def node_runs_ts(node):
+    """Some distributions (Ubuntu 26.04) build Node.js without its TypeScript support."""
+    if node not in _node_ts:
+        ok = node_version(node) >= (22, 6)
+        if ok:
+            try:
+                r = subprocess.run([node, '-p', 'process.config.variables.node_use_amaro'], capture_output=True, text=True, timeout=20)
+                ok = r.stdout.strip() != 'false'
+            except (OSError, subprocess.TimeoutExpired):
+                ok = False
+        _node_ts[node] = ok
+    return _node_ts[node]
+
+
 def ts_runner(node):
     """How to run TypeScript: ('node', flags) when Node strips types itself, else ('tsc', None) / ('tsx', path) / None."""
-    if node:
+    if node and node_runs_ts(node):
         major, minor = node_version(node)
         if (major, minor) >= (23, 6):
             return 'node', []

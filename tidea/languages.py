@@ -204,13 +204,16 @@ if os.name == 'nt':
                'go': 'winget install GoLang.Go', 'javascript': 'winget install OpenJS.NodeJS.LTS',
                'typescript': 'winget install OpenJS.NodeJS.LTS  (Node 22.6+ runs .ts directly)',
                'kotlin': 'tidea --install-languages kotlin', 'asm': 'tidea --install-languages asm'}
+elif asm.MAC:
+    INSTALL = {'c': 'xcode-select --install', 'cpp': 'xcode-select --install', 'python': 'brew install python', 'gdb': 'brew install gdb',
+               'java': 'brew install openjdk', 'rust': 'brew install rust', 'go': 'brew install go', 'javascript': 'brew install node',
+               'typescript': 'brew install node', 'kotlin': 'brew install kotlin', 'asm': 'brew install nasm'}
 else:
     INSTALL = {'c': 'sudo apt install gcc gdb', 'cpp': 'sudo apt install g++ gdb', 'python': 'sudo apt install python3',
                'gdb': 'sudo apt install gdb', 'java': 'sudo apt install openjdk-25-jdk-headless',
                'rust': 'sudo apt install rustc cargo', 'go': 'sudo apt install golang-go',
                'javascript': 'sudo apt install nodejs', 'typescript': 'sudo apt install nodejs node-typescript',
-               'kotlin': 'install kotlinc (sdk install kotlin, or the zip from kotlinlang.org)',
-               'asm': 'brew install nasm' if asm.MAC else 'sudo apt install nasm gcc gdb'}
+               'kotlin': 'tidea --install-languages kotlin', 'asm': 'sudo apt install nasm gcc gdb'}
 MAIN_RE = {
     'c': re.compile(r'^\s*(?:int|void)\s+main\s*\(', re.M),
     'cpp': re.compile(r'^\s*(?:int|auto|void)\s+main\s*\(', re.M),
@@ -534,7 +537,7 @@ def _which(*names, extra_dirs=()):
             return p
     for d in extra_dirs:
         for n in names:
-            for ext in ('', '.exe', '.cmd', '.bat'):
+            for ext in ('.exe', '.bat', '.cmd') if os.name == 'nt' else ('',):      # kotlinc without .bat is a Unix script
                 p = os.path.join(os.path.expanduser(d), n + ext)
                 if os.path.isfile(p):
                     return p
@@ -554,7 +557,8 @@ def tsc_exe():
 
 
 # where tidea --install-languages puts the Kotlin compiler
-KOTLIN_HOME = os.path.join(os.environ.get('LOCALAPPDATA') or os.path.expanduser('~'), 'Programs', 'kotlinc')
+KOTLIN_HOME = os.path.join(os.environ.get('LOCALAPPDATA') or os.path.expanduser('~'), 'Programs', 'kotlinc') if os.name == 'nt' else \
+    os.path.expanduser('~/.local/share/kotlinc')
 
 
 def kotlinc_exe():
