@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.5.0
 - **Lombok** works: its processor runs during analysis, build and tests; completion and go to declaration know the
   generated getters, setters, builders and loggers.
 
