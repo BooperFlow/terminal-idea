@@ -24,6 +24,7 @@ from .buffer import Buffer
 from .codeinsight import class_name
 from .javatools import Console
 from . import term as curses   # mouse constants (BUTTON1_PRESSED, …) keep their curses names
+from .languages import OTHER_LANGS
 from .project import CACHE_HOME, run_entry
 from .terminal import ansi_hex
 from .screen import Screen
@@ -643,6 +644,8 @@ class App(VimMixin, RebaseMixin, OverlayMixin, RemoteMixin, MoreWiringMixin, Mor
             return 'K', 'constant'
         if path.endswith('.rs'):
             return 'R', 'red'
+        if path.lower().endswith(('.asm', '.nasm', '.s')):
+            return 'A', 'green'
         if path.endswith('.jar'):
             return '▤', 'yellow'
         if path.endswith(('.md', '.txt')):
@@ -746,7 +749,7 @@ class App(VimMixin, RebaseMixin, OverlayMixin, RemoteMixin, MoreWiringMixin, Mor
                         or (b.lang == 'go' and s0.startswith('func Test')) \
                         or (b.lang in ('javascript', 'typescript') and re.match(r"(?:test|it)\s*\(\s*['\"`]", s0)):
                     run_rows[i] = ('test', i)
-        if b.lang in ('c', 'cpp', 'python', 'rust', 'go', 'javascript', 'typescript', 'kotlin'):
+        if b.lang in OTHER_LANGS:
             from .languages import main_line
             ml = main_line(b.text(), b.lang)
             if ml is not None:
@@ -1884,7 +1887,7 @@ class App(VimMixin, RebaseMixin, OverlayMixin, RemoteMixin, MoreWiringMixin, Mor
             if b.conflict:
                 right_parts.insert(0, tr('⚠ changed on disk'))
         lang = (b.lang if b and b.lang else None) or (self.project.config.get('lang') if self.project else None)
-        if lang in ('c', 'cpp', 'python', 'rust', 'go', 'javascript', 'typescript', 'kotlin'):
+        if lang in OTHER_LANGS:
             right_parts.append(self.toolchain_label(lang))
         elif self.java_version:
             right_parts.append('Java ' + (self.java_version.split('.')[0] if not self.java_version.startswith('1.') else self.java_version) +
@@ -2046,6 +2049,8 @@ class App(VimMixin, RebaseMixin, OverlayMixin, RemoteMixin, MoreWiringMixin, Mor
         cache = getattr(self, '_tool_labels', None)
         if cache is None:
             cache = self._tool_labels = {}
+        if lang == 'asm' and self.buf and self.buf.path and self.buf.path.lower().endswith('.s'):
+            lang = 'gas'
         if lang not in cache:
             from .languages import compiler, python_exe, tool_version
             import re as _re
@@ -2059,6 +2064,11 @@ class App(VimMixin, RebaseMixin, OverlayMixin, RemoteMixin, MoreWiringMixin, Mor
                 m = _re.search(r'(\d+\.\d+(?:\.\d+)?)', v)
                 name = {'go': 'Go', 'javascript': 'Node', 'typescript': 'Node', 'kotlin': 'Kotlin'}[lang]
                 cache[lang] = ('%s %s' % (name, m.group(1))) if m else '%s (not installed)' % name
+            elif lang in ('asm', 'gas'):
+                from . import asm
+                v = tool_version([shutil.which('as') or 'as', '--version'] if lang == 'gas' else [asm.nasm_exe() or 'nasm', '-v'])
+                m = _re.search(r'(\d+\.\d+(?:\.\d+)?)', v)
+                cache[lang] = ('GNU as' if lang == 'gas' else 'NASM') + (' ' + m.group(1) if m else ' (not installed)')
             elif lang == 'rust':
                 from .languages import rustc
                 rc_ = rustc()

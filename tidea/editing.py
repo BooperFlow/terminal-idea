@@ -4,6 +4,7 @@ import re
 
 from . import codegen, editorx, javaparse
 from .codeinsight import LIVE_TEMPLATES, POSTFIX, backward_expr, class_name
+from .languages import OTHER_LANGS
 from .util import is_ident_char, rel, word_bounds
 from .widgets import CompletionPopup, Field, InputDialog, ListItem, ListPopup, TextViewer
 
@@ -634,7 +635,7 @@ class EditingMixin:
 
     def file_structure(self):
         b = self.buf
-        if b and b.lang in ('c', 'cpp', 'python', 'rust', 'go', 'javascript', 'typescript', 'kotlin'):
+        if b and b.lang in OTHER_LANGS:
             self.file_structure_other(b)
             return
         if not b or not b.is_java:
@@ -666,7 +667,15 @@ class EditingMixin:
 
     def file_structure_other(self, b):
         items = []
-        if b.lang == 'rust':
+        if b.lang == 'asm':
+            for i, l in enumerate(b.lines):
+                for s, e, k in b.hl.tokens(i):
+                    if k == 'method_decl':
+                        local = l[s - 1:s] == '.'
+                        data = re.match(r'\s*:?\s*(equ|d[bwdqt]|res[bwdq]|\.\w+)\b', l[e:], re.I)
+                        items.append(ListItem('    .' + l[s:e] if local else l[s:e], data.group(1) if data else 'label', (i, s),
+                                              'field' if data else 'method'))
+        elif b.lang == 'rust':
             rx = re.compile(r'^(\s*)(?:pub(?:\([^)]*\))?\s+)?(?:const\s+|async\s+|unsafe\s+|extern\s+"\w+"\s+)*'
                             r'(fn|struct|enum|trait|impl|mod|type|const|static|macro_rules!)\s*(?:<[^>]*>\s*)?([\w:<>, ]+?)\s*(\([^)]*\))?\s*(?:[{;=(]|->|where|$)')
             for i, l in enumerate(b.lines):

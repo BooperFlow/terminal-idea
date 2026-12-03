@@ -1,14 +1,16 @@
-"""Supported languages: Java, C, C++, Python, Rust, Go, JavaScript, TypeScript, Kotlin — detection, toolchains,
+"""Supported languages: Java, C, C++, Python, Rust, Go, JavaScript, TypeScript, Kotlin, assembly — detection, toolchains,
 templates, keywords."""
 import os
 import re
 import shutil
 import subprocess
 
-LANGS = ('java', 'c', 'cpp', 'python', 'rust', 'go', 'javascript', 'typescript', 'kotlin')
+from . import asm
+
+LANGS = ('java', 'c', 'cpp', 'python', 'rust', 'go', 'javascript', 'typescript', 'kotlin', 'asm')
 OTHER_LANGS = LANGS[1:]          # everything except Java (which has its own compiler service)
 LANG_NAMES = {'java': 'Java', 'c': 'C', 'cpp': 'C++', 'python': 'Python', 'rust': 'Rust', 'go': 'Go',
-              'javascript': 'JavaScript', 'typescript': 'TypeScript', 'kotlin': 'Kotlin'}
+              'javascript': 'JavaScript', 'typescript': 'TypeScript', 'kotlin': 'Kotlin', 'asm': 'Assembly'}
 EXTS = {
     'java': ('.java',),
     'c': ('.c', '.h'),
@@ -19,11 +21,13 @@ EXTS = {
     'javascript': ('.js', '.mjs', '.cjs', '.jsx'),
     'typescript': ('.ts', '.mts', '.cts', '.tsx'),
     'kotlin': ('.kt', '.kts'),
+    'asm': ('.asm', '.nasm', '.s'),
 }
 SOURCE_EXTS = {'java': ('.java',), 'c': ('.c',), 'cpp': ('.cpp', '.cc', '.cxx', '.c++'), 'python': ('.py',), 'rust': ('.rs',),
-               'go': ('.go',), 'javascript': ('.js', '.mjs', '.cjs'), 'typescript': ('.ts', '.mts', '.cts'), 'kotlin': ('.kt',)}
+               'go': ('.go',), 'javascript': ('.js', '.mjs', '.cjs'), 'typescript': ('.ts', '.mts', '.cts'), 'kotlin': ('.kt',),
+               'asm': ('.asm', '.nasm', '.s')}
 COMMENT = {'java': '//', 'c': '//', 'cpp': '//', 'python': '#', 'rust': '//', 'go': '//', 'javascript': '//',
-           'typescript': '//', 'kotlin': '//'}
+           'typescript': '//', 'kotlin': '//', 'asm': ';'}
 
 C_KEYWORDS = frozenset('''auto break case char const continue default do double else enum extern float for goto if
 inline int long register restrict return short signed sizeof static struct switch typedef union unsigned void
@@ -158,6 +162,7 @@ LIVE_TEMPLATES = {
         'dc': ('data class', 'data class $END$(val name: String)'),
         'when': ('when', 'when ($END$) {\n    else -> {}\n}'),
     },
+    'asm': asm.TEMPLATES,
     'python': {
         'main': ('if __name__ == "__main__"', 'if __name__ == "__main__":\n    $END$'),
         'iter': ('for … in …', 'for item in $END$:\n    '),
@@ -189,6 +194,7 @@ HELLO = {
                               'console.log(greet("world"));\nfor (let i = 1; i <= 5; i++) {\n    console.log(`i = ${i}`);\n}\n'),
     'kotlin': ('Main.kt', 'fun main() {\n    println("Hello and welcome!")\n\n    for (i in 1..5) {\n'
                           '        println("i = $i")\n    }\n}\n'),
+    'asm': asm.hello(),
 }
 if os.name == 'nt':
     INSTALL = {'c': 'winget install BrechtSanders.WinLibs.POSIX.UCRT  (gcc, g++, gdb)',
@@ -197,13 +203,14 @@ if os.name == 'nt':
                'java': 'winget install EclipseAdoptium.Temurin.25.JDK', 'rust': 'winget install Rustlang.Rustup',
                'go': 'winget install GoLang.Go', 'javascript': 'winget install OpenJS.NodeJS.LTS',
                'typescript': 'winget install OpenJS.NodeJS.LTS  (Node 22.6+ runs .ts directly)',
-               'kotlin': 'tidea --install-languages kotlin'}
+               'kotlin': 'tidea --install-languages kotlin', 'asm': 'tidea --install-languages asm'}
 else:
     INSTALL = {'c': 'sudo apt install gcc gdb', 'cpp': 'sudo apt install g++ gdb', 'python': 'sudo apt install python3',
                'gdb': 'sudo apt install gdb', 'java': 'sudo apt install openjdk-25-jdk-headless',
                'rust': 'sudo apt install rustc cargo', 'go': 'sudo apt install golang-go',
                'javascript': 'sudo apt install nodejs', 'typescript': 'sudo apt install nodejs node-typescript',
-               'kotlin': 'install kotlinc (sdk install kotlin, or the zip from kotlinlang.org)'}
+               'kotlin': 'install kotlinc (sdk install kotlin, or the zip from kotlinlang.org)',
+               'asm': 'brew install nasm' if asm.MAC else 'sudo apt install nasm gcc gdb'}
 MAIN_RE = {
     'c': re.compile(r'^\s*(?:int|void)\s+main\s*\(', re.M),
     'cpp': re.compile(r'^\s*(?:int|auto|void)\s+main\s*\(', re.M),
@@ -213,6 +220,7 @@ MAIN_RE = {
     'kotlin': re.compile(r'^\s*(?:suspend\s+)?fun\s+main\s*\(', re.M),
     'javascript': re.compile(r'\A', re.M),         # every script runs
     'typescript': re.compile(r'\A', re.M),
+    'asm': asm.ENTRY,
 }
 
 
@@ -598,6 +606,8 @@ _NODE_ERR = re.compile(r'^(.+?\.(?:m?js|cjs|ts|mts|cts)):(\d+)$')
 
 def parse_tool_output(lang, text, base_dir):
     """Compiler / checker output -> [(path, row, col, severity, message)]."""
+    if lang == 'asm':
+        return asm.parse_output(text, base_dir)
     out = []
     lines = text.splitlines()
     for i, line in enumerate(lines):

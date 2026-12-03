@@ -21,9 +21,10 @@ SERVERS = {
     'javascript': [['typescript-language-server', '--stdio']],
     'typescript': [['typescript-language-server', '--stdio']],
     'kotlin': [['kotlin-language-server']],
+    'asm': [['asm-lsp']],
 }
 LANG_ID = {'c': 'c', 'cpp': 'cpp', 'python': 'python', 'java': 'java', 'rust': 'rust', 'go': 'go', 'javascript': 'javascript',
-           'typescript': 'typescript', 'kotlin': 'kotlin'}
+           'typescript': 'typescript', 'kotlin': 'kotlin', 'asm': 'asm'}
 INSTALL_HINT = {'c': 'sudo apt install clangd', 'cpp': 'sudo apt install clangd', 'python': 'sudo apt install python3-pylsp',
                 'java': 'install Eclipse jdtls and put "jdtls" on PATH', 'rust': 'sudo apt install rust-analyzer',
                 'go': 'sudo apt install gopls', 'javascript': 'npm install -g typescript-language-server typescript',

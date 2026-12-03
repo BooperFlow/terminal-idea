@@ -924,7 +924,7 @@ class MoreMixin:
         elif b and b.is_java:
             main = self.current_file_main()
             rc = self.project.ensure_run_config(main) if main else self.project.run_config()
-        elif b and b.lang in ('c', 'cpp', 'rust', 'go') and b.path:
+        elif b and b.lang in ('c', 'cpp', 'rust', 'go', 'asm') and b.path:
             rc = self.project.ensure_file_config(b.path, b.lang)
         if not rc:
             self.status('Open a program to profile (Python, Java, C, C++, Rust, Go)', error=True)

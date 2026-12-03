@@ -23,6 +23,7 @@ SKIP = re.compile(r'Exit|Claude|✦|Update|Push|Pull|GitHub|Remote|Settings Repo
 FILES = {
     'src/Main.java': b'public class Main {\n  int f(int a) { return a; }\n  public static void main(String[] args) { System.out.println(new Main().f(1)); }\n}\n',
     'a.py': b'import os\ndef f(a):\n    return a\nprint(f(1))\n', 'j.json': b'{"a": 1}\n', 'empty.txt': b'',
+    'x.asm': b'global main\nsection .text\nmain:\n    mov eax, 0\n    ret\n',
 }
 
 
@@ -61,7 +62,7 @@ def main():
         run(step)
         time.sleep(0.05)
     count = 0
-    for size, names in (((40, 140), ['src/Main.java', 'a.py', None]), ((12, 50), ['j.json', 'empty.txt']), ((24, 80), ['src/Main.java'])):
+    for size, names in (((40, 140), ['src/Main.java', 'a.py', 'x.asm', None]), ((12, 50), ['j.json', 'empty.txt']), ((24, 80), ['src/Main.java'])):
         a.term.h, a.term.w = size
         for name in names:
             for title, items in a.menus_base():

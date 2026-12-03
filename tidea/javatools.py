@@ -471,7 +471,7 @@ class Analyzer(threading.Thread):
         try:
             from .lint import lint_project
             lsp = getattr(self.app, 'lsp', None)
-            skip = {l for l in ('c', 'cpp', 'python', 'rust', 'go', 'javascript', 'typescript', 'kotlin') if lsp and lsp.active(l)}
+            skip = {l for l in ('c', 'cpp', 'python', 'rust', 'go', 'javascript', 'typescript', 'kotlin', 'asm') if lsp and lsp.active(l)}
             others = lint_project(project, self.app.open_source_texts(), skip)
         except Exception as e:  # noqa: BLE001 - a missing compiler must not break Java analysis
             self.error = str(e)

@@ -132,7 +132,7 @@ def lint_project(project, open_texts, skip=()):
     if 'rust' not in skip:
         diags += lint_rust(project, open_texts)
     from .langx import check_files
-    for lang in ('go', 'javascript', 'typescript'):
+    for lang in ('go', 'javascript', 'typescript', 'asm'):
         if lang in skip:
             continue
         texts = {p: t for p, t in open_texts.items() if lang_of(p, project.config.get('lang')) == lang}

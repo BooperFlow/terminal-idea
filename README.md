@@ -3,7 +3,7 @@
 **English** · [Русский](README.ru.md)
 
 An IDE that runs in your terminal and works like IntelliJ IDEA: the same layout, the same shortcuts.
-For **Java, Kotlin, C, C++, Python, Rust, Go, JavaScript and TypeScript** on Linux, macOS and Windows.
+For **Java, Kotlin, C, C++, Python, Rust, Go, JavaScript, TypeScript and assembly** on Linux, macOS and Windows.
 
 ![Writing and running a Java program in Terminal IDEA](docs/demo.svg)
 

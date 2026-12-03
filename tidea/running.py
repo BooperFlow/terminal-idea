@@ -26,7 +26,7 @@ class RunningMixin:
         if not then and ((b and b.lang == 'rust') or (not b and self.project.config.get('lang') == 'rust')):
             self.build_rust_project()
             return
-        if bs and not (then and b and b.lang in ('c', 'cpp', 'python', 'rust', 'go', 'javascript', 'typescript', 'kotlin')):
+        if bs and not (then and b and b.lang in ('c', 'cpp', 'python', 'rust', 'go', 'javascript', 'typescript', 'kotlin', 'asm')):
             self.tool_build(bs, then)
             return
         self.save_all(quiet=True)
@@ -454,7 +454,7 @@ class RunningMixin:
             return
         from .languages import has_main
         b = self.buf
-        if b and b.path and b.lang in ('c', 'cpp', 'python', 'rust', 'go', 'javascript', 'typescript', 'kotlin') and (b.lang in ('python', 'javascript', 'typescript') or has_main(b.text(), b.lang)):
+        if b and b.path and b.lang in ('c', 'cpp', 'python', 'rust', 'go', 'javascript', 'typescript', 'kotlin', 'asm') and (b.lang in ('python', 'javascript', 'typescript') or has_main(b.text(), b.lang)):
             self.run_config_now(self.project.ensure_file_config(b.path, b.lang), debug=debug)
             return
         if b and b.path and b.lang == 'rust':
@@ -614,7 +614,8 @@ class RunningMixin:
         if diags is None:
             diags = [Diagnostic(sev, p, row, col, 1, msg) for p, row, col, sev, msg in parse_gcc_output(output)]
         nerr = sum(1 for d in diags if d.is_error)
-        items = [([('$ ', 'dim', ''), (' '.join(shlex.quote(c) for c in cmd), 'dim', '')], None)]
+        items = [([('$ ', 'dim', ''), (' '.join(shlex.quote(c) for c in step), 'dim', '')], None)
+                 for step in (cmd if isinstance(cmd[0], list) else [cmd]) if not callable(step)]
         if ok:
             items.append(([('✓ ', 'green', 'b'), ('Compiled in %.1f s' % (ms / 1000.0), 'fg', ''),
                            ('  (%d warning%s)' % (len(diags), '' if len(diags) == 1 else 's') if diags else '', 'warning', '')], None))
@@ -635,7 +636,7 @@ class RunningMixin:
                 then()
         else:
             self.status('Compilation failed: %d error(s)' % nerr, error=True)
-            self.list_sel['Build'] = 2 if len(items) > 2 else 0
+            self.list_sel['Build'] = next((i for i, it in enumerate(items) if it[1]), 0)
             self.show_bottom('Build', focus=False)
 
     def rust_exe_path(self, rc):
@@ -839,7 +840,7 @@ class RunningMixin:
                 backend = PythonBackend(self, rc)
             else:
                 if not shutil.which('gdb'):
-                    self.status('%s debugging needs gdb: %s' % ('Rust' if lang == 'rust' else 'C/C++', INSTALL['gdb']), error=True)
+                    self.status('%s debugging needs gdb: %s' % ({'rust': 'Rust', 'asm': 'Assembly'}.get(lang, 'C/C++'), INSTALL['gdb']), error=True)
                     return
                 cmd, cwd, env = self.program_command(rc)
                 backend = GdbBackend(self, rc)
@@ -971,7 +972,7 @@ class RunningMixin:
     def view_breakpoints(self):
         items = []
         root = self.project.root if self.project else ''
-        for (path, row), cond in self.all_breakpoints(('java', 'c', 'cpp', 'python', 'rust', 'go', 'javascript', 'typescript', 'kotlin')):
+        for (path, row), cond in self.all_breakpoints(('java', 'c', 'cpp', 'python', 'rust', 'go', 'javascript', 'typescript', 'kotlin', 'asm')):
             try:
                 with open(path, encoding='utf-8', errors='replace') as f:
                     text = f.read().split('\n')[row].strip()
@@ -992,7 +993,7 @@ class RunningMixin:
                 self.open_file(path, row, 0)
             elif kind == 'clear':
                 if self.debug and self.debug.active:
-                    for (p, r), _ in self.all_breakpoints(('java', 'c', 'cpp', 'python', 'rust', 'go', 'javascript', 'typescript', 'kotlin')):
+                    for (p, r), _ in self.all_breakpoints(('java', 'c', 'cpp', 'python', 'rust', 'go', 'javascript', 'typescript', 'kotlin', 'asm')):
                         self.debug.remove_breakpoint(p, r)
                 self.breakpoints.clear()
             else:

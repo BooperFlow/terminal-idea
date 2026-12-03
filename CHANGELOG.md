@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.8.0
+- **Assembly**: NASM (`.asm`) and GNU as (`.s`, `.S`). Highlighting, errors as you type, completion of instructions and registers, F5 to
+  assemble, link and run, line by line debugging with the registers in the Variables list, formatting (Ctrl+Alt+L) and extracting
+  lines into a procedure (Ctrl+Alt+M). Windows setup can install it.
+
 ## 2.7.1
 - **The built-in terminal is about 5 times faster** with a lot of output; a program that prints megabytes in one line no longer freezes
   the screen.

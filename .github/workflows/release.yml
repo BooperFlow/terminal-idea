@@ -20,7 +20,7 @@ jobs:
         run: |
           apt-get update
           apt-get install -y --no-install-recommends git ca-certificates python3 dpkg-dev openjdk-25-jdk-headless tmux locales \
-            gcc g++ gdb libc6-dbg python3-pyflakes python3-jedi rustc cargo clangd python3-pylsp golang-go nodejs
+            gcc g++ gdb libc6-dbg python3-pyflakes python3-jedi rustc cargo clangd python3-pylsp golang-go nodejs nasm
           sed -i 's/# ru_RU.UTF-8/ru_RU.UTF-8/' /etc/locale.gen && locale-gen
       - uses: actions/checkout@v7
       - name: Static checks
@@ -169,7 +169,7 @@ jobs:
           go-version: 'stable'
       - name: Tools
         run: |
-          sudo apt-get update && sudo apt-get install -y gdb tmux
+          sudo apt-get update && sudo apt-get install -y gdb tmux nasm
           rustup component add llvm-tools-preview || true
           go install github.com/go-delve/delve/cmd/dlv@latest && echo "$HOME/go/bin" >> "$GITHUB_PATH"
           which kotlinc || echo "kotlinc not on this runner"

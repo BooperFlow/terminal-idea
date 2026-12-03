@@ -912,6 +912,88 @@ def search_tests():
     check('a small project: symbols at once', [i.label for i in a.popups[-1].view] == ['only'])
 
 
+# ================================================================ assembly in the editor
+def assembly_editor_tests():
+    from tidea import asm
+    d = Dir()
+    d.write('a.asm', b'')
+    d.write('b.s', b'main: ret\n')
+    a = make_app(d.root, ['a.asm'])
+    b = a.buf
+    check('assembly files', [f.name for f in (b, a.open_file(d.path('b.s')))] == ['a.asm', 'b.s'] and b.lang == a.buf.lang == 'asm')
+    a.open_file(b.path)
+    typed(a, 'main:')
+    keys(a, 'Enter')
+    typed(a, "mov eax, 5 ; don't")
+    keys(a, 'Enter')
+    typed(a, 'ret')
+    check('indentation after a label, apostrophes in comments', b.lines == ['main:', "    mov eax, 5 ; don't", '    ret'], b.lines)
+    b.move_to(1, 0)
+    keys(a, 'C-/')
+    once = b.lines[1]
+    b.move_to(1, 0)
+    keys(a, 'C-/')
+    check('comments', (once, b.lines[1]) == (";    mov eax, 5 ; don't", "    mov eax, 5 ; don't"), (once, b.lines[1]))
+    b.set_text('section .text\nmain:mov   eax,5;c\n\tret')
+    a.reformat_code()
+    check('formatting', b.lines == ['section .text', 'main: mov eax, 5  ;c', '    ret'], b.lines)
+    keys(a, 'C-z')
+    check('undoing it', b.lines[1] == 'main:mov   eax,5;c')
+    b.set_text('section .text\nmain:\n    mov eax, 5\n    inc eax\n    dec eax\n    ret')
+    b.anchor, b.row, b.col = (3, 0), 4, 4
+    keys(a, 'C-M-m')
+    if asm.ARM:
+        a.popups.clear()
+    else:
+        keys(a, 'C-u')
+        typed(a, 'main')
+        keys(a, 'Enter')
+        check('extract procedure: a used name is refused', a.popups and 'used' in a.popups[-1].error)
+        keys(a, 'C-u')
+        typed(a, 'work')
+        keys(a, 'Enter')
+        check('extract procedure', b.lines == ['section .text', 'main:', '    mov eax, 5', '    call work', '    ret', '', 'work:', '    inc eax', '    dec eax', '    ret'], b.lines)
+        keys(a, 'C-z')
+        check('one step to undo', b.lines[3] == '    inc eax')
+    b.set_text(asm.hello()[1] if not asm.ARM else 'global main\nhello: db 1\nsection .text\nmain:\n.next:\n    jmp .next\n')
+    a.file_structure()
+    labels = [i.label for i in a.popups.pop().items]
+    check('structure: labels and data', 'hello' in labels and any(x.endswith('main') for x in labels) and '    .next' in labels, labels)
+    a.search_everywhere('Symbols')
+    typed(a, 'main')
+    check('symbols', any('main' in i.label and i.right == 'a.asm' for i in a.popups.pop().view))
+    shown = screen_text(a)
+    check('a run mark next to main', any('▶' in line and 'main:' in line for line in shown.split('\n')))
+    row = next(i for i, line in enumerate(b.lines) if 'jmp .next' in line or 'jle .next' in line)
+    b.move_to(row, b.lines[row].index('next') + 1)
+    a._rename_in_buffer(b, 'next', 'again')
+    check('renaming a local label', '.again:' in b.text() and 'next' not in b.text(), b.text())
+    for fn in (a.reformat_code, a.change_signature_action, a.extract_variable_action, a.inline_action, a.surround_with, a.generate, a.quick_fix):
+        before = b.text()
+        fn()
+        a.popups.clear()
+        check('%s leaves assembly alone' % fn.__name__, b.text() == before)
+    for text, gas, want in (('mov rax, 0ffh ; c', False, ['keyword', 'builtin', 'op', 'number', 'comment']),
+                            ("x: db 'C:\\', 0", False, ['method_decl', 'op', 'annotation', 'string', 'op', 'number']),
+                            ('movq $5, %rax # c', True, ['keyword', 'op', 'number', 'op', 'builtin', 'comment']),
+                            ('.section .text', True, ['annotation', 'op', 'ident'])):
+        got = [k for _, _, k in asm.tokenize(text, 0, gas)[0]]
+        check('assembly colors: %s' % text, got == want, got)
+    rnd, bad = random.Random(2), None
+    for _ in range(20000):
+        line = ''.join(rnd.choice(['mov ', 'rax', '%', '$', '.', ':', ';', '#', '"', "'", '`', '\\', '/*', '*/', '//', '5', 'h', ' ', 'я', ',', 'b.eq', 'db ']) for _ in range(rnd.randrange(12)))
+        for gas in (False, True):
+            toks, _ = asm.tokenize(line, rnd.choice([0, 0, 1]), gas)
+            ends = [0] + [x for t in toks for x in t[:2]]
+            if ends != sorted(ends) or ends[-1] > len(line):
+                bad = (line, toks)
+    check('assembly tokens are ordered', bad is None, bad)
+    out = asm.parse_output("a.asm:5: error: parser: instruction expected\na.asm:6: warning: label alone [-w+label-orphan]\n"
+                           "/usr/bin/ld: /p/m.s:3:(.text+0x1): undefined reference to `foo'\nC:\\x\\a.asm:7: error: bad\nmain.S:3:10: fatal error: x.h: No such file\n", '/p')
+    check('assembler messages', [(os.path.basename(p.replace('\\', '/')), r, s) for p, r, c, s, m in out] ==
+          [('a.asm', 4, 'ERROR'), ('a.asm', 5, 'WARNING'), ('m.s', 2, 'ERROR'), ('a.asm', 6, 'ERROR'), ('main.S', 2, 'ERROR')], out)
+
+
 # ================================================================ debugger connections
 def connection_tests():
     import queue
@@ -981,7 +1063,7 @@ def main():
     for title, fn in (('Files on disk', format_tests), ('Changes by other programs', conflict_tests), ('Crash recovery', recovery_tests),
                       ('Project-wide edits', project_edit_tests), ('Git and encodings', git_encoding_tests), ('Undo', undo_tests), ('JSON, YAML, TOML, CSS, HTML', markup_tests), ('Vim mode', vim_tests),
                       ('Interactive rebase', rebase_tests), ('Speed', speed_tests), ('Big projects', index_tests), ('Program output and terminal', output_tests), ('Settings', settings_tests), ('Search everywhere', search_tests),
-                      ('Debugger connections', connection_tests), ('Compilers', toolchain_tests),
+                      ('Assembly', assembly_editor_tests), ('Debugger connections', connection_tests), ('Compilers', toolchain_tests),
                       ('Russian', lambda: translation_tests.run(check))):
         print(title)
         fn()

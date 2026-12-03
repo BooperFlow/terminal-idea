@@ -4,7 +4,7 @@
 
 ![Terminal IDEA: автодополнение и запуск программы на Java](docs/demo.svg)
 
-IDE для **Java, Kotlin, C, C++, Python, Rust, Go, JavaScript и TypeScript** в терминале Linux, macOS и Windows
+IDE для **Java, Kotlin, C, C++, Python, Rust, Go, JavaScript, TypeScript и ассемблера** в терминале Linux, macOS и Windows
 с логикой и раскладкой в стиле IntelliJ IDEA: дерево проекта, вкладки, темы (Darcula, IntelliJ Light, High Contrast),
 анализ ошибок «на лету», автодополнение, подсказки параметров в коде, quick fixes и рефакторинги (Alt+Enter),
 отладчик, покрытие кода, Git с разрешением конфликтов, тесты, запуск/сборка, встроенный терминал и Claude.
@@ -184,6 +184,14 @@ pytest, CTest, `cargo test`; результаты — в окне **Tests** (Alt
   typescript-language-server, если установлен.
 * **Kotlin** — `kotlinc` → jar и запуск на Java; kotlin-language-server, если установлен.
 * Шаблоны новых проектов, подсветка, структура файла, переход к объявлению, автодополнение.
+
+## Ассемблер
+
+* **NASM** (`.asm`, `.nasm`) и **GNU as** (`.s`, `.S`): подсветка, ошибки на лету, автодополнение инструкций и регистров, метки в структуре файла.
+* **F5** собирает и запускает программу с меткой `main` или `_start`, вместе с другими файлами папки; `bits 32` — 32-битная.
+* **Shift+F9** — отладка по строкам: в окне **Debug** видны регистры, F2 меняет значение, в выражениях можно писать `rax + 1`.
+* **Ctrl+Alt+L** выравнивает код по столбцам (машинный код не меняется), **Ctrl+Alt+M** выносит выделенные строки в процедуру.
+* Установка: `sudo apt install nasm gcc gdb`, в Windows — галочка в установщике или `tidea --install-languages asm`.
 
 ## Рефакторинги и подсказки
 

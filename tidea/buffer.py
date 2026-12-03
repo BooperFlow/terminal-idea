@@ -99,6 +99,8 @@ class Buffer:
     @property
     def comment_prefix(self):
         from .languages import COMMENT
+        if self.lang == 'asm' and self.path.lower().endswith('.s'):
+            return '//' if self.path.endswith('.S') else '#'
         if not self.lang and self.syntax in markup.COMMENTS:
             return markup.COMMENTS[self.syntax][0]
         return COMMENT.get(self.lang, '#' if self.path and self.path.endswith(('.sh', '.yml', '.yaml', '.toml', '.properties', '.cfg', '.ini', 'Makefile')) else '//')
@@ -497,6 +499,8 @@ class Buffer:
             self.insert('\n' + cind + '* ')
             return
         extra = ''
+        if self.lang == 'asm' and stripped.endswith(':') and ind == '':
+            extra = INDENT
         if stripped.endswith(('{', '(', '[')) or re.match(r'\s*(case\b.*|default\s*):\s*$', stripped):
             extra = INDENT
         after_s = after.lstrip(' \t')

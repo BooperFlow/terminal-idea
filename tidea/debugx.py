@@ -714,9 +714,9 @@ class DebugMixin:
             elif lang == 'go' and delve():
                 cmd, cwd, env = self.program_command(rc)
                 backend = DapBackend(self, rc, 'dlv', delve(), ('go',))
-            elif lang in ('c', 'cpp', 'rust', 'go') and not shutil.which('gdb') and lldb_dap():
+            elif lang in ('c', 'cpp', 'rust', 'go', 'asm') and not shutil.which('gdb') and lldb_dap():
                 cmd, cwd, env = self.program_command(rc)
-                backend = DapBackend(self, rc, 'lldb', lldb_dap(), ('c', 'cpp', 'rust', 'go'))
+                backend = DapBackend(self, rc, 'lldb', lldb_dap(), ('c', 'cpp', 'rust', 'go', 'asm'))
         except (RuntimeError, ValueError) as e:
             self.status(str(e), error=True)
             return
