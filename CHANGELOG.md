@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.6.1
+- **Typing is fast in big files**: in a Python file of 1700 lines a letter took up to 0.7 s to appear, now about 0.01 s. Git marks,
+  unused names, parameter hints and suggestions are computed in the background.
+- Fixed: a project with the same main class twice in a file did not open; a file could show the classes of one closed before it.
+- New README with pictures, in English and Russian.
+
 ## 2.6.0
 - **Windows setup asks which languages you want to use** and downloads them: Java, Python, C/C++, JavaScript/TypeScript,
   Kotlin, Go, Rust. Later: run Setup again, or `tidea --install-languages python,go`.

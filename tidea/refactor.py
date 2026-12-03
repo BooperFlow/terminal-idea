@@ -854,7 +854,7 @@ def function_params_index(lines, lang):
     res = {}
     masked = masked_lines(lines, lang)
     for r, ml in enumerate(masked):
-        name = function_name(ml, lang)
+        name = function_name(ml, lang) if '(' in ml else None
         if not name:
             continue
         i = ml.find('(', ml.find(name) + len(name))
@@ -866,7 +866,7 @@ def function_params_index(lines, lang):
         inner = lines[r][i + 1:j]
         names = [param_name(inner[s:e], lang) for s, e in split_top_level(inner, ml[i + 1:j])]
         names = [n for n in names if n and n not in ('self', 'cls', 'this')]
-        if name in res and len(res[name]) != len(names):
+        if name in res and len(res[name] or ()) != len(names):
             res[name] = None        # overloaded: ambiguous
         else:
             res.setdefault(name, names)

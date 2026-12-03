@@ -19,6 +19,7 @@ from .extras import ExtrasMixin, WiringMixin
 from .more import MoreMixin, MoreWiringMixin, load_user_themes
 from .vim import VimMixin
 from .rebase import RebaseMixin
+from .overlays import OverlayMixin
 from .buffer import Buffer
 from .codeinsight import class_name
 from .javatools import Console
@@ -87,7 +88,7 @@ class FindBar:
         return self.matches
 
 
-class App(VimMixin, RebaseMixin, RemoteMixin, MoreWiringMixin, MoreMixin, WiringMixin, ExtrasMixin, ToolsMixin, FeaturesMixin, DebugMixin, LangMixin, RunMixin, GitMixin, ActionsMixin):
+class App(VimMixin, RebaseMixin, OverlayMixin, RemoteMixin, MoreWiringMixin, MoreMixin, WiringMixin, ExtrasMixin, ToolsMixin, FeaturesMixin, DebugMixin, LangMixin, RunMixin, GitMixin, ActionsMixin):
     def __init__(self, scr, path=None):
         self.term = scr
         from .updater import settings as _settings
@@ -133,7 +134,7 @@ class App(VimMixin, RebaseMixin, RemoteMixin, MoreWiringMixin, MoreMixin, Wiring
         self.terminal = None
         self.claude = None
         self.usage_counts = None
-        self._unused_cache = {}
+        self.overlay_wait = False       # something drawn is not up to date yet (overlays.py)
         self._occ_cache = None
         self.debug = None
         self.breakpoints = {}           # path -> {row: condition}
@@ -225,7 +226,16 @@ class App(VimMixin, RebaseMixin, RemoteMixin, MoreWiringMixin, MoreMixin, Wiring
                     self.draw()
                 busy = (self.analyzer and self.analyzer.running) or self.build_running or (
                     self.intel and not self.intel.loaded) or getattr(self, 'karel_playing', False)
-                k = self.term.read_key(80 if busy or (self.run_session and self.run_session.alive) else 250)
+                k = None
+                if getattr(self, 'completion_due', False):
+                    k = self.term.read_key(0)
+                    if k is None:
+                        self.completion_tick()
+                        if self.dirty:
+                            continue
+                if k is None:
+                    k = self.term.read_key(15 if getattr(self, 'completion_busy', False) else
+                                           80 if busy or (self.run_session and self.run_session.alive) else 250)
                 if k is None:
                     if busy:
                         self.spinner += 1
@@ -272,6 +282,7 @@ class App(VimMixin, RebaseMixin, RemoteMixin, MoreWiringMixin, MoreMixin, Wiring
             return
         self.autosave_tick()
         self.hover_tick()
+        self.overlay_tick()
         b = self.buf
         if b and b.lang and self.text_rect[2]:
             self.request_lsp_inlays(b, b.top, b.top + self.text_rect[2])
@@ -287,7 +298,7 @@ class App(VimMixin, RebaseMixin, RemoteMixin, MoreWiringMixin, MoreMixin, Wiring
                     self.dirty = True
                 else:
                     self.karel_playing = False
-        versions = tuple((id(b), b.version) for b in self.buffers if b.lang)
+        versions = tuple((b.uid, b.version) for b in self.buffers if b.lang)
         if versions != self.last_versions:
             changed = self.last_versions is not None
             self.last_versions = versions
@@ -1091,22 +1102,22 @@ class App(VimMixin, RebaseMixin, RemoteMixin, MoreWiringMixin, MoreMixin, Wiring
         from .usages import unused_spans, occurrences, IDENT_KINDS
         fades = {}
         if b.lang and len(b.lines) < 20000:
-            key = (b.version, id(self.usage_counts), len(b.diags))
-            hit = self._unused_cache.get(id(b))
-            if not hit or hit[0] != key:
-                try:
-                    spans = unused_spans(b, self.usage_counts, b.diags)
-                except Exception:  # noqa: BLE001
-                    self.log_error()
-                    spans = []
-                hit = (key, spans)
-                self._unused_cache[id(b)] = hit
-            for r, s0, e0 in hit[1]:
-                fades.setdefault(r, []).append((s0, e0))
+            counts, diags = self.usage_counts, b.diags
+
+            def unused(s):
+                res = {}
+                for r, s0, e0 in unused_spans(s, counts, diags):
+                    res.setdefault(r, []).append((s0, e0, s.lines[r][s0:e0] if r < len(s.lines) else ''))
+                return res
+            found = self.overlay(b, 'unused', (b.version, id(counts), id(diags), len(diags)), unused, {})
+            for r in range(b.top, min(len(b.lines), b.top + self.H)):
+                for s0, e0, text in found.get(r, ()):
+                    if b.lines[r][s0:e0] == text:         # the line may have been edited since
+                        fades.setdefault(r, []).append((s0, e0))
         usage_rows, occ = {}, []
         name = self.caret_symbol(b)
         if name and b.sel() is None:
-            key = (id(b), b.version, name)
+            key = (b.uid, b.version, name)
             if self._occ_cache and self._occ_cache[0] == key:
                 occ = self._occ_cache[1]
             else:
@@ -1873,7 +1884,7 @@ class App(VimMixin, RebaseMixin, RemoteMixin, MoreWiringMixin, MoreMixin, Wiring
                 here.sort(key=lambda d: (not d.is_error, abs(d.col - b.col)))
                 d = here[0]
                 msg, col = d.first_line(), 'red' if d.is_error else 'warning'
-        if not msg and b and self._occ_cache and self._occ_cache[0][0] == id(b) and self._occ_cache[0][1] == b.version:
+        if not msg and b and self._occ_cache and self._occ_cache[0][0] == b.uid and self._occ_cache[0][1] == b.version:
             name = self._occ_cache[0][2]
             in_file = len(self._occ_cache[1])
             total = self.usage_counts.get(name) if self.usage_counts else None
@@ -1889,6 +1900,7 @@ class App(VimMixin, RebaseMixin, RemoteMixin, MoreWiringMixin, MoreMixin, Wiring
 
     # ------------------------------------------------------------- input
     def handle_key(self, k):
+        self.completion_keypress(k)
         self.macro_record_key(k)
         self.vim_record(k)
         self.tour_key(k)

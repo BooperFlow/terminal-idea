@@ -141,7 +141,7 @@ class EditingMixin:
         if k in edits:
             edits[k]()
             if k == 'Backspace' and self.completion:
-                self.update_completion()
+                self.request_completion()
             else:
                 self.completion = None
             return
@@ -215,12 +215,14 @@ class EditingMixin:
             return
         if is_ident_char(ch) or ch == '.':
             if self.completion and ch != '.':
-                self.update_completion()
+                self.request_completion()
                 return
             line = b.lines[b.row]
             m = re.search(r'[\w$]*$', line[:b.col])
+            if ch == '.':
+                self.completion = None
             if ch == '.' or len(m.group()) >= 1:
-                self.trigger_completion(False)
+                self.request_completion()
         else:
             self.completion = None
 
@@ -239,12 +241,22 @@ class EditingMixin:
             if explicit:
                 self.status('No suggestions')
             return
-        start, items = res
-        if explicit and len(items) == 1 and items[0].kind not in ('postfix', 'template'):
-            self.completion = CompletionPopup(start, items, b.row)
-            self.accept_completion(items[0])
+        if explicit and len(res[1]) == 1 and res[1][0].kind not in ('postfix', 'template'):
+            self.completion = CompletionPopup(res[0], res[1], b.row)
+            self.accept_completion(res[1][0])
             return
-        self.completion = CompletionPopup(start, items, b.row)
+        self.show_completion(res)
+
+    def show_completion(self, res):
+        """Open the list, or replace the open one and keep the selected item when it is still near the top."""
+        c = self.completion
+        self.completion = CompletionPopup(res[0], res[1], self.buf.row) if res else None
+        if res and c and 0 <= c.sel < len(c.items):
+            label = c.items[c.sel].label
+            for i, it in enumerate(self.completion.items[:8]):
+                if it.label == label:
+                    self.completion.sel = i
+                    break
 
     def update_completion(self):
         b = self.buf
@@ -253,13 +265,6 @@ class EditingMixin:
             self.completion = None
             return
         self.trigger_completion(False)
-        if self.completion and c and self.completion.items and c.items and 0 <= c.sel < len(c.items):
-            # keep the selected item when still present
-            label = c.items[c.sel].label
-            for i, it in enumerate(self.completion.items[:50]):
-                if it.label == label and i < 8:
-                    self.completion.sel = i
-                    break
 
     def accept_completion(self, item, replace_word=False):
         b = self.buf

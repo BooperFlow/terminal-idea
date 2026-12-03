@@ -238,7 +238,7 @@ class ExtrasMixin:
         self.show_structure = not getattr(self, 'show_structure', False)
 
     def structure_items(self, b):
-        key = (id(b), b.version)
+        key = (b.uid, b.version)
         cache = getattr(self, '_struct_cache', None)
         if cache and cache[0] == key:
             return cache[1]

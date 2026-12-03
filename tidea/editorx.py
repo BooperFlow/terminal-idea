@@ -1,5 +1,6 @@
 """Editor extras: code folding (brace and indentation blocks) and multiple carets."""
 import re
+from functools import lru_cache
 
 
 # ======================================================================== folding
@@ -72,19 +73,27 @@ def fold_end(b, row, limit=20000):
             if k < 0:
                 continue
             t = t[k + 2:]
+        if '{' not in t and '}' not in t and '/*' not in t:
             in_comment = False
-        for i, c in _code_chars(t, b.lang):
-            if t.startswith('/*', i):
-                if '*/' not in t[i + 2:]:
-                    in_comment = True
-                    break
-            if c == '{':
-                depth += 1
-            elif c == '}':
-                depth -= 1
-                if depth == 0:
-                    return r if r > row else None
+            continue
+        braces, in_comment = _braces(t, b.lang)
+        for d in braces:
+            depth += d
+            if depth == 0:
+                return r if r > row else None
     return None
+
+
+@lru_cache(maxsize=20000)
+def _braces(line, lang):
+    """(+1 / -1 for each brace in the code of the line, does it end inside a block comment)"""
+    res = []
+    for i, c in _code_chars(line, lang):
+        if line.startswith('/*', i) and '*/' not in line[i + 2:]:
+            return tuple(res), True
+        if c in '{}':
+            res.append(1 if c == '{' else -1)
+    return tuple(res), False
 
 
 def foldable(b, row):

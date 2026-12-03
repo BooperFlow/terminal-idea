@@ -38,7 +38,7 @@ def make_app(root, files=(), services=False):
             from tidea.project import CACHE_HOME
             self.history = LocalHistory(CACHE_HOME)
             self.git = Git(self.project.root)
-            self._vcs_cache = {}
+            self.vcs_stamp = 0
         ActionsMixin.start_services = start
     try:
         a = app_module.App(FakeTerm(), root)

@@ -1,5 +1,6 @@
 """Incremental Java lexer for syntax highlighting."""
 import re
+from functools import lru_cache
 
 from . import markup
 
@@ -19,7 +20,13 @@ _IDENT = re.compile(r'(?:[^\W\d]|\$)[\w$]*')  # Unicode letters: Cyrillic identi
 
 
 def tokenize(line, state, lang='java'):
-    """Return ([(start, end, kind)], end_state)."""
+    """Return ([(start, end, kind)], end_state). The list is shared between callers: do not change it."""
+    if len(line) > 400:                  # remembering every version of a huge line would cost too much memory
+        return tokenize_line(line, state, lang)
+    return _tokenize_cached(line, state, lang)
+
+
+def tokenize_line(line, state, lang='java'):
     if lang == 'python':
         return tokenize_py(line, state)
     if lang in ('c', 'cpp'):
@@ -31,6 +38,10 @@ def tokenize(line, state, lang='java'):
     if lang in markup.TOKENIZERS:
         return markup.tokenize(line, state, lang)
     return tokenize_java(line, state)
+
+
+# an edit changes one line; the others keep their tokens
+_tokenize_cached = lru_cache(maxsize=40000)(tokenize_line)
 
 
 def tokenize_java(line, state):

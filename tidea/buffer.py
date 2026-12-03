@@ -23,6 +23,9 @@ class Buffer:
     def __init__(self, path=None, text='', encoding='utf-8', raw=None):
         """raw: the bytes the text was read from; without them the file is read to notice later changes on disk."""
         self.path = os.path.realpath(path) if path else None
+        self.uid = next(_ids)            # caches use it: id() is reused after a buffer is closed
+        self.edit_time = 0.0
+        self.overlays = {}               # decorations, see overlays.py
         self.format = textfile.Format(text, encoding)
         self.chosen_encoding = None      # set by File > File Encoding…
         self.lines = textfile.normalize(text).split('\n')
@@ -36,6 +39,7 @@ class Buffer:
         self.change_id = next(_ids)
         self.saved_id = self.change_id
         self.version = 0
+        self._lang = (None, None)
         self.hl = Highlighter(self)
         self.diags = []
         self.mtime = os.path.getmtime(self.path) if self.path and os.path.exists(self.path) else 0
@@ -82,8 +86,10 @@ class Buffer:
 
     @property
     def lang(self):
-        from .languages import lang_of
-        return lang_of(self.path)
+        if self._lang[0] != self.path:
+            from .languages import lang_of
+            self._lang = (self.path, lang_of(self.path))
+        return self._lang[1]
 
     @property
     def syntax(self):
@@ -181,6 +187,7 @@ class Buffer:
             self.line_shift_hook(max(0, row - 1), delta)
         self.hl.invalidate(0)
         self.version += 1
+        self.edit_time = time.time()
         self.change_id = cid
         self.last_kind = None
         self.clamp()
@@ -195,6 +202,7 @@ class Buffer:
     def changed(self, row):
         self.change_id = next(_ids)
         self.version += 1
+        self.edit_time = time.time()
         self.hl.invalidate(max(0, row))
         n = len(self.lines)
         if n != getattr(self, '_nlines', n) and self.line_shift_hook:

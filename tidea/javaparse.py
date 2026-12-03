@@ -13,50 +13,47 @@ _IMPORT = re.compile(r'^\s*import\s+(static\s+)?([\w.]+(?:\.\*)?)\s*;', re.M)
 _KW_NOT_METHOD = {'if', 'for', 'while', 'switch', 'catch', 'synchronized', 'return', 'new', 'else', 'try', 'do'}
 
 
+_NEWLINE = re.compile('\n')
+_STRUCTURE = re.compile(r'[(){};]')
+_LITERAL = re.compile(r'//[^\n]*|/\*|"""|["\']')
+_STRING_END = {q: re.compile(r'(?:[^%s\\\n]|\\.?)*' % q, re.S) for q in '"\''}
+_NOT_NEWLINE = re.compile(r'[^\n]')
+
+
+def _blank(s):
+    return _NOT_NEWLINE.sub(' ', s) if '\n' in s else ' ' * len(s)
+
+
 def clean(text):
     """Blank out comments and string/char literal contents (keeping quotes, newlines and offsets)."""
-    out = list(text)
+    out = []
     n = len(text)
     i = 0
-    while i < n:
-        c = text[i]
-        if c == '/' and i + 1 < n and text[i + 1] == '/':
-            j = text.find('\n', i)
-            j = n if j < 0 else j
-            for k in range(i, j):
-                out[k] = ' '
-            i = j
-        elif c == '/' and i + 1 < n and text[i + 1] == '*':
-            j = text.find('*/', i + 2)
-            j = n if j < 0 else j + 2
-            for k in range(i, j):
-                if out[k] != '\n':
-                    out[k] = ' '
-            i = j
-        elif c == '"' and text.startswith('"""', i):
-            j = text.find('"""', i + 3)
+    while True:
+        m = _LITERAL.search(text, i)
+        if not m:
+            break
+        s, q = m.start(), m.group()
+        out.append(text[i:s])
+        if q[:2] == '//':
+            i = m.end()
+            out.append(' ' * (i - s))
+        elif q == '/*':
+            j = text.find('*/', s + 2)
+            i = n if j < 0 else j + 2
+            out.append(_blank(text[s:i]))
+        elif q == '"""':
+            j = text.find('"""', s + 3)
             while j > 0 and text[j - 1] == '\\':
                 j = text.find('"""', j + 1)
             j = n if j < 0 else j
-            for k in range(i + 3, j):
-                if out[k] != '\n':
-                    out[k] = ' '
+            out += [q, _blank(text[s + 3:j]), text[j:j + 3]]
             i = j + 3
-        elif c == '"' or c == "'":
-            j = i + 1
-            while j < n and text[j] != c and text[j] != '\n':
-                if text[j] == '\\':
-                    out[j] = ' '
-                    j += 1
-                    if j < n and text[j] != '\n':
-                        out[j] = ' '
-                    j += 1
-                    continue
-                out[j] = ' '
-                j += 1
-            i = j + 1
         else:
-            i += 1
+            j = _STRING_END[q].match(text, s + 1).end()
+            out += [q, _blank(text[s + 1:j]), text[j:j + 1]]
+            i = j + 1
+    out.append(text[i:])
     return ''.join(out)
 
 
@@ -212,9 +209,7 @@ def parse(text, name='Main'):
     info = FileInfo()
     c = clean(text)
     info.cleaned = c
-    for i, ch in enumerate(text):
-        if ch == '\n':
-            info.line_starts.append(i + 1)
+    info.line_starts += [m.end() for m in _NEWLINE.finditer(text)]
     m = _PACKAGE.search(c)
     if m:
         info.package = m.group(1)
@@ -224,7 +219,6 @@ def parse(text, name='Main'):
     stack = []  # entries: [kind, obj, saved_paren]
     seg = 0
     paren = 0
-    n = len(c)
 
     def ctx():
         return stack[-1] if stack else None
@@ -302,9 +296,8 @@ def parse(text, name='Main'):
         t.members.append(m)
         return m
 
-    i = 0
-    while i < n:
-        ch = c[i]
+    for mark in _STRUCTURE.finditer(c):
+        i, ch = mark.start(), mark.group()
         if ch == '(':
             paren += 1
         elif ch == ')':
@@ -409,7 +402,6 @@ def parse(text, name='Main'):
                             add_field_decl(t, header, hoff)
             if paren == 0:
                 seg = i + 1
-        i += 1
     return info
 
 
