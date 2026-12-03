@@ -272,8 +272,10 @@ jobs:
         timeout-minutes: 5
         run: |
           $p = Start-Process dist/TerminalIDEA-Setup-x64.exe -Wait -PassThru -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/LANGUAGES=python','/LOG=setup.log'
-          Get-Content setup.log | Select-String 'install-languages|Process exit code|error'
           if ($p.ExitCode -ne 0) { exit 1 }
+          $line = Select-String -Path setup.log -Pattern 'install-languages'
+          "$line"
+          if ("$line" -notmatch '-> 0$') { exit 1 }
           & "$env:LOCALAPPDATA/Programs/Terminal IDEA/tidea.exe" --version
       - uses: actions/upload-artifact@v7
         with:

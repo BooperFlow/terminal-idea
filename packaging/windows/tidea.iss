@@ -145,7 +145,10 @@ begin
     Args := Args + ' --wait';          { an error stays readable until Enter }
     Show := SW_SHOWNORMAL;
   end;
-  if not Exec(ExpandConstant('{app}\tidea.exe'), Args, '', Show, ewWaitUntilTerminated, Code) or (Code <> 0) then
+  if not Exec(ExpandConstant('{app}\tidea.exe'), Args, '', Show, ewWaitUntilTerminated, Code) then
+    Code := -1;
+  Log('tidea ' + Args + ' -> ' + IntToStr(Code));
+  if Code <> 0 then
     SuppressibleMsgBox(CustomMessage('LangFailed'), mbInformation, MB_OK, IDOK);
 end;
 
