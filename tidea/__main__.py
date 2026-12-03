@@ -55,6 +55,8 @@ def main():
         # Windows: files and child processes must use UTF-8 (Cyrillic sources, javac/gcc output)
         import subprocess
         return subprocess.call([sys.executable, '-X', 'utf8', '-m', 'tidea'] + sys.argv[1:])
+    from .osdep import refresh_path
+    refresh_path()
     cargo_bin = os.path.join(os.path.expanduser('~'), '.cargo', 'bin')     # rustup toolchains (cargo, rust-analyzer)
     if os.path.isdir(cargo_bin) and cargo_bin not in os.environ.get('PATH', '').split(os.pathsep):
         os.environ['PATH'] = os.environ.get('PATH', '') + os.pathsep + cargo_bin
@@ -62,7 +64,13 @@ def main():
     parser.add_argument('path', nargs='?', help='project directory or a .java file (default: welcome screen)')
     parser.add_argument('--version', action='version', version='Terminal IDEA %s' % __version__)
     parser.add_argument('--selftest', action='store_true', help='check Python, curses, Java and the compiler helper, then exit')
+    parser.add_argument('--install-languages', metavar='LIST', help='Windows: install compilers and runtimes, e.g. java,python,cpp,rust,go,javascript,kotlin')
+    parser.add_argument('--force', action='store_true', help=argparse.SUPPRESS)      # install even what is there (tests)
+    parser.add_argument('--wait', action='store_true', help=argparse.SUPPRESS)       # keep the window open after an error (setup)
     args = parser.parse_args()
+    if args.install_languages:
+        from .toolchains import main as install_languages
+        return install_languages(args.install_languages, args.force, args.wait)
     if args.selftest:
         return selftest()
     path = args.path

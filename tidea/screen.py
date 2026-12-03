@@ -19,6 +19,7 @@ class Screen:
         self.prev = None
         self.blank = (' ', theme.attr('fg', 'bg'))
         self.cursor_visible = None
+        self.block_cursor = self.drawn_block = False       # Vim's normal mode
 
     def resize(self, h, w):
         if (h, w) != (self.h, self.w):
@@ -101,6 +102,9 @@ class Screen:
         else:
             self.cursor_visible = False
         out.append('\x1b[?2026l')
+        if self.block_cursor != self.drawn_block:
+            self.drawn_block = self.block_cursor
+            out.append('\x1b[2 q' if self.block_cursor else '\x1b[6 q')
         data = ''.join(out).encode('utf-8', 'replace')
         view = memoryview(data)
         while view:

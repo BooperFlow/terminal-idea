@@ -52,7 +52,7 @@ class ClaudeChat:
         self.session_id = None
         self.mode = 'code'
         self.pending_tools = {}    # tool_use id -> (name, file path)
-        self.preimages = {}        # path -> text before Claude's first edit in the current run (None: new file)
+        self.preimages = {}        # path -> bytes before Claude's first edit in the current run (None: new file)
         self.input = ''
         self.scroll = 0
         self.streamed = False
@@ -207,7 +207,7 @@ class ClaudeChat:
                         path = os.path.realpath(path)
                         if path not in self.preimages:
                             try:
-                                with open(path, encoding='utf-8', newline='') as fh:
+                                with open(path, 'rb') as fh:
                                     self.preimages[path] = fh.read()
                             except OSError:
                                 self.preimages[path] = None

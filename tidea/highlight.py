@@ -1,6 +1,8 @@
 """Incremental Java lexer for syntax highlighting."""
 import re
 
+from . import markup
+
 KEYWORDS = frozenset('''abstract assert boolean break byte case catch char class const continue default do double
 else enum extends final finally float for goto if implements import instanceof int interface long native new package
 private protected public return short static strictfp super switch synchronized this throw throws transient try void
@@ -26,6 +28,8 @@ def tokenize(line, state, lang='java'):
         return tokenize_rust(line, state)
     if lang in CLIKE:
         return tokenize_clike(line, state, lang)
+    if lang in markup.TOKENIZERS:
+        return markup.tokenize(line, state, lang)
     return tokenize_java(line, state)
 
 
@@ -365,7 +369,7 @@ class Highlighter:
 
     @property
     def lang(self):
-        return getattr(self.buf, 'lang', None) or 'java'
+        return getattr(self.buf, 'lang', None) or getattr(self.buf, 'syntax', None) or 'java'
 
     def invalidate(self, row):
         if row + 1 < len(self.states):

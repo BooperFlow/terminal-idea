@@ -170,7 +170,9 @@ class LocalHistory:
             except OSError:
                 pass
         stamp = time.strftime('%Y%m%d-%H%M%S') + '-%03d' % int((time.time() % 1) * 1000)
-        with open(os.path.join(d, stamp + '.txt'), 'w', encoding='utf-8', newline='') as f:
+        while os.path.exists(os.path.join(d, stamp + '.txt')):       # two snapshots within a millisecond
+            stamp = stamp[:-3] + '%03d' % (int(stamp[-3:]) + 1)
+        with open(os.path.join(d, stamp + '.txt'), 'w', encoding='utf-8', errors='replace', newline='') as f:
             f.write(text)
         meta = os.path.join(d, 'meta.json')
         try:

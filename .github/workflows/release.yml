@@ -267,6 +267,16 @@ jobs:
           & $iscc "/DVersion=$v" packaging/windows/tidea.iss
           Compress-Archive -Path dist/tidea/* -DestinationPath dist/TerminalIDEA-windows-x64.zip
           Get-ChildItem dist
+      - name: Silent installation (with a language that is already there)
+        shell: pwsh
+        timeout-minutes: 5
+        run: |
+          $p = Start-Process dist/TerminalIDEA-Setup-x64.exe -Wait -PassThru -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/LANGUAGES=python','/LOG=setup.log'
+          if ($p.ExitCode -ne 0) { exit 1 }
+          $line = Select-String -Path setup.log -Pattern 'install-languages'
+          "$line"
+          if ("$line" -notmatch '-> 0$') { exit 1 }
+          & "$env:LOCALAPPDATA/Programs/Terminal IDEA/tidea.exe" --version
       - uses: actions/upload-artifact@v7
         with:
           name: windows

@@ -297,8 +297,8 @@ def git_tests(tmp):
     check('git repository detected', g.available)
     rc, out, err = g.commit([p], 'first')
     check('git commit', rc == 0, err)
-    marks, dels = g.line_changes(p, ['1', 'two', '3', '4'])
-    check('git gutter marks', marks.get(1) == 'mod' and marks.get(3) == 'add', marks)
+    marks, dels = g.line_changes(p, ['1', 'two', '3', '4', ''])
+    check('git gutter marks', marks == {1: 'mod', 3: 'add'}, marks)
     open(p, 'w', encoding='utf-8').write('1\n2\nthree\n')
     header, items = g.status()
     check('git status', any(os.path.realpath(x[1]) == os.path.realpath(p) for x in items), items)
@@ -851,6 +851,10 @@ def main():
     print('Git & local history')
     git_tests(tmp)
     shutil.rmtree(tmp, ignore_errors=True)
+
+    print('Editor (tests/editor_tests.py)', flush=True)
+    r = subprocess.run([sys.executable, os.path.join(ROOT, 'tests', 'editor_tests.py')])     # its own process: own settings folder
+    check('editor tests', r.returncode == 0)
     print('\n%s' % ('ALL TESTS PASSED' if not FAILS else 'FAILED: %s' % ', '.join(FAILS)))
     return 1 if FAILS else 0
 

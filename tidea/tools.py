@@ -14,6 +14,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+from . import textfile
 from .project import CACHE_HOME, load_json, save_json
 from .util import clip, rel, swidth
 from .widgets import ConfirmDialog, Field, InputDialog, ListItem, ListPopup, TextViewer
@@ -456,7 +457,7 @@ class ToolsMixin:
 
     def _add_maven_dep(self, g, a, v):
         p = os.path.join(self.project.root, 'pom.xml')
-        text = open(p, encoding='utf-8').read()
+        text = '\n'.join(self._file_lines(p))
         dep = '        <dependency>\n            <groupId>%s</groupId>\n            <artifactId>%s</artifactId>\n            <version>%s</version>\n        </dependency>\n' % (g, a, v)
         if '<dependencies>' in text:
             i = text.index('<dependencies>') + len('<dependencies>\n')
@@ -471,7 +472,7 @@ class ToolsMixin:
             p = os.path.join(self.project.root, fn)
             if os.path.exists(p):
                 break
-        text = open(p, encoding='utf-8').read()
+        text = '\n'.join(self._file_lines(p))
         line = ('    implementation("%s:%s:%s")\n' if p.endswith('.kts') else "    implementation '%s:%s:%s'\n") % (g, a, v)
         m = re.search(r'^dependencies\s*\{\s*\n', text, re.M)
         text = text[:m.end()] + line + text[m.end():] if m else text + '\ndependencies {\n' + line + '}\n'
@@ -483,10 +484,10 @@ class ToolsMixin:
             b.snapshot('edit')
             b.lines = text.split('\n')
             b.changed(0)
-            b.save()
+            if not self.save_buffer(b):
+                return
         else:
-            with open(p, 'w', encoding='utf-8') as f:
-                f.write(text)
+            textfile.rewrite(p, text)
         self.status('Added %s to %s — reloading the classpath' % (coord, os.path.basename(p)))
         if hasattr(self, 'load_tool_classpath'):
             try:

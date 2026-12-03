@@ -4,6 +4,8 @@ import os
 import shutil
 import subprocess
 
+from .textfile import parse
+
 
 class Git:
     def __init__(self, root):
@@ -23,16 +25,21 @@ class Git:
     def available(self):
         return self.root is not None
 
-    def run(self, args, cwd=None, input=None, timeout=60):
+    def run(self, args, cwd=None, input=None, timeout=60, env=None):
+        rc, out, err = self.run_bytes(args, cwd, input, timeout, env)
+        return rc, out.decode('utf-8', 'replace'), err
+
+    def run_bytes(self, args, cwd=None, input=None, timeout=60, env=None):
+        """Like run, but the output stays bytes (contents of files in any encoding)."""
         if not self.exe:
-            return 127, '', 'git is not installed'
-        env = dict(os.environ, GIT_TERMINAL_PROMPT='0', GIT_PAGER='cat', LC_ALL=os.environ.get('LC_ALL', 'C.UTF-8'))
+            return 127, b'', 'git is not installed'
+        env = dict(os.environ, GIT_TERMINAL_PROMPT='0', GIT_PAGER='cat', LC_ALL=os.environ.get('LC_ALL', 'C.UTF-8'), **(env or {}))
         try:
             r = subprocess.run([self.exe] + args, cwd=cwd or self.root, input=input, capture_output=True,
                                timeout=timeout, env=env)
         except (OSError, subprocess.TimeoutExpired) as e:
-            return 1, '', str(e)
-        return r.returncode, r.stdout.decode('utf-8', 'replace'), r.stderr.decode('utf-8', 'replace')
+            return 1, b'', str(e)
+        return r.returncode, r.stdout, r.stderr.decode('utf-8', 'replace')
 
     def refresh_head(self):
         rc, out, _ = self.run(['rev-parse', 'HEAD'])
@@ -77,10 +84,8 @@ class Git:
         rel = self.rel(path)
         if rel in self._head_cache:
             return self._head_cache[rel]
-        rc, out, _ = self.run(['show', 'HEAD:' + rel])
-        text = out if rc == 0 else None
-        if text is not None and text.endswith('\n'):
-            text = text[:-1]
+        rc, out, _ = self.run_bytes(['show', 'HEAD:' + rel])
+        text = parse(out)[0] if rc == 0 else None
         self._head_cache[rel] = text
         return text
 
@@ -91,7 +96,7 @@ class Git:
             rc, _, _ = self.run(['ls-files', '--error-unmatch', self.rel(path)])
             return ({r: 'add' for r in range(len(lines))} if rc != 0 and self.head else {}), set()
         marks, dels = {}, set()
-        sm = difflib.SequenceMatcher(None, base.replace('\r\n', '\n').split('\n'), lines, autojunk=False)
+        sm = difflib.SequenceMatcher(None, base.split('\n'), lines, autojunk=False)
         for tag, i1, i2, j1, j2 in sm.get_opcodes():
             if tag == 'insert':
                 for r in range(j1, j2):
@@ -169,8 +174,8 @@ class Git:
         return res
 
     def show_file(self, rev, path):
-        rc, out, _ = self.run(['show', '%s:%s' % (rev, self.rel(path))])
-        return out if rc == 0 else ''
+        rc, out, _ = self.run_bytes(['show', '%s:%s' % (rev, self.rel(path))])
+        return parse(out)[0] if rc == 0 else ''
 
     def blame(self, path):
         """Per line: 'author date' (or '' for uncommitted lines)."""

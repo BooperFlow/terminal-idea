@@ -8,7 +8,7 @@ import re
 import threading
 import time
 
-from . import editorx, refactor
+from . import editorx, refactor, textfile
 from .project import CACHE_HOME
 from .util import clip, fuzzy, rel, shorten_home, swidth, vcol, col_from_vcol, word_bounds, cw, TAB
 from .widgets import ConfirmDialog, Field, InputDialog, ListItem, ListPopup, Popup, TextViewer, draw_box
@@ -168,8 +168,7 @@ class FeaturesMixin:
         if b:
             return b.lines
         try:
-            with open(path, encoding='utf-8', errors='replace') as f:
-                return f.read().split('\n')
+            return textfile.read(path)[0].split('\n')
         except OSError:
             return []
 
@@ -335,7 +334,7 @@ class FeaturesMixin:
                         data = fh.read()
                     if b'\0' in data[:4096]:
                         continue
-                    lines = data.decode('utf-8', 'replace').split('\n')
+                    lines = textfile.parse(data)[0].split('\n')
                 except OSError:
                     continue
             for i, line in enumerate(lines):
@@ -413,8 +412,7 @@ class FeaturesMixin:
             else:
                 try:
                     self.history.record(p, old, 'before Replace in Path')
-                    with open(p, 'w', encoding='utf-8', newline='') as f:
-                        f.write(new)
+                    textfile.rewrite(p, new)
                 except OSError as e:
                     self.status('Cannot write %s: %s' % (p, e), error=True)
         self.fip_replace = None
@@ -430,7 +428,7 @@ class FeaturesMixin:
     def toggle_view_option(self, name):
         from . import updater
         st = updater.settings()
-        defaults = {'autosave': True, 'indent_guides': True, 'rainbow': True, 'sticky': True, 'inlays': True}
+        defaults = {'autosave': True, 'indent_guides': True, 'rainbow': True, 'sticky': True, 'inlays': True, 'vim': False}
         st['view_' + name] = not st.get('view_' + name, defaults.get(name, True))
         updater.save_settings(st)
         self.status('%s: %s' % (name.replace('_', ' ').capitalize(), 'on' if st['view_' + name] else 'off'))
@@ -444,9 +442,8 @@ class FeaturesMixin:
             return
         self._last_autosave_check = now
         idle = now - getattr(self, 'last_activity', now)
-        dirty = [b for b in self.buffers if b.path and b.modified]
-        if dirty and self.view_opt('autosave') and idle >= 15:
-            self.save_all(quiet=True)
+        dirty = self.unsaved()
+        if idle >= 15 and self.autosave(dirty):
             return
         if now - getattr(self, '_last_recovery', 0) >= 5:
             self._last_recovery = now
@@ -455,9 +452,24 @@ class FeaturesMixin:
             self._last_ws_save = now
             self.save_workspace()
 
+    def autosave(self, dirty):
+        """Save edited files; True when all are saved. Never overwrites a file that another program changed, and tries
+        a file that could not be saved again only after the next edit."""
+        todo = [b for b in dirty if not b.conflict and getattr(b, '_autosave_failed', None) != b.version]
+        if not todo or not self.view_opt('autosave'):
+            return False
+        for b in todo:
+            if not self.save_buffer(b, ask=False):
+                b._autosave_failed = b.version
+        self.project.invalidate_tree()
+        if self.analyzer:
+            self.analyzer.schedule(0.2)
+        self.save_workspace()
+        return not self.unsaved()
+
     def focus_lost(self):
-        if self.view_opt('autosave') and any(b.path and b.modified for b in self.buffers):
-            self.save_all(quiet=True)
+        if self.project:
+            self.autosave(self.unsaved())
 
     def _recovery_dir(self):
         return os.path.join(CACHE_HOME, 'recovery')
@@ -477,8 +489,7 @@ class FeaturesMixin:
             if getattr(b, '_recovery_version', None) == b.version:
                 continue
             try:
-                with open(f, 'w', encoding='utf-8') as fh:
-                    json.dump({'path': b.path, 'time': time.time(), 'text': b.text()}, fh)
+                textfile.write_bytes(f, json.dumps({'path': b.path, 'time': time.time(), 'text': b.text()}).encode('ascii'))
                 b._recovery_version = b.version
             except OSError:
                 pass
@@ -490,6 +501,15 @@ class FeaturesMixin:
                         os.remove(f)
                     except OSError:
                         pass
+
+    def drop_recovery(self, buffers):
+        """The user chose not to save: do not offer the edits again at the next start."""
+        for b in buffers:
+            if b.path and os.path.exists(self._recovery_file(b.path)):
+                try:
+                    os.remove(self._recovery_file(b.path))
+                except OSError:
+                    pass
 
     def check_recovery(self):
         d = self._recovery_dir()
@@ -507,11 +527,8 @@ class FeaturesMixin:
             path = data.get('path', '')
             if not path.startswith(root + os.sep):
                 continue
-            try:
-                disk = open(path, encoding='utf-8', newline='').read() if os.path.exists(path) else ''
-            except OSError:
-                disk = ''
-            if disk.replace('\r\n', '\n') != data.get('text', '').replace('\r\n', '\n'):
+            disk = textfile.read_text(path)
+            if disk != data.get('text', ''):
                 found.append((path, data.get('text', ''), p, data.get('time', 0)))
             else:
                 try:
@@ -523,12 +540,18 @@ class FeaturesMixin:
 
         def recover():
             for path, text, rec, _ in found:
-                b = self.open_file(path, focus=False) if os.path.exists(path) else None
-                if b is not None:
-                    b.snapshot('edit')
-                    b.lines = text.split('\n')
-                    b.changed(0)
-                    b.clamp()
+                try:
+                    if not os.path.exists(path):
+                        textfile.write_bytes(path, b'')
+                except OSError as e:
+                    self.status('Cannot create %s: %s' % (path, e.strerror or e), error=True)
+                b = self.open_file(path, focus=False)
+                if b is None:
+                    continue                 # keep the copy: it is the only one
+                b.snapshot('edit')
+                b.lines = text.split('\n')
+                b.changed(0)
+                b.clamp()
                 try:
                     os.remove(rec)
                 except OSError:
@@ -989,8 +1012,7 @@ class FeaturesMixin:
             else:
                 try:
                     self.history.record(f, text, 'before Change Signature')
-                    with open(f, 'w', encoding='utf-8', newline='') as fh:
-                        fh.write(new)
+                    textfile.rewrite(f, new)
                 except OSError as e:
                     self.status('Cannot write %s: %s' % (f, e), error=True)
         self.status('Changed signature of %s: %d call%s updated in %d file%s' % (
@@ -1650,7 +1672,8 @@ class FeaturesMixin:
                                            ('Indent Guides', '', lambda: self.toggle_view_option('indent_guides')),
                                            ('Rainbow Brackets', '', lambda: self.toggle_view_option('rainbow')),
                                            ('Sticky Lines', '', lambda: self.toggle_view_option('sticky')),
-                                           ('Markdown Preview', 'Alt+Shift+M', self.toggle_md_preview)])
+                                           ('Markdown Preview', 'Alt+Shift+M', self.toggle_md_preview),
+                                           ('Vim Mode', '', self.toggle_vim)])
         add('View', 'Claude', [('Tests', 'Alt+8', lambda: self.toggle_bottom('Tests')), ('Coverage', '', lambda: self.toggle_bottom('Coverage')),
                                ('Git', 'Alt+9', lambda: self.toggle_bottom('Git'))])
         add('Navigate', 'Class / File…', [('Search Everywhere…', 'Alt+Shift+N', self.search_everywhere),
@@ -1675,6 +1698,7 @@ class FeaturesMixin:
                                          ('Mute Breakpoints', '', self.toggle_mute_breakpoints)])
         add('Git', 'Branches…', [('Stash Changes…', '', self.git_stash), ('Unstash Changes…', '', self.git_unstash),
                                  ('Resolve Conflicts…', '', self.resolve_conflicts),
+                                 ('Interactive Rebase…', '', self.git_interactive_rebase),
                                  ('Select Changes to Commit…', '', self.git_select_hunks)])
         for title, items in menus:
             if title == 'Run':

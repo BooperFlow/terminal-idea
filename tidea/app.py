@@ -17,6 +17,8 @@ from .debugx import DebugMixin
 from .tools import ToolsMixin
 from .extras import ExtrasMixin, WiringMixin
 from .more import MoreMixin, MoreWiringMixin, load_user_themes
+from .vim import VimMixin
+from .rebase import RebaseMixin
 from .buffer import Buffer
 from .codeinsight import class_name
 from .javatools import Console
@@ -85,7 +87,7 @@ class FindBar:
         return self.matches
 
 
-class App(RemoteMixin, MoreWiringMixin, MoreMixin, WiringMixin, ExtrasMixin, ToolsMixin, FeaturesMixin, DebugMixin, LangMixin, RunMixin, GitMixin, ActionsMixin):
+class App(VimMixin, RebaseMixin, RemoteMixin, MoreWiringMixin, MoreMixin, WiringMixin, ExtrasMixin, ToolsMixin, FeaturesMixin, DebugMixin, LangMixin, RunMixin, GitMixin, ActionsMixin):
     def __init__(self, scr, path=None):
         self.term = scr
         from .updater import settings as _settings
@@ -322,12 +324,19 @@ class App(RemoteMixin, MoreWiringMixin, MoreMixin, WiringMixin, ExtrasMixin, Too
             except OSError:
                 continue
             if m != b.mtime:
-                if not b.modified:
-                    b.reload()
-                    self.status('%s reloaded from disk' % b.name)
-                else:
-                    b.mtime = m
-                    self.status('%s changed on disk; your unsaved edits are kept (File > Reload from Disk)' % b.name, error=True)
+                b.mtime = m
+                try:
+                    if not b.disk_changed():
+                        b.conflict = False           # only touched, or changed back
+                    elif not b.modified:
+                        b.reload()
+                        self.status('%s reloaded from disk' % b.name)
+                    else:
+                        b.conflict = True
+                        self.status('%s changed on disk; your unsaved edits are kept and not autosaved (Ctrl+S to choose)' % b.name,
+                                    error=True)
+                except OSError:
+                    pass
 
     # ------------------------------------------------------------------ layout
     def layout(self):
@@ -406,6 +415,7 @@ class App(RemoteMixin, MoreWiringMixin, MoreMixin, WiringMixin, ExtrasMixin, Too
                 cursor = c
         if not self.popups and self.focus in ('project',) or (self.popups and cursor is None):
             cursor = None
+        self.screen.block_cursor = bool(self.project) and self.vim_block_cursor()
         self.screen.flush(cursor)
         if self.popups and hasattr(self.popups[-1], 'after_flush'):
             self.popups[-1].after_flush(self)
@@ -1824,13 +1834,17 @@ class App(RemoteMixin, MoreWiringMixin, MoreMixin, WiringMixin, ExtrasMixin, Too
             right_parts.append('⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏'[self.spinner % 10] + ' Building')
         if self.intel and not self.intel.loaded and not self.intel.helper.error:
             right_parts.append('Indexing JDK…')
+        if self.vim_label():
+            right_parts.append(self.vim_label())
         if b:
             right_parts.append('%d:%d' % (b.row + 1, b.col + 1))
             s = b.sel()
             if s:
                 chars = len(b.get_range(*s))
                 right_parts[-1] += ' (%d chars)' % chars
-            right_parts += ['LF' if b.eol == '\n' else 'CRLF', b.encoding.upper(), '4 spaces']
+            right_parts += [b.format.eol_name, b.encoding.upper() + (' BOM' if b.format.bom else ''), '4 spaces']
+            if b.conflict:
+                right_parts.insert(0, tr('⚠ changed on disk'))
         lang = (b.lang if b and b.lang else None) or (self.project.config.get('lang') if self.project else None)
         if lang in ('c', 'cpp', 'python', 'rust', 'go', 'javascript', 'typescript', 'kotlin'):
             right_parts.append(self.toolchain_label(lang))
@@ -1876,6 +1890,7 @@ class App(RemoteMixin, MoreWiringMixin, MoreMixin, WiringMixin, ExtrasMixin, Too
     # ------------------------------------------------------------- input
     def handle_key(self, k):
         self.macro_record_key(k)
+        self.vim_record(k)
         self.tour_key(k)
         if k == 'Resize':
             self.H, self.W = self.term.size()
@@ -1896,6 +1911,8 @@ class App(RemoteMixin, MoreWiringMixin, MoreMixin, WiringMixin, ExtrasMixin, Too
                 return
         if not self.project:
             self.welcome_key(k)
+            return
+        if isinstance(k, str) and self.vim_key(k):
             return
         if self.completion and self.focus == 'editor':
             if self.completion_key(k):
