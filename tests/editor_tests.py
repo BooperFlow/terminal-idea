@@ -29,7 +29,7 @@ class Dir:
     """A temporary project folder."""
 
     def __init__(self, **files):
-        self.root = os.path.realpath(tempfile.mkdtemp(prefix='tidea-ed-'))
+        self.root = os.path.realpath(tempfile.mkdtemp(dir=HOME))
 
     def path(self, name):
         return os.path.join(self.root, *name.split('/'))
@@ -208,7 +208,7 @@ def conflict_tests():
     check('exit: stays open when a file cannot be saved', not a.quit)
     a.popups.clear()
     root = a.project.root
-    a.open_project(tempfile.mkdtemp())
+    a.open_project(tempfile.mkdtemp(dir=HOME))
     check('another project: not opened over unsaved edits', a.project.root == root and a.buffers[:1] == [b])
     a.popups.clear()
     a.close_tab(a.cur)
