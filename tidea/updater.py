@@ -111,6 +111,8 @@ def can_install():
         return False, 'installed from the APT repository'
     if os.name == 'nt':
         return (True, '') if getattr(sys, 'frozen', False) else (False, 'running from source (update with git pull)')
+    if sys.platform == 'darwin':
+        return False, 'download the new TerminalIDEA-macos-arm64.zip from the releases page (or: brew upgrade terminal-idea)'
     target = appimage_path()
     if not target:
         return False, 'running from source (update with git pull)'

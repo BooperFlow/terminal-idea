@@ -206,6 +206,14 @@ jobs:
           python3 -m tidea --selftest
       - name: Tests
         run: python3 tests/run_tests.py
+      - name: Standalone build (the same as the release zip)
+        run: |
+          python3 -m pip install --disable-pip-version-check --break-system-packages pyinstaller || python3 -m pip install --user pyinstaller
+          javac --release 17 -nowarn -d tidea/java/classes tidea/java/IdeaHelper.java tidea/java/IdeaDebugger.java
+          python3 -m PyInstaller --noconfirm --distpath dist --workpath build/pyi packaging/windows/tidea.spec
+          dist/tidea/tidea --version
+          dist/tidea/tidea --selftest
+          rm -rf tidea/java/classes
       - name: Java and C run in the IDE (tmux)
         run: |
           mkdir -p /tmp/mac/src
@@ -325,6 +333,41 @@ jobs:
           git add Formula bucket packaging/winget
           git commit -m "Package manifests for ${GITHUB_REF_NAME} (Homebrew, Scoop, winget)" || exit 0
           git push origin main
+
+  macos-package:
+    name: macOS build attached to the release (arm64)
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: publish
+    runs-on: macos-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Build tidea (PyInstaller)
+        run: |
+          python -m pip install --disable-pip-version-check pyinstaller
+          javac --release 17 -nowarn -d tidea/java/classes tidea/java/IdeaHelper.java tidea/java/IdeaDebugger.java
+          python -m PyInstaller --noconfirm --distpath dist --workpath build/pyi packaging/windows/tidea.spec
+          dist/tidea/tidea --version
+          dist/tidea/tidea --selftest
+          cd dist && ditto -c -k --keepParent tidea TerminalIDEA-macos-arm64.zip
+      - name: Attach to the release and update SHA256SUMS
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd dist
+          gh release download "${GITHUB_REF_NAME}" --pattern SHA256SUMS --clobber
+          grep -v 'TerminalIDEA-macos-arm64.zip$' SHA256SUMS > S || true
+          shasum -a 256 TerminalIDEA-macos-arm64.zip >> S
+          mv S SHA256SUMS
+          gh release upload "${GITHUB_REF_NAME}" TerminalIDEA-macos-arm64.zip SHA256SUMS --clobber
 
   pages:
     name: Deploy APT repository to GitHub Pages

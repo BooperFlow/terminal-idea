@@ -27,6 +27,9 @@ Run it in Windows Terminal. Needs a JDK 17+ (`winget install EclipseAdoptium.Tem
 
 ### macOS
 
+`TerminalIDEA-macos-arm64.zip` (Apple silicon): unzip, then `xattr -dr com.apple.quarantine tidea && ./tidea/tidea`
+(the app is not signed by Apple). Needs a JDK 17+ (`brew install openjdk`). Or with Homebrew:
+
 ```sh
 brew tap booperflow/terminal-idea https://github.com/BooperFlow/terminal-idea && brew install terminal-idea
 ```

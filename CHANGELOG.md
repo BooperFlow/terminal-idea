@@ -1,6 +1,7 @@
 # Changelog
 
-## Unreleased
+## 2.3.0
+- **macOS build** (Apple silicon): `TerminalIDEA-macos-arm64.zip` in the release — unzip and run `tidea/tidea`.
 - **Built-in terminal is now xterm-compatible** (`TERM=xterm-256color`, truecolor): Starship and other prompts,
   vim, less, htop and mc work — alternate screen, scroll regions, background colors, line drawing, wide characters.
   Esc and function keys go to full-screen programs; the mouse wheel scrolls inside them.

@@ -6,7 +6,11 @@ IDE для **Java, Kotlin, C, C++, Python, Rust, Go, JavaScript и TypeScript** 
 отладчик, покрытие кода, Git с разрешением конфликтов, тесты, запуск/сборка, встроенный терминал и Claude.
 Интерфейс на русском или английском. Python 3 без сторонних библиотек, собственный слой вывода (без curses).
 
-## macOS (Homebrew)
+## macOS
+
+Готовая сборка для Apple silicon — `TerminalIDEA-macos-arm64.zip` на странице релизов: распакуйте и запустите
+`xattr -dr com.apple.quarantine tidea && ./tidea/tidea` (приложение не подписано Apple). Нужен JDK 17+ (`brew install openjdk`).
+Либо через Homebrew:
 
 ```sh
 brew tap booperflow/terminal-idea https://github.com/BooperFlow/terminal-idea
