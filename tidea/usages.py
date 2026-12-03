@@ -4,7 +4,7 @@ import re
 from collections import Counter
 
 from . import javaparse, lombok
-from .highlight import tokenize, NORMAL
+from .highlight import tokenize, tokenize_line, NORMAL
 from .languages import lang_of, EXTS
 
 IDENT_KINDS = ('ident', 'call', 'method_decl', 'constant', 'field', 'self')
@@ -12,15 +12,19 @@ IDENT_KINDS = ('ident', 'call', 'method_decl', 'constant', 'field', 'self')
 ENTRY_POINTS = {'main', 'run', '__init__', 'toString', 'equals', 'hashCode', 'compareTo', 'compare', 'actionPerformed',
                 'paint', 'paintComponent', 'init', 'start', 'stop', 'close', 'setUp', 'tearDown', 'call', 'get', 'accept',
                 'apply', 'test', 'iterator', 'clone', 'finalize', 'readObject', 'writeObject'}
+_NAME = re.compile(r'(?<![\w$.])(?:[^\W\d]|\$)[\w$]*')
 UNUSED_DIAG = re.compile(r'imported but unused|assigned to but never used|redefinition of unused|unused variable|'
                          r'defined but not used|unused parameter|unused function|declared .*but never referenced|'
                          r'set but not used|is never used')
 
 
-def count_tokens(text, lang, counter):
+_file_counts = {}        # path -> (mtime, size, Counter): only changed files are read again
+
+
+def count_tokens(text, lang, counter, lexer=tokenize):
     state = NORMAL
     for line in text.split('\n'):
-        toks, state = tokenize(line, state, lang)
+        toks, state = lexer(line, state, lang)
         for s, e, k in toks:
             if k in IDENT_KINDS:
                 counter[line[s:e]] += 1
@@ -40,10 +44,17 @@ def project_counts(project, open_texts, limit=1500):
         if f in seen:
             continue
         try:
-            if os.path.getsize(f) > 2 * 1024 * 1024:
+            st = os.stat(f)
+            if st.st_size > 2 * 1024 * 1024:
                 continue
-            with open(f, encoding='utf-8', errors='replace') as fh:
-                count_tokens(fh.read(), lang_of(f, project.config.get('lang')) or 'java', counter)
+            hit = _file_counts.get(f)
+            if hit is None or hit[:2] != (st.st_mtime_ns, st.st_size):
+                counts = Counter()
+                with open(f, encoding='utf-8', errors='replace') as fh:
+                    # tokenize_line: the lexer's memory is for the lines on the screen
+                    count_tokens(fh.read(), lang_of(f, project.config.get('lang')) or 'java', counts, tokenize_line)
+                hit = _file_counts[f] = (st.st_mtime_ns, st.st_size, counts)
+            counter.update(hit[2])
         except OSError:
             continue
     return counter
@@ -109,9 +120,10 @@ def unused_spans(buf, counts, diags):
                 if m.kind not in ('method', 'ctor') or m.open is None or m.close is None:
                     continue
                 text = cleaned[m.open:m.close]
+                uses = Counter(_NAME.findall(text))
                 for d in re.finditer(r'(?:[\w$>\]]\s+)((?:[^\W\d]|\$)[\w$]*)\s*(?==[^=]|;)', text):
                     nm = d.group(1)
-                    if nm in ('return', 'new', 'else') or len(re.findall(r'(?<![\w$.])' + re.escape(nm) + r'(?![\w$])', text)) > 1:
+                    if nm in ('return', 'new', 'else') or uses[nm] > 1:
                         continue
                     off = m.open + d.start(1)
                     r, c = info.pos(off)

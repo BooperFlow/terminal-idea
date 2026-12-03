@@ -62,16 +62,7 @@ class VcsMixin:
         g = getattr(self, 'git', None)
         if not g or not g.available or not b.path or not b.path.startswith(g.root):
             return {}, set()
-        key = (b.version, g.head)
-        hit = self._vcs_cache.get(id(b))
-        if hit and hit[0] == key:
-            return hit[1]
-        try:
-            res = g.line_changes(b.path, b.lines)
-        except Exception:  # noqa: BLE001
-            res = ({}, set())
-        self._vcs_cache[id(b)] = (key, res)
-        return res
+        return self.overlay(b, 'git', (b.version, g.head, self.vcs_stamp), lambda s: g.line_changes(s.path, s.lines), ({}, set()))
 
     def git_refresh(self):
         g = self.git_ok(quiet=True)
@@ -80,7 +71,7 @@ class VcsMixin:
             return
         g.refresh_head()
         header, items = g.status()
-        self._vcs_cache = {}
+        self.vcs_stamp += 1                  # commits and checkouts change the marks
         sel = getattr(self, 'git_checked', None)
         if sel is None:
             sel = self.git_checked = set()

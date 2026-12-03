@@ -96,8 +96,13 @@ class Git:
             rc, _, _ = self.run(['ls-files', '--error-unmatch', self.rel(path)])
             return ({r: 'add' for r in range(len(lines))} if rc != 0 and self.head else {}), set()
         marks, dels = {}, set()
-        sm = difflib.SequenceMatcher(None, base.split('\n'), lines, autojunk=False)
+        old = base.split('\n')
+        n = min(len(old), len(lines))
+        a = next((i for i in range(n) if old[i] != lines[i]), n)          # the unchanged beginning and end
+        z = next((i for i in range(n - a) if old[-1 - i] != lines[-1 - i]), n - a)
+        sm = difflib.SequenceMatcher(None, old[a:len(old) - z], lines[a:len(lines) - z], autojunk=False)
         for tag, i1, i2, j1, j2 in sm.get_opcodes():
+            j1, j2 = j1 + a, j2 + a
             if tag == 'insert':
                 for r in range(j1, j2):
                     marks[r] = 'add'

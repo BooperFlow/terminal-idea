@@ -1121,16 +1121,16 @@ class MoreMixin:
         limit = updater.settings().get('tab_limit', 20)
         if b is not None and limit and len(self.buffers) > limit:
             used = getattr(self, '_tab_used', {})
-            used[id(b)] = time.time()
+            used[b.uid] = time.time()
             self._tab_used = used
             cands = [x for x in self.buffers if x is not b and not x.modified and not getattr(x, 'pinned', False)]
             if cands:
-                victim = min(cands, key=lambda x: used.get(id(x), 0))
+                victim = min(cands, key=lambda x: used.get(x.uid, 0))
                 self.close_tab(self.buffers.index(victim))
                 self.cur = self.buffers.index(b)
         if b is not None:
             self._tab_used = getattr(self, '_tab_used', {})
-            self._tab_used[id(b)] = time.time()
+            self._tab_used[b.uid] = time.time()
         return b
 
     def close_other_tabs(self):

@@ -283,7 +283,7 @@ class Project:
             live.add(f)
             buf = open_buffers.get(f)
             if buf is not None:
-                stamp = ('buf', buf.version, id(buf))
+                stamp = ('buf', buf.version, buf.uid)
             else:
                 try:
                     stamp = ('disk', os.path.getmtime(f))
@@ -329,7 +329,7 @@ class Project:
             if is_runnable(t):
                 binary = (info.package + '.' if info.package else '') + t.binary
                 res.append((binary, f, t))
-        res.sort()
+        res.sort(key=lambda x: x[:2])        # the same class twice in one file is an error, not a reason to crash
         return res
 
     # ---------- run configurations ----------

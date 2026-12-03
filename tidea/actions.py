@@ -246,7 +246,7 @@ class ActionsMixin(EditingMixin, PanelsMixin, FixesMixin, RunningMixin, VcsMixin
         from .project import CACHE_HOME
         self.history = LocalHistory(CACHE_HOME)
         self.git = Git(self.project.root)
-        self._vcs_cache = {}
+        self.vcs_stamp = getattr(self, 'vcs_stamp', 0) + 1
         from .lsp import LspManager
         self.lsp = LspManager(self)
         self.lsp_diags = {}
@@ -534,7 +534,8 @@ class ActionsMixin(EditingMixin, PanelsMixin, FixesMixin, RunningMixin, VcsMixin
         b = Buffer.load(path, data)
         if b.encoding != 'utf-8':
             self.status('%s is %s and stays so when saved (File > File Encoding… converts it)' % (os.path.basename(path), b.encoding))
-        b.line_shift_hook = lambda row, delta, b=b: (self.shift_breakpoints(b.path, row, delta), editorx.shift_folds(b, row, delta),
+        b.line_shift_hook = lambda row, delta, b=b: (self.shift_overlays(b, row, delta), self.shift_breakpoints(b.path, row, delta),
+                                                     editorx.shift_folds(b, row, delta),
                                                      self.shift_bookmarks(b.path, row, delta) if hasattr(self, 'shift_bookmarks') else None)
         return b
 

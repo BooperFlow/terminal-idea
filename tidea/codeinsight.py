@@ -188,6 +188,7 @@ class Intel:
         self.members_cache = {}
         self.lock = threading.Lock()
         self._lazy = {}
+        self.jedi_lock = threading.Lock()
 
     def start(self):
         threading.Thread(target=self._load, daemon=True).start()
@@ -487,13 +488,13 @@ class Intel:
 
     # ---------------- context helpers ----------------
     def file_context(self, buf):
-        info = javaparse.parse_cached(('buf', id(buf)), buf.version, buf.text, class_name(buf.path))
-        self._lazy[id(buf)] = (time.time(), info)
+        info = javaparse.parse_cached(('buf', buf.uid), buf.version, buf.text, class_name(buf.path))
+        self._lazy[buf.uid] = (time.time(), info)
         return info
 
     def file_context_lazy(self, buf):
         """For painting: big files are re-parsed at most twice a second while typing."""
-        hit = self._lazy.get(id(buf))
+        hit = self._lazy.get(buf.uid)
         if hit and len(buf.lines) > 1500 and time.time() - hit[0] < 0.5:
             return hit[1]
         return self.file_context(buf)
@@ -920,7 +921,7 @@ class Intel:
         if not prefix and not explicit and not after_dot:
             return None
         items = []
-        client = self.app.lsp_for(buf) if hasattr(self.app, 'lsp_for') else None
+        client = buf.lsp_client if hasattr(buf, 'lsp_client') else self.app.lsp_for(buf) if hasattr(self.app, 'lsp_for') else None
         if client is not None:
             from .lsp import KIND
             try:
@@ -941,14 +942,16 @@ class Intel:
         if not items and lang == 'python' and self.jedi():
             try:
                 root = self.app.project.root if self.app.project else None
-                script = self.jedi().Script(code=buf.text(), path=buf.path,
-                                            project=self.jedi().Project(root) if root else None)
+                with self.jedi_lock:                    # jedi is not thread-safe
+                    script = self.jedi().Script(code=buf.text(), path=buf.path,
+                                                project=self.jedi().Project(root) if root else None)
+                    found = [(c.name, c.type, c.description) for c in script.complete(buf.row + 1, col)[:400]]
                 kinds = {'function': 'method', 'class': 'class', 'module': 'package', 'instance': 'var',
                          'statement': 'var', 'param': 'param', 'keyword': 'keyword', 'property': 'field'}
-                for c in script.complete(buf.row + 1, col)[:400]:
-                    it = Item(c.name, kinds.get(c.type, 'var'), '', (c.description or '')[:40],
-                              params=1 if c.type in ('function', 'class') else -1,
-                              prio=0 if not c.name.startswith('_') else 4)
+                for name, typ, desc in found:
+                    it = Item(name, kinds.get(typ, 'var'), '', (desc or '')[:40],
+                              params=1 if typ in ('function', 'class') else -1,
+                              prio=0 if not name.startswith('_') else 4)
                     items.append(it)
             except Exception:  # noqa: BLE001
                 self.app.log_error()
@@ -1000,8 +1003,9 @@ class Intel:
         word = line[s:e]
         if buf.lang == 'python' and self.jedi():
             try:
-                script = self.jedi().Script(code=buf.text(), path=buf.path)
-                for d in script.goto(row + 1, s, follow_imports=True):
+                with self.jedi_lock:
+                    found = self.jedi().Script(code=buf.text(), path=buf.path).goto(row + 1, s, follow_imports=True)
+                for d in found:
                     if d.module_path and d.line:
                         return (str(d.module_path), d.line - 1, d.column)
                     return '%s is built in' % word

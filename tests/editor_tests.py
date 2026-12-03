@@ -591,6 +591,107 @@ def rebase_tests():
     check('merges are not flattened', not a.popups and 'merge' in a.status_text)
 
 
+# ================================================================ speed
+def pump(a, until, timeout=10):
+    """Run the main loop without keys until something is true."""
+    t = time.time()
+    while time.time() - t < timeout:
+        a.process_queue()
+        a.overlay_tick()
+        a.draw()
+        if until():
+            return True
+        time.sleep(0.02)
+    return False
+
+
+def speed_tests():
+    from tidea import refactor
+    from tidea.codeinsight import Item
+    from tidea.usages import unused_spans
+    check('a function declared three times', refactor.function_params_index(['def f(a):', 'def f(a, b):', 'def f(c):', 'def g(x):'], 'python') == {'g': ['x']})
+    d = Dir()
+    d.write('Two.java', b'class A { public static void main(String[] a) {} }\nclass A { public static void main(String[] a) {} }\n')
+    a = make_app(d.root)
+    a.refresh_index(force=True)
+    check('the same class twice in a file', len(a.project.main_classes()) == 2)
+
+    src = open(os.path.join(os.path.dirname(textfile.__file__), 'features.py'), encoding='utf-8').read()
+    d = Dir()
+    d.write('big.py', ('def unused_first():\n    pass\n' + src * 3 + '\ndef unused_last():\n    pass\n').encode())
+    a = make_app(d.root, ['big.py'])
+    b = a.buf
+    fresh = lambda: unused_spans(b, a.usage_counts, b.diags)  # noqa: E731
+    flat = lambda: sorted((r, s, e) for r, v in b.overlays['unused']['value'].items() for s, e, _ in v)  # noqa: E731
+    check('decorations appear in the background', pump(a, lambda: b.overlays['unused']['key'] and not a.overlay_wait) and flat() == sorted(fresh()) and flat())
+    b.move_to(2000, 0)
+    before = flat()
+    times = []
+    for ch in 'abcdefghij':
+        t = time.time()
+        keys(a, ch)
+        a.draw()
+        times.append(time.time() - t)
+    times.sort()
+    check('typing in a file of %d lines is fast' % len(b.lines), times[5] < 0.3, times)
+    check('no analysis while typing', flat() == before)
+    keys(a, 'Enter', 'Enter')
+    check('decorations move with their lines', flat() == [(r + 2 if r > 2000 else r, s, e) for r, s, e in before])
+    check('and are brought up to date after a pause', pump(a, lambda: b.overlays['unused']['key'] and b.overlays['unused']['key'][0] == b.version)
+          and flat() == sorted(fresh()))
+
+    rnd = random.Random(4)
+    problem = None
+    for _ in range(300):                # nesting depths are updated from the edited line on
+        r = rnd.randrange(len(b.lines))
+        b.move_to(r, rnd.randrange(len(b.lines[r]) + 1))
+        b.insert(rnd.choice(['(', ')', '{', '}', '"', '"""', '#', '\n', 'x', 'y = [1]\n'])) if rnd.random() < 0.8 else b.delete_lines()
+        got = list(a.bracket_depths(b))
+        b._bd = None
+        if got != a.bracket_depths(b):
+            problem = r
+            break
+    check('bracket depths after random edits', problem is None, problem)
+
+    class Intel:                        # suggestions: every word of the text
+        calls, loaded = 0, True
+
+        def complete(self, buf, explicit):
+            self.calls += 1
+            time.sleep(0.05)
+            line = buf.lines[buf.row][:buf.col]
+            start = len(line.rstrip('abcdefghijklmnopqrstuvwxyz_'))
+            items = [Item(w, 'var') for w in ('alpha', 'alphabet', 'beta') if w.startswith(line[start:])]
+            for it in items:
+                it.score = 10000
+            return (start, items) if items else None
+    d.write('s.py', b'')
+    b = a.open_file(d.path('s.py'))
+    a.intel = Intel()
+    a.lsp_for = lambda b, wait=0: None
+    typed(a, 'al')
+    check('typing does not wait for suggestions', a.completion is None and a.intel.calls == 0)
+    a.completion_tick()
+    check('suggestions arrive', pump(a, lambda: a.completion) and [i.label for i in a.completion.items] == ['alpha', 'alphabet'])
+    typed(a, 'phab')
+    check('the list follows the typed text at once', [i.label for i in a.completion.items] == ['alphabet'])
+    keys(a, 'Tab')
+    check('accepting a suggestion', b.text() == 'alphabet' and not a.completion, b.text())
+    typed(a, ' al')
+    a.completion_tick()
+    keys(a, 'Esc')
+    pump(a, lambda: not a.completion_busy)
+    check('no list after Esc', a.completion is None)
+    typed(a, 'p')
+    a.completion_tick()
+    typed(a, 'h')
+    a.completion_tick()
+    pump(a, lambda: not a.completion_busy)
+    a.completion_tick()
+    check('the latest request wins', pump(a, lambda: a.completion) and a.completion.start_col == 9)
+    a.intel = None
+
+
 # ================================================================ compilers
 def toolchain_tests():
     from tidea import javatools, toolchains
@@ -640,7 +741,7 @@ def toolchain_tests():
 def main():
     for title, fn in (('Files on disk', format_tests), ('Changes by other programs', conflict_tests), ('Crash recovery', recovery_tests),
                       ('Project-wide edits', project_edit_tests), ('Git and encodings', git_encoding_tests), ('Undo', undo_tests), ('JSON, YAML, TOML, CSS, HTML', markup_tests), ('Vim mode', vim_tests),
-                      ('Interactive rebase', rebase_tests), ('Compilers', toolchain_tests)):
+                      ('Interactive rebase', rebase_tests), ('Speed', speed_tests), ('Compilers', toolchain_tests)):
         print(title)
         fn()
     shutil.rmtree(HOME, ignore_errors=True)

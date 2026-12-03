@@ -581,14 +581,17 @@ class FeaturesMixin:
         cache = getattr(self, '_inlay_cache', None)
         if cache is None:
             cache = self._inlay_cache = {}
-        ent = cache.get(id(b))
+        ent = cache.get(b.uid)
         if ent is None or ent['version'] != b.version:
             old = ent
-            ent = cache[id(b)] = {'version': b.version, 'rows': {}, 'lsp': None, 'lsp_range': None, 'pending': False}
+            ent = cache[b.uid] = {'version': b.version, 'rows': {}, 'lsp': None, 'lsp_range': None, 'pending': False}
             if old and old.get('pending'):
                 ent['pending'] = True
         if ent['lsp'] is not None:
             return ent['lsp'].get(li, ())
+        idx = self._param_index(b)
+        if ent.get('idx') is not idx:            # computed in the background: newer than these rows
+            ent['idx'], ent['rows'] = idx, {}
         if li not in ent['rows']:
             try:
                 ent['rows'][li] = self.builtin_param_hints(b, li)
@@ -603,7 +606,7 @@ class FeaturesMixin:
         c = lsp.clients.get(b.lang)
         if not c or not c.capabilities.get('inlayHintProvider'):
             return
-        ent = getattr(self, '_inlay_cache', {}).get(id(b))
+        ent = getattr(self, '_inlay_cache', {}).get(b.uid)
         if ent is None or ent['pending'] or (ent['lsp'] is not None and ent['lsp_range'] and ent['lsp_range'][0] <= r1 and r2 <= ent['lsp_range'][1]):
             return
         if time.time() - getattr(b, '_last_edit_time', 0) < 0.4:
@@ -637,7 +640,7 @@ class FeaturesMixin:
                 rows = None
 
             def done():
-                e2 = getattr(self, '_inlay_cache', {}).get(id(b))
+                e2 = getattr(self, '_inlay_cache', {}).get(b.uid)
                 if e2 is None:
                     return
                 e2['pending'] = False
@@ -648,14 +651,15 @@ class FeaturesMixin:
         threading.Thread(target=work, daemon=True).start()
 
     def _param_index(self, b):
-        key = (id(b), b.version)
-        cache = getattr(self, '_pidx_cache', None)
-        if cache and cache[0] == key:
-            return cache[1]
-        idx = refactor.function_params_index(b.lines, b.lang) if b.lang != 'java' else {}
-        if b.lang == 'java' and self.project:
+        if b.lang != 'java':
+            return self.overlay(b, 'params', b.version, lambda s: refactor.function_params_index(s.lines, s.lang), {})
+        if not self.project:
+            return {}
+        index = self.project.index
+
+        def java(s):
             counts = {}
-            for name, q, f, t, info in self.project.classes():
+            for q, f, t, info in (x for lst in list(index.values()) for x in lst):
                 for m in t.members:
                     if m.kind in ('method', 'ctor') and m.params.strip():
                         names = [refactor.param_name(p, 'java') for p in refactor.split_params(m.params)]
@@ -664,9 +668,8 @@ class FeaturesMixin:
                             counts[key2] = None
                         else:
                             counts[key2] = names
-            idx = {k: v for k, v in counts.items() if v}
-        self._pidx_cache = (key, idx)
-        return idx
+            return {k: v for k, v in counts.items() if v}
+        return self.overlay(b, 'params', id(index), java, {})
 
     def builtin_param_hints(self, b, li):
         line = b.lines[li]
@@ -1091,6 +1094,15 @@ class FeaturesMixin:
         if not self.view_opt('sticky') or b.top <= 0 or not b.lang:
             return []
         first = b.top
+        hit = getattr(b, '_sticky', None)
+        if hit and hit[0] == first and (hit[1] == b.version or (b.row >= first and time.time() - b.edit_time < 0.2)):
+            self.overlay_wait = self.overlay_wait or hit[1] != b.version
+            return [r for r in hit[2] if r < len(b.lines)]
+        res = self._sticky_rows(b, first, max_rows)
+        b._sticky = (first, b.version, res)
+        return res
+
+    def _sticky_rows(self, b, first, max_rows):
         res = []
         r = first
         guard = 0
@@ -1155,9 +1167,18 @@ class FeaturesMixin:
             i += 1
         if i == len(lines) == len(old):
             return st['depth']
+        # lines below the edit keep their depth when the nesting and the lexer state there are the same as before
+        shift = len(lines) - len(old)
+        z = len(lines)
+        while z > i and z - 1 - shift >= i and lines[z - 1] is old[z - 1 - shift]:
+            z -= 1
         depth = st['depth'][:i + 1] or [0]
         d = depth[-1]
+        states = st.get('states', [])
         for r in range(i, len(lines)):
+            if r >= z and r - shift < len(states) and d == st['depth'][r - shift] and b.hl.state_at(r) == states[r - shift]:
+                depth += st['depth'][r - shift + 1:]
+                break
             for s, e, k in b.hl.tokens(r):
                 if k == 'op':
                     ch = lines[r][s]
@@ -1168,6 +1189,8 @@ class FeaturesMixin:
             depth.append(d)
         st['lines'] = list(lines)
         st['depth'] = depth
+        b.hl.state_at(len(lines) - 1)
+        st['states'] = list(b.hl.states)
         return depth
 
     # ================================================================ context menus
