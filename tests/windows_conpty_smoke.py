@@ -50,7 +50,8 @@ def pump(seconds, until=None):
         if chunk is None:
             break
         screen += chunk
-        if until and until in plain_text():
+        # the renderer moves the cursor instead of printing runs of spaces: compare without spaces
+        if until and until.replace(' ', '') in plain_text().replace(' ', ''):
             return True
     return False
 
