@@ -1,9 +1,9 @@
 class TerminalIdea < Formula
   desc "Terminal IDE in the style of IntelliJ IDEA for Java, Kotlin, C, C++, Python, Rust, Go, JavaScript and TypeScript"
   homepage "https://github.com/BooperFlow/terminal-idea"
-  url "https://github.com/BooperFlow/terminal-idea/archive/refs/tags/v2.3.0.tar.gz"
-  sha256 "489cc3e55380612b99831780cf154e699b6e858acf1db63a6feae5c1f89b5cad"
-  version "2.3.0"
+  url "https://github.com/BooperFlow/terminal-idea/archive/refs/tags/v2.3.1.tar.gz"
+  sha256 "22dc06aebc94ba01f74f1a429146834f715549da17a75630a38610e5d84622eb"
+  version "2.3.1"
 
   depends_on "openjdk"
   depends_on "python@3.13"
