@@ -68,14 +68,18 @@ end
     d = os.path.join(ROOT, 'packaging', 'winget', version)
     os.makedirs(d, exist_ok=True)
     pid = 'BooperFlow.TerminalIDEA'
+    url = 'https://github.com/' + REPO
+    head = '# yaml-language-server: $schema=https://aka.ms/winget-manifest.%s.1.10.0.schema.json\n\nPackageIdentifier: ' + pid + '\nPackageVersion: ' + version + '\n'
+    tail = 'ManifestType: %s\nManifestVersion: 1.10.0\n'
     files = {
-        pid + '.yaml': 'PackageIdentifier: %s\nPackageVersion: %s\nDefaultLocale: en-US\nManifestType: version\nManifestVersion: 1.6.0\n' % (pid, version),
-        pid + '.installer.yaml': ('PackageIdentifier: %s\nPackageVersion: %s\nInstallerType: inno\nScope: user\n'
-                                  'Commands:\n- tidea\nInstallers:\n- Architecture: x64\n  InstallerUrl: %sTerminalIDEA-Setup-x64.exe\n'
-                                  '  InstallerSha256: %s\nManifestType: installer\nManifestVersion: 1.6.0\n') % (pid, version, base, setup_sha.upper()),
-        pid + '.locale.en-US.yaml': ('PackageIdentifier: %s\nPackageVersion: %s\nPackageLocale: en-US\nPublisher: BooperFlow\n'
-                                     'PackageName: Terminal IDEA\nLicense: Proprietary\nShortDescription: %s\n'
-                                     'PackageUrl: https://github.com/%s\nManifestType: defaultLocale\nManifestVersion: 1.6.0\n') % (pid, version, DESC, REPO),
+        pid + '.yaml': head % 'version' + 'DefaultLocale: en-US\n' + tail % 'version',
+        pid + '.installer.yaml': head % 'installer' + (
+            'MinimumOSVersion: 10.0.17763.0\nInstallerType: inno\nScope: user\nUpgradeBehavior: install\nCommands:\n- tidea\nInstallers:\n'
+            '- Architecture: x64\n  InstallerUrl: %sTerminalIDEA-Setup-x64.exe\n  InstallerSha256: %s\n') % (base, setup_sha.upper()) + tail % 'installer',
+        pid + '.locale.en-US.yaml': head % 'defaultLocale' + (
+            'PackageLocale: en-US\nPublisher: BooperFlow\nPublisherUrl: https://github.com/BooperFlow\nPublisherSupportUrl: %s/issues\n'
+            'PackageName: Terminal IDEA\nPackageUrl: %s\nLicense: Proprietary\nShortDescription: %s\nTags:\n- ide\n- java\n- python\n- terminal\n- tui\n'
+            'ReleaseNotesUrl: %s/releases/tag/%s\n') % (url, url, DESC, url, tag) + tail % 'defaultLocale',
     }
     for name, text in files.items():
         with open(os.path.join(d, name), 'w', encoding='utf-8') as f:
