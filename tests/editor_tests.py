@@ -2195,12 +2195,13 @@ exit $rc
 
 def ssh_tests():
     from tidea import languages
+    from tidea.javatools import java_bin
     if sys.platform != 'linux' or not shutil.which('setsid') or not shutil.which('cc'):
         return
     bins, server, d = Dir(), Dir(), Dir()
     os.chmod(bins.write('ssh', FAKE_SSH.encode()), 0o755)
     old = dict(os.environ)
-    os.environ.update(PATH=bins.root + os.pathsep + old['PATH'], FAKE_SSH_LOG=bins.path('log'), FAKE_MOUNT=d.root, FAKE_SERVER=server.root)
+    os.environ.update(PATH=os.pathsep.join([bins.root, os.path.dirname(java_bin()), old['PATH']]), FAKE_SSH_LOG=bins.path('log'), FAKE_MOUNT=d.root, FAKE_SERVER=server.root)
     d.write('m.c', b'#include <stdio.h>\nint main(void) { printf("built in %s\\n", __FILE__); return 0; }\n')
     d.write('bad.c', b'int main(void) { return y; }\n')
     d.write("it's.py", b'import os, sys\nprint("in", os.environ.get("IN_SSH"), os.getcwd(), sys.argv[1:])\n')

@@ -132,7 +132,7 @@ The IDE asks before it starts the container of a project you have just opened, a
 assembly needs gdb in the container; the IDE offers to install it. The checks while you type work on your computer. Java is compiled by the IDE, so the version in **Project SDK** must not be newer than the one in the container.
 
 **File → Open Remote Project (SSH)…** mounts a folder of a server with `sshfs`. Programs are built, tested and run on the server; the terminal opens there too. The debugger works there too;
-C, C++, Rust, Go and assembly need gdb on the server, otherwise the IDE offers to debug on your computer. Log in without a password first (`ssh-copy-id`).
+C, C++, Rust, Go and assembly need gdb on the server, otherwise the IDE offers to debug on your computer. Log in without a password first (`ssh-copy-id`). The version in **Project SDK** must not be newer than the Java of the server.
 
 **The IDE itself on a server.** Copied text reaches the clipboard of your computer if the terminal supports OSC 52 (kitty, WezTerm, Windows Terminal;
 iTerm2 after you allow it). tmux has to be 3.2 or newer. Paste with the shortcut of the terminal, usually Ctrl+Shift+V.
