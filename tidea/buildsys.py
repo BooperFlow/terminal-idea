@@ -23,7 +23,7 @@ def detect(root):
 
 
 def tool(name, root):
-    return local_tool(name, root) or ({'maven': 'mvn'}.get(name, name) if languages.in_container else None)
+    return local_tool(name, root) or ({'maven': 'mvn'}.get(name, name) if languages.elsewhere else None)
 
 
 def local_tool(name, root):

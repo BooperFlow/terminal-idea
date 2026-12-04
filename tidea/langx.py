@@ -30,7 +30,7 @@ def node_runs_ts(node):
 
 def ts_runner(node):
     """How to run TypeScript: ('node', flags) when Node strips types itself, else ('tsc', None) / ('tsx', path) / None."""
-    if languages.in_container:          # its version is not known; newer ones accept the option too
+    if languages.elsewhere:          # its version is not known; newer ones accept the option too
         return 'node', ['--experimental-strip-types', '--no-warnings']
     if node and node_runs_ts(node):
         major, minor = node_version(node)
@@ -257,7 +257,8 @@ class LangMixin:
             from .javatools import Diagnostic
             t0 = _t.time()
             try:
-                ok, out = run_steps(cmd, cwd, self.container_command)
+                ok, out = run_steps(cmd, cwd, self.place_command)
+                out = self.place_output(out)
             except (OSError, subprocess.TimeoutExpired) as e:
                 out, ok = str(e), False
             diags = [Diagnostic(sev, p, row, col, 1, msg) for p, row, col, sev, msg in parse_tool_output(lang, out, cwd)]

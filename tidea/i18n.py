@@ -18,6 +18,13 @@ RU = {
     'Move Tab Right': 'Вкладку вправо', 'Close Tab': 'Закрыть вкладку', 'Exit': 'Выход',
     'Run in Container…': 'Запуск в контейнере…', 'Install Language Server…': 'Установить языковой сервер…',
     'This computer': 'Этот компьютер', 'Dev container': 'Dev-контейнер', 'Image': 'Образ', 'Another image…': 'Другой образ…',
+    'Recent Changes…': 'Недавние изменения…', 'Live Templates…': 'Шаблоны кода…', 'Import Theme…': 'Импорт темы…', 'Pin Tab': 'Закрепить вкладку',
+    'Compare with File…': 'Сравнить с файлом…', 'Compare with Clipboard': 'Сравнить с буфером обмена', 'Macros…': 'Макросы…',
+    'Implementation(s)': 'Реализации', 'Super Method': 'Метод родителя', 'Type Hierarchy': 'Иерархия типов', 'Call Hierarchy': 'Иерархия вызовов',
+    '✦ Attach Selection to Claude Chat': '✦ Добавить выделенное в чат Claude', 'Input/Output Tests…': 'Тесты ввода и вывода…', 'Profile': 'Профилировать',
+    'Exception Breakpoints…': 'Остановка на исключениях…', 'Field Watchpoints (Java)…': 'Наблюдение за полями (Java)…', 'Set Value…': 'Изменить значение…',
+    'Remotes…': 'Удалённые репозитории…', 'Name and E-mail for Commits…': 'Имя и почта для коммитов…', 'Tips…': 'Советы…',
+    'Interactive Tour': 'Интерактивный тур', 'Terminal Check': 'Проверка терминала', 'Debug Test at Caret': 'Отладить тест под курсором',
     # Edit
     'Undo': 'Отменить', 'Redo': 'Повторить', 'Cut': 'Вырезать', 'Copy': 'Копировать', 'Paste': 'Вставить',
     'Select All': 'Выделить всё', 'Find…': 'Найти…', 'Replace…': 'Заменить…', 'Find Next': 'Найти далее',

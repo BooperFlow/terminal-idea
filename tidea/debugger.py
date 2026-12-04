@@ -1,5 +1,6 @@
 """Debugger: language-neutral session state + backends (Java/JDI, Python/bdb, C/C++/gdb MI)."""
 import codecs
+import io
 import json
 import os
 import queue
@@ -279,6 +280,10 @@ def _unesc(s):
     return ''.join(out)
 
 
+def in_container(app):
+    return bool(getattr(app, 'container', None))
+
+
 class JavaBackend:
     def __init__(self, app, rc):
         self.app, self.rc = app, rc
@@ -298,23 +303,39 @@ class JavaBackend:
                 self.port_found = True
                 threading.Thread(target=self._attach, args=(m.group(1),), daemon=True).start()
         self.program = RunSession(self.app, cmd, cwd, console, on_exit, env=env, on_text=hook)
+        self.program.remote_ok = in_container(self.app)
+        port = self.rc.get('port')              # the program does not say when it is ready (Maven keeps its output)
+        self.port_found = bool(port)
         self.program.start()
+        if port:
+            threading.Thread(target=self._attach, args=(str(port), True), daemon=True).start()
         return self.program
 
-    def _attach(self, port):
-        jb = java_bin()
+    def _attach(self, port, wait=False):
         try:
             hdir = helper_dir()
-            self.proc = subprocess.Popen([jb, '-XX:+UseSerialGC', '-cp', hdir, 'IdeaDebugger'], stdin=subprocess.PIPE,
+            if in_container(self.app):
+                from .debugplace import java_helper
+                helper = java_helper(self.app, hdir)
+            else:
+                helper = [java_bin(), '-XX:+UseSerialGC', '-cp', hdir, 'IdeaDebugger']
+            self.proc = subprocess.Popen(helper, stdin=subprocess.PIPE,
                                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, **popen_group_kwargs())
-        except (OSError, RuntimeError) as e:
+        except (OSError, RuntimeError, DebugError) as e:
             self.session.on_error('cannot start the Java debugger: %s' % e)
             return
         self.chan = _LineChannel(self.proc, self._event, self._parse)
-        try:
-            self._req('ATTACH', '127.0.0.1', port)
-        except DebugError as e:
-            self.session.on_error(str(e))
+        while True:
+            try:
+                self._req('ATTACH', '127.0.0.1', port)
+                return
+            except DebugError as e:
+                if not wait:
+                    self.session.on_error(str(e))
+                    return
+            time.sleep(0.4)
+            if not self.program.alive:
+                return
 
     def _parse(self, chan, line):
         f = [_unesc(x) for x in line.split('\t')]
@@ -496,17 +517,21 @@ class PythonBackend:
     def launch(self, cmd, cwd, console, env, on_exit):
         # cmd = [python, -u, *opts, script, *args] -> run the helper, which connects back over a local socket
         import socket
+        if in_container(self.app):
+            from .debugplace import python_relay
+            relay, port, helper = python_relay(self.app, self.HELPER)
+            self.program = RunSession(self.app, self._with_helper(cmd, helper, port), cwd, console, on_exit, env=env)
+            self.program.remote_ok = True
+            self.program.start()
+            self.wfile = io.TextIOWrapper(relay.stdin, encoding='utf-8')
+            threading.Thread(target=lambda: self._read(io.TextIOWrapper(relay.stdout, encoding='utf-8')), daemon=True).start()
+            return self.program
         srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         srv.bind(('127.0.0.1', 0))
         srv.listen(1)
         srv.settimeout(30)
         port = srv.getsockname()[1]
-        py, rest = cmd[0], cmd[1:]
-        opts = []
-        while rest and rest[0].startswith('-'):
-            opts.append(rest.pop(0))
-        full = [py] + opts + [self.HELPER, str(port)] + rest
-        self.program = RunSession(self.app, full, cwd, console, on_exit, env=env)
+        self.program = RunSession(self.app, self._with_helper(cmd, self.HELPER, port), cwd, console, on_exit, env=env)
         self.program.start()
 
         def accept():
@@ -522,6 +547,14 @@ class PythonBackend:
             self._read(conn.makefile('r', encoding='utf-8'))
         threading.Thread(target=accept, daemon=True).start()
         return self.program
+
+    @staticmethod
+    def _with_helper(cmd, helper, port):
+        py, rest = cmd[0], cmd[1:]
+        opts = []
+        while rest and rest[0].startswith('-'):
+            opts.append(rest.pop(0))
+        return [py] + opts + [helper, str(port)] + rest
 
     def _read(self, rfile):
         for line in lines_until_closed(rfile):
@@ -796,13 +829,20 @@ class GdbBackend:
         self.program = None
 
     def launch(self, cmd, cwd, console, env, on_exit):
+        if in_container(self.app):
+            from .debugplace import ContainerPty
+            self.program = ContainerPty(self.app, console, on_exit)
+            return self._start(self.app.place_command(['gdb', '--interpreter=mi3', '-q', '-nx', '--args'] + cmd, cwd, env, self.program.mark()), None, None)
         gdb = shutil.which('gdb')
         if not gdb:
             raise DebugError('gdb is not installed: sudo apt install gdb')
         if self.rc.get('lang') == 'rust' and shutil.which('rust-gdb') and not WINDOWS:
             gdb = shutil.which('rust-gdb')       # gdb with Rust pretty-printers (Vec, String, Option, …)
         self.program = ConsoleProgram(self.app, console, on_exit) if WINDOWS else PtyProgram(self.app, console, on_exit)
-        self.proc = subprocess.Popen([gdb, '--interpreter=mi3', '-q', '-nx', '--args'] + cmd, cwd=cwd, env=env,
+        return self._start([gdb, '--interpreter=mi3', '-q', '-nx', '--args'] + cmd, cwd, env)
+
+    def _start(self, cmd, cwd, env):
+        self.proc = subprocess.Popen(cmd, cwd=cwd, env=env,
                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                      **popen_group_kwargs())
         self.program.gdb = self.proc
@@ -812,7 +852,8 @@ class GdbBackend:
 
     def _boot(self):
         try:
-            tty = ('-gdb-set new-console on',) if WINDOWS else ('-inferior-tty-set %s' % self.program.slave_name,)
+            tty = ('-gdb-set new-console on',) if WINDOWS else ('-gdb-set disable-randomization off', '-inferior-tty-set %s' % self.program.slave_name) \
+                if in_container(self.app) else ('-inferior-tty-set %s' % self.program.slave_name,)
             for c in ('-gdb-set confirm off', '-gdb-set pagination off', '-gdb-set print pretty off',
                       '-enable-pretty-printing') + tty:
                 try:

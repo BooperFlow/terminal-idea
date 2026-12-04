@@ -88,6 +88,12 @@ class ServersMixin:
         if client.lang not in self.lsp.expected:
             self.status('%s does not start: Code > Install Language Server…' % client.name, error=True)
 
+    def lsp_crashed(self, client):
+        if self.lsp and self.lsp.crashed(client):
+            self.status('%s stopped unexpectedly and was started again' % client.name)
+        elif self.lsp and self.lsp.clients.get(client.lang) is client:
+            self.status('%s keeps stopping: the IDE goes on without it' % client.name, error=True)
+
     def install_language_server(self):
         b = self.buf
         if not b or not b.lang or b.lang not in lsp.SERVERS:

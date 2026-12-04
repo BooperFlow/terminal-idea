@@ -152,7 +152,7 @@ class LspClient:
                         'inlayHint': {'dynamicRegistration': False},
                         'documentSymbol': {'hierarchicalDocumentSymbolSupport': True},
                     },
-                    'workspace': {'workspaceEdit': {'documentChanges': True}, 'workspaceFolders': True,
+                    'workspace': {'workspaceEdit': {'documentChanges': True, 'resourceOperations': ['create', 'rename', 'delete']}, 'workspaceFolders': True,
                                   'applyEdit': True, 'executeCommand': {'dynamicRegistration': False},
                                   'configuration': True, 'symbol': {'dynamicRegistration': False}},
                 }, 'initializationOptions': INIT_OPTIONS.get(self.lang, {})}, timeout=60)
@@ -184,6 +184,8 @@ class LspClient:
                     self.dead = True
                     for q in list(self.pending.values()):
                         q.put({'error': {'message': 'server exited'}})
+                    if self.ready.is_set() and not self.stopped:
+                        self.app.post(lambda: self.app.lsp_crashed(self))
                     return
                 line = line.strip()
                 if not line:
@@ -216,7 +218,7 @@ class LspClient:
                 result = [SETTINGS.get(self.lang, {}).get((it or {}).get('section', ''), None)
                           for it in msg.get('params', {}).get('items', [])]
             elif method == 'workspace/applyEdit':
-                edit = msg.get('params', {}).get('edit')
+                edit = msg.get('params', {}).get('edit') or {}
                 self.app.post(lambda: self.app.apply_workspace_edit(edit))
                 result = {'applied': True}
             try:
@@ -390,6 +392,23 @@ def _locations(res):
     return out
 
 
+def workspace_edit_steps(edit):
+    """WorkspaceEdit -> [('edit', path, edits) | ('create' | 'delete', path, options) | ('rename', old, new, options)] in order."""
+    steps = [('edit', uri_to_path(uri), _edits(edits)) for uri, edits in ((edit or {}).get('changes') or {}).items()]
+    changes = (edit or {}).get('documentChanges') or []
+    if changes:                         # the newer form of the same edit
+        steps = []
+    for c in changes:
+        kind, options = c.get('kind'), c.get('options') or {}
+        if 'textDocument' in c:
+            steps.append(('edit', uri_to_path(c['textDocument']['uri']), _edits(c.get('edits', []))))
+        elif kind == 'rename':
+            steps.append((kind, uri_to_path(c['oldUri']), uri_to_path(c['newUri']), options))
+        elif kind in ('create', 'delete'):
+            steps.append((kind, uri_to_path(c['uri']), options))
+    return steps
+
+
 def workspace_edit_changes(edit):
     """WorkspaceEdit -> {path: [(start_row, start_col, end_row, end_col, new_text)]}."""
     res = {}
@@ -429,7 +448,20 @@ class LspManager:
         self.clients = {}
         self.tried = 0
         self.missing = set()
+        self.crashes = {}           # language -> when its server ended by itself
         self.expected = {}          # language -> until when its server may appear (it is being installed)
+
+    def crashed(self, client):
+        """Start a server that ended by itself again -> whether it was; one that keeps ending stays off."""
+        if self.clients.get(client.lang) is not client:
+            return False
+        now = time.time()
+        recent = self.crashes[client.lang] = [t for t in self.crashes.get(client.lang, ()) if now - t < 300] + [now]
+        if len(recent) > 3:
+            return False
+        del self.clients[client.lang]
+        self.client(client.lang)
+        return client.lang in self.clients
 
     def expect(self, lang):
         self.expected[lang] = time.time() + 600
@@ -471,6 +503,10 @@ class LspManager:
         return c is not None and not c.dead and c.ready.is_set()
 
     def sync_buffers(self):
+        shown = {b.path for b in self.app.buffers}
+        for c in list(self.clients.values()):           # closed, renamed and deleted files count as they are on disk
+            for path in [p for p in list(c.versions) if p not in shown]:
+                c.close_doc(path)
         for b in list(self.app.buffers):
             if b.path and b.lang:
                 c = self.client(b.lang)

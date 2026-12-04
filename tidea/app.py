@@ -13,6 +13,7 @@ from .features import FeaturesMixin
 from .gitx import GitMixin, RemoteMixin
 from .containers import ContainersMixin
 from .servers import ServersMixin
+from .testdebug import TestDebugMixin, test_rows
 from .runx import RunMixin
 from .langx import LangMixin
 from .debugx import DebugMixin
@@ -92,7 +93,7 @@ class FindBar:
         return self.matches
 
 
-class App(ContainersMixin, ServersMixin, VimMixin, RebaseMixin, OverlayMixin, RemoteMixin, MoreWiringMixin, MoreMixin, WiringMixin, ExtrasMixin, ToolsMixin, FeaturesMixin, DebugMixin, LangMixin, RunMixin, GitMixin, ActionsMixin):
+class App(ContainersMixin, TestDebugMixin, ServersMixin, VimMixin, RebaseMixin, OverlayMixin, RemoteMixin, MoreWiringMixin, MoreMixin, WiringMixin, ExtrasMixin, ToolsMixin, FeaturesMixin, DebugMixin, LangMixin, RunMixin, GitMixin, ActionsMixin):
     def __init__(self, scr, path=None):
         self.term = scr
         sys.setswitchinterval(0.001)     # background threads give way to the screen sooner
@@ -745,14 +746,8 @@ class App(ContainersMixin, ServersMixin, VimMixin, RebaseMixin, OverlayMixin, Re
             diag_by_line.setdefault(d.row, []).append(d)
         braces = self.brace_match(b)
         run_rows = {}
-        if (b.lang in ('java', 'python', 'javascript', 'typescript') and b.path and ('test' in b.path.lower())) or b.lang == 'rust' or (b.lang == 'go' and (b.path or '').endswith('_test.go')):
-            for i, l in enumerate(b.lines):
-                s0 = l.lstrip()
-                if (b.lang == 'java' and s0.startswith(('@Test', '@ParameterizedTest'))) or (b.lang == 'python' and s0.startswith('def test')) \
-                        or (b.lang == 'rust' and s0.startswith(('#[test]', '#[tokio::test]'))) \
-                        or (b.lang == 'go' and s0.startswith('func Test')) \
-                        or (b.lang in ('javascript', 'typescript') and re.match(r"(?:test|it)\s*\(\s*['\"`]", s0)):
-                    run_rows[i] = ('test', i)
+        for i in test_rows(b):
+            run_rows[i] = ('test', i)
         if b.lang in OTHER_LANGS:
             from .languages import main_line
             ml = main_line(b.text(), b.lang)

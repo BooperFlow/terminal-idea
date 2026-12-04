@@ -241,7 +241,7 @@ Windows Terminal, iTerm2 — с разрешением в настройках).
 Java, Kotlin, Python, C/C++/Rust (gdb, или lldb-dap где gdb нет), Go (Delve, если установлен `dlv`, иначе gdb),
 JavaScript и TypeScript (инспектор Node.js).
 
-**Shift+F9** — отладка текущего файла (Java — JDI, C/C++/Rust — gdb, Python — встроенный отладчик на bdb).
+**Shift+F9** — отладка текущего файла, а если курсор внутри теста — этого теста (в окне Tests — клавиша **D**) (Java — JDI, C/C++/Rust — gdb, Python — встроенный отладчик на bdb).
 - Точки останова: **Ctrl+F8** или клик в гуттере слева от номера строки; условия — **Run → Breakpoint Condition…**,
   список — **Run → View Breakpoints…**; по умолчанию остановка и на необработанных исключениях (C/C++ — на сигналах вроде SIGSEGV).
 - **F8** шаг через, **F7** шаг внутрь, **Shift+F8** шаг наружу, **F9** продолжить, **Alt+F9** до курсора,
@@ -296,10 +296,10 @@ JavaScript и TypeScript (инспектор Node.js).
   переменные `{{host}}` из `http-client.env.json`.
 * **Базы данных**: SQLite и PostgreSQL (через `psql`), окно Database со списком таблиц; в `.sql` F5 выполняет запрос под курсором.
 * **Build → Maven / Gradle Tasks** и **Add Library from Maven Central** (в pom.xml, build.gradle или проверенный jar в lib/).
-* **File → Open Remote Project (SSH)**: папка монтируется через sshfs, запуск и терминал — на сервере.
-* **File → Run in Container…** — сборка, запуск, тесты и терминал в контейнере Docker или Podman (Linux, macOS): dev-контейнер
+* **File → Open Remote Project (SSH)**: папка монтируется через sshfs; сборка, тесты, запуск и терминал — на сервере, отладчик — на компьютере.
+* **File → Run in Container…** — сборка, запуск, отладка, тесты и терминал в контейнере Docker или Podman (Linux, macOS): dev-контейнер
   (`devcontainer.json`: image, Dockerfile, переменные, порты, `postCreateCommand`; без Docker Compose и features), `Dockerfile` проекта
-  или любой образ. Отладчик и проверка кода на лету работают на компьютере. Java компилирует сама IDE: версия в Project SDK не должна
+  или любой образ. Для отладки C, C++, Rust, Go и ассемблера в контейнере нужен gdb: IDE предложит его установить. Java компилирует сама IDE: версия в Project SDK не должна
   быть новее, чем в контейнере.
 * **Git → Pull Requests**: список, описание и комментарии, изменения с комментариями к строкам, checkout, approve (нужен `gh`).
 * **Git → Log of All Branches**: граф коммитов; cherry-pick, revert, checkout, новая ветка.
