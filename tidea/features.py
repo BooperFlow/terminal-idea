@@ -9,7 +9,8 @@ import re
 import threading
 import time
 
-from . import editorx, refactor, textfile
+from . import editorx, refactor, servers, textfile
+from .lsp import from_units, line_at, to_units
 from .project import CACHE_HOME
 from .util import clip, fuzzy, rel, shorten_home, swidth, vcol, col_from_vcol, word_bounds, cw, TAB
 from .widgets import ConfirmDialog, Field, InputDialog, ListItem, ListPopup, Popup, TextViewer, draw_box
@@ -25,6 +26,7 @@ class SearchEverywhere(ListPopup):
         self.app = app
         self.tab = self.TABS.index(tab) if tab in self.TABS else 0
         self._cache = {}
+        self.server_query, self.server_items = '', []        # symbols from the language servers
         self._matched = {}               # source -> (query, matching items)
         super().__init__('', [], self._pick, provider=self._provide, width=104,
                          placeholder='Type to search classes, files, symbols and actions · Tab switches the tab')
@@ -75,6 +77,9 @@ class SearchEverywhere(ListPopup):
                     it.score = s
                     found.append(it)
             self._matched[n] = (q, found)
+            if q and n in ('Classes', 'Symbols'):
+                self.app.search_server_symbols(self, q)
+                found = found + servers.matching(self.server_items, n == 'Classes', q, {it.value[:2] for it in found})
             limit = 8 if tab == 'All' else 300
             found = heapq.nsmallest(limit, found, key=lambda it: (-it.score, it.label.lower()))
             if found:
@@ -85,8 +90,15 @@ class SearchEverywhere(ListPopup):
 
     def reload(self):
         """The background search for symbols has found more."""
-        old = self.view[self.sel] if 0 <= self.sel < len(self.view) else None
         self._cache, self._matched = {}, {}
+        self._show_again()
+
+    def server_found(self, items):
+        self.server_items = items
+        self._show_again()
+
+    def _show_again(self):
+        old = self.view[self.sel] if 0 <= self.sel < len(self.view) else None
         self.refilter()
         if old is not None:              # Enter must still open the item the user is looking at
             self.sel = next((i for i, it in enumerate(self.view) if not it.sep and (it.label, it.right, it.value) == (old.label, old.right, old.value)),
@@ -700,6 +712,7 @@ class FeaturesMixin:
             rows = {}
             try:
                 c.sync(path, text)
+                lines = text.split('\n')
                 res = c.request('textDocument/inlayHint', {'textDocument': {'uri': __import__('tidea.lsp', fromlist=['x']).path_to_uri(path)},
                                                            'range': {'start': {'line': lo, 'character': 0}, 'end': {'line': hi, 'character': 0}}},
                                 timeout=6) or []
@@ -716,7 +729,8 @@ class FeaturesMixin:
                         label = label.rstrip(':') + ': '
                     elif not label.startswith((':', '->', '=')):
                         label = ' ' + label if h.get('paddingLeft') else label
-                    rows.setdefault(pos.get('line', 0), []).append((pos.get('character', 0), label, kind))
+                    row = pos.get('line', 0)
+                    rows.setdefault(row, []).append((from_units(line_at(lines, row), pos.get('character', 0)), label, kind))
             except Exception:  # noqa: BLE001
                 rows = None
 
@@ -824,7 +838,8 @@ class FeaturesMixin:
                if d.get('range', {}).get('start', {}).get('line', -1) <= r2 and d.get('range', {}).get('end', {}).get('line', -1) >= r1]
         from .lsp import path_to_uri
         params = {'textDocument': {'uri': path_to_uri(b.path)},
-                  'range': {'start': {'line': r1, 'character': c1}, 'end': {'line': r2, 'character': c2}},
+                  'range': {'start': {'line': r1, 'character': to_units(b.lines[r1], c1)},
+                            'end': {'line': r2, 'character': to_units(b.lines[r2], c2)}},
                   'context': {'diagnostics': raw, 'triggerKind': 1}}
         if kinds:
             params['context']['only'] = kinds

@@ -11,6 +11,8 @@ from . import javaparse
 from .actions import ActionsMixin
 from .features import FeaturesMixin
 from .gitx import GitMixin, RemoteMixin
+from .containers import ContainersMixin
+from .servers import ServersMixin
 from .runx import RunMixin
 from .langx import LangMixin
 from .debugx import DebugMixin
@@ -90,7 +92,7 @@ class FindBar:
         return self.matches
 
 
-class App(VimMixin, RebaseMixin, OverlayMixin, RemoteMixin, MoreWiringMixin, MoreMixin, WiringMixin, ExtrasMixin, ToolsMixin, FeaturesMixin, DebugMixin, LangMixin, RunMixin, GitMixin, ActionsMixin):
+class App(ContainersMixin, ServersMixin, VimMixin, RebaseMixin, OverlayMixin, RemoteMixin, MoreWiringMixin, MoreMixin, WiringMixin, ExtrasMixin, ToolsMixin, FeaturesMixin, DebugMixin, LangMixin, RunMixin, GitMixin, ActionsMixin):
     def __init__(self, scr, path=None):
         self.term = scr
         sys.setswitchinterval(0.001)     # background threads give way to the screen sooner
@@ -117,7 +119,7 @@ class App(VimMixin, RebaseMixin, OverlayMixin, RemoteMixin, MoreWiringMixin, Mor
         self.completion = None
         self.findbar = None
         self.status_text, self.status_err, self.status_time = '', False, 0.0
-        self.clipboard = Clipboard()
+        self.clipboard = Clipboard(getattr(scr, 'write', None))
         self.queue = queue.SimpleQueue()
         self.dirty = True
         self.quit = False
@@ -2020,7 +2022,7 @@ class App(VimMixin, RebaseMixin, OverlayMixin, RemoteMixin, MoreWiringMixin, Mor
         for key, idx in self.MENU_KEYS.items():
             km[key] = (lambda i=idx: self.open_menu(i))
         km.update(self.extra_keys())
-        km.update({'M-7': self.toggle_structure, 'M-S-z': self.toggle_zen, 'M-S-p': lambda: self.toggle_zen(True),
+        km.update({'M-7': self.toggle_structure, 'M-S-x': self.toggle_zen, 'M-S-p': lambda: self.toggle_zen(True),
                    'M-S-o': self.macro_toggle, 'M-S-i': self.macro_play, 'C-h': self.type_hierarchy, 'M-S-t': self.type_hierarchy,
                    'C-M-h': self.call_hierarchy, 'M-S-c': self.call_hierarchy, 'C-M-b': self.goto_implementation,
                    'C-u': self.goto_super, 'C-M-F10': self.io_tests})

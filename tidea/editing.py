@@ -633,9 +633,11 @@ class EditingMixin:
         initial = 1 if len(items) > 1 and self.buf and items[0].value == self.buf.path else 0
         self.popups.append(ListPopup('Recent Files', items, lambda it: self.open_file(it.value), initial=initial))
 
-    def file_structure(self):
+    def file_structure(self, wait=2):
         b = self.buf
         if b and b.lang in OTHER_LANGS:
+            if wait:
+                self.request_outline(b, wait)
             self.file_structure_other(b)
             return
         if not b or not b.is_java:
@@ -666,8 +668,10 @@ class EditingMixin:
         self.popups.append(ListPopup('File Structure — %s' % b.name, items, pick, width=70))
 
     def file_structure_other(self, b):
-        items = []
-        if b.lang == 'asm':
+        items = list(self.server_outline(b))
+        if items:
+            pass
+        elif b.lang == 'asm':
             for i, l in enumerate(b.lines):
                 for s, e, k in b.hl.tokens(i):
                     if k == 'method_decl':

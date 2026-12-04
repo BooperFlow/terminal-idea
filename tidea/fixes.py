@@ -8,6 +8,7 @@ from . import codegen, javaparse, textfile
 from .codeinsight import backward_expr, class_name
 from .highlight import KEYWORDS, NORMAL, tokenize
 from .languages import OTHER_LANGS
+from .lsp import from_units, line_at
 from .util import rel, strip_packages, word_bounds
 from .widgets import ChecklistPopup, Field, InputDialog, ListItem, ListPopup, TextViewer
 from .actutil import IDENT_RE, read_lines
@@ -45,11 +46,15 @@ class FixesMixin:
         from .javatools import Diagnostic
         path = os.path.realpath(path)
         diags = []
+        client = self.lsp.clients.get(lang) if getattr(self, 'lsp', None) else None
+        lines = client.lines(path) if client and items else []
         for d in items:
             r = d.get('range', {})
             st, en = r.get('start', {}), r.get('end', {})
-            row, col = st.get('line', 0), st.get('character', 0)
-            length = max(1, en.get('character', col + 1) - col) if en.get('line', row) == row else 1
+            row = st.get('line', 0)
+            text = line_at(lines, row)
+            col = from_units(text, st.get('character', 0))
+            length = max(1, from_units(text, en.get('character', 0)) - col) if en.get('line', row) == row else 1
             sev = 'ERROR' if d.get('severity', 1) == 1 else 'WARNING'
             code = 'unnecessary' if 1 in (d.get('tags') or []) else str(d.get('code', '') or '')
             src = d.get('source', '')

@@ -3,7 +3,6 @@ import codecs
 import os
 import re
 import shlex
-import shutil
 import signal
 import struct
 import subprocess
@@ -539,20 +538,24 @@ class TerminalSession:
         if WINDOWS:
             self._start_windows(cols, rows)
             return
-        import pty  # noqa: F401 - POSIX only
+        import fcntl
+        import termios
         self.master, slave = os.openpty()
         self._winsize(cols, rows)
         cmd = shell_command()
         rem = self.app.remote() if hasattr(self.app, 'remote') else None
         if rem:          # remote project: the terminal is a shell on the server, in the project folder
             cmd = ['ssh', '-t', rem['host'], 'cd %s && exec "${SHELL:-/bin/sh}" -l' % shlex.quote(rem['path'])]
-        if shutil.which('setsid'):
-            cmd = ['setsid', '-c'] + cmd
+        elif getattr(self.app, 'container', None):
+            cmd = self.app.container_shell()
+
+        def own_terminal():          # job control and Ctrl+C; there is no setsid command on macOS
+            fcntl.ioctl(0, termios.TIOCSCTTY, 0)
         env = dict(os.environ, TERM='xterm-256color', COLORTERM='truecolor', TERMINAL_IDEA='1', TERM_PROGRAM='TerminalIDEA')
         for k in ('COLUMNS', 'LINES', 'PAGER', 'GIT_PAGER'):
             env.pop(k, None)
         self.proc = subprocess.Popen(cmd, stdin=slave, stdout=slave, stderr=slave, cwd=self.cwd, env=env,
-                                     close_fds=True)
+                                     close_fds=True, start_new_session=True, preexec_fn=own_terminal)
         os.close(slave)
         self.alive = True
         threading.Thread(target=self._reader, daemon=True).start()

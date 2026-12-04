@@ -46,6 +46,7 @@ class Buffer:
         if raw is None:
             raw = self.disk_bytes()
         self.disk_digest = None if raw is None else textfile.digest(raw)
+        self.outline, self.outline_busy = None, False        # structure from the language server
         self.conflict = False            # changed on disk while it has unsaved edits: autosave leaves it alone
         self.find_matches = []
         self._nlines = len(self.lines)

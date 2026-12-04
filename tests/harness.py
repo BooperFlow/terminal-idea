@@ -47,7 +47,7 @@ def make_app(root, files=(), services=False):
     a.screen.flush = lambda cursor=None: None
     a.popups = []
     a.clipboard.copy_cmd = a.clipboard.paste_cmd = None       # the system clipboard stays untouched
-    a.clipboard.windows = False
+    a.clipboard.windows = a.clipboard.osc52 = False
     for f in files:
         a.open_file(os.path.join(root, f))
     return a

@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+- **Containers**: File > Run in Container… builds, runs and tests in a dev container, a Dockerfile or any image (Docker or Podman, Linux and macOS).
+- **Language servers**: file structure and Search Everywhere use them; Code > Install Language Server…
+- **Copying over SSH** reaches the clipboard of your computer (terminals with OSC 52, tmux 3.2+).
+- The full guide in English: docs/guide.md.
+- Fixed on macOS: closing the built-in terminal could end the IDE, and Ctrl+C did not work in it.
+- Fixed: navigation, renaming and errors from language servers were shifted in lines with emoji.
+- Fixed: Alt+Shift+Z is Redo again; the distraction-free mode is Alt+Shift+X.
+
 ## 2.9.0
 - **OpenCode** works like Claude Code: chat with the Ask, Code and Full modes, live edits with review and revert, conversations, full screen,
   commit messages and Alt+I. File > Settings > AI assistant: Claude Code, OpenCode or both. Needs OpenCode 2.3 or newer.

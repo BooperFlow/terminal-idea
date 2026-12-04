@@ -307,6 +307,12 @@ def git_encoding_tests():
 # ================================================================ editing
 def undo_tests():
     d = Dir()
+    d.write('redo.txt', b'')
+    a = make_app(d.root, ['redo.txt'])
+    typed(a, 'abc')
+    keys(a, 'C-z', 'M-S-z')
+    check('Alt+Shift+Z is redo', a.buf.lines == ['abc'], a.buf.lines)
+    d = Dir()
     d.write('p.py', b'a=1\nb=2\nc=3\n')
     a = make_app(d.root, ['p.py'])
     b = a.buf
@@ -1277,12 +1283,290 @@ def assistant_tests():
     updater.save_settings(old_settings)
 
 
+# ================================================================ language servers in the interface
+def server_tests():
+    from tidea import lsp
+    for line, col, units in (('abc', 2, 2), ('😀b', 1, 2), ('я😀😀x', 3, 5), ('😀', 5, 6), ('', 0, 0)):
+        check('UTF-16 columns: %r' % line, lsp.from_units(line, units) == col and (col > len(line) or lsp.to_units(line, col) == units))
+    check('edits after emoji', lsp.apply_text_edits(['"😀" a a'], [(0, 5, 0, 6, 'bb'), (0, 7, 0, 8, 'cc')]) == ['"😀" bb cc'],
+          lsp.apply_text_edits(['"😀" a a'], [(0, 5, 0, 6, 'bb'), (0, 7, 0, 8, 'cc')]))
+
+    d = Dir()
+    d.write('main.rs', b'fn main() {}\n')
+    d.write('deep.rs', b'struct A;\nimpl A {\n    const fn hidden_one() {}\n}\n')
+    a = make_app(d.root, ['main.rs'])
+
+    class Client:
+        name, dead, lang = 'fake-server', False, 'rust'
+        capabilities = {'documentSymbolProvider': True, 'workspaceSymbolProvider': True}
+        asked = []
+
+        def sync(self, path, text):
+            pass
+
+        def outline(self, path):
+            return [(0, 'from_server', 'fn()', 12, 0, 3)]
+
+        def workspace_symbols(self, query):
+            self.asked.append(query)
+            return [('hidden_one', 'A', 12, d.path('deep.rs'), 2, 13), ('main', '', 12, d.path('main.rs'), 0, 3), ('hidden_std', '', 12, '/usr/lib/x.rs', 0, 0)]
+    a.lsp = lsp.LspManager(a)
+    a.lsp.clients['rust'] = c = Client()
+    c.ready = type('Ready', (), {'is_set': staticmethod(lambda: True), 'wait': staticmethod(lambda t: True)})
+    a.file_structure()
+    check('structure from the server', [(i.label, i.value) for i in a.popups.pop().items] == [('from_server', (0, 3))])
+    a.show_structure = True
+    typed(a, '// ')
+    check('the structure window does not wait', 'from_server' in screen_text(a))
+    c.dead = True
+    a.buf.set_text('fn main() {}\n')
+    a.file_structure()
+    check('without the server: the own structure', [i.label for i in a.popups.pop().items] != ['from_server'])
+    c.dead = False
+    a.buf.set_text('fn main() {}\n')
+    a.search_everywhere('Symbols')
+    p = a.popups[-1]
+    typed(a, 'hidden')
+    check('symbols only the server knows', pump(a, lambda: p.view) and [(i.label, i.value) for i in p.view] == [('hidden_one', (d.path('deep.rs'), 2, 13))],
+          [(i.label, i.value) for i in p.view])
+    check('one question for a typed word', c.asked == ['hidden'], c.asked)
+    for _ in 'hidden':
+        keys(a, 'Backspace')
+    typed(a, 'main')
+    pump(a, lambda: c.asked[-1] == 'main')
+    pump(a, lambda: False, 0.3)
+    check('no symbol twice', [i.label for i in p.view] == ['main'], [i.label for i in p.view])
+    keys(a, 'Esc')
+
+    class App:
+        project = a.project
+        buffers = []
+        failed = None
+        post = staticmethod(lambda fn: fn())
+
+        def lsp_failed(self, client):
+            self.failed = client.name
+    if os.name != 'nt':
+        app = App()
+        c = lsp.LspClient(app, 'rust', d.root, ['false'])
+        c.start()
+        check('a server that exits at once is reported', pump(a, lambda: app.failed) and app.failed == 'false')
+    a.lsp.clients.clear()
+    a.lsp.missing.add('rust')
+    real, lsp.install_command = lsp.install_command, lambda lang: 'install-it'
+    ran = []
+    a.run_in_terminal = ran.append
+    try:
+        a.install_language_server()
+        check('the command is shown before it runs', 'install-it' in a.popups[-1].message and not ran)
+        press(a, 'Install')
+    finally:
+        lsp.install_command = real
+    check('installing a server', ran == ['install-it'] and 'rust' in a.lsp.expected)
+    a.lsp.clients.clear()
+    a.lsp = None
+
+
+# ================================================================ clipboard over SSH, terminal
+def terminal_tests():
+    import base64
+    from tidea import terminal
+    from tidea.util import Clipboard
+    old = {k: os.environ.pop(k, None) for k in ('DISPLAY', 'WAYLAND_DISPLAY', 'TMUX', 'SSH_CONNECTION')}
+    try:
+        if os.name != 'nt' and sys.platform != 'darwin':
+            out = []
+            c = Clipboard(out.append)
+            c.set('Привет 😀\n')
+            check('copying over SSH', out == ['\x1b]52;c;%s\x07' % base64.b64encode('Привет 😀\n'.encode()).decode()] and c.get()[0] == 'Привет 😀\n', out)
+            c.set('x' * (1 << 21))
+            check('a huge text stays in the IDE', len(out) == 1 and len(c.get()[0]) == 1 << 21)
+    finally:
+        os.environ.update({k: v for k, v in old.items() if v is not None})
+    if os.name == 'nt':
+        return
+
+    class App:
+        wake = staticmethod(lambda: None)
+    t = terminal.TerminalSession(App(), HOME)
+    t.start(80, 20)
+    try:
+        check('the shell has its own process group', os.getpgid(t.proc.pid) != os.getpgrp())      # closing it must not end the IDE
+
+        def shown(text, timeout=15):
+            end = time.time() + timeout
+            while time.time() < end:
+                if any(''.join(c[0] for c in row).startswith(text) for row in t.emu.main):
+                    return True
+                time.sleep(0.05)
+            return False
+        t.write('echo ready-$((1+1))\r')
+        check('the shell answers', shown('ready-2'))
+        t.write('sleep 60\r')
+        time.sleep(0.7)
+        t.write('\x03')
+        t.write('echo after-$((1+1))\r')
+        check('Ctrl+C stops a program in the terminal', shown('after-2'))
+    finally:
+        t.close()
+    check('the IDE outlives its terminal', t.proc.wait(timeout=10) is not None)
+
+
+# ================================================================ containers
+FAKE_DOCKER = r"""#!/bin/sh
+# runs "in the container" on this computer and keeps a list of the commands
+echo "$*" >> "$FAKE_DOCKER_LOG"
+case "$1" in
+  container) test -e "$FAKE_DOCKER_LOG.made"; exit ;;
+  run) touch "$FAKE_DOCKER_LOG.made"; exit ;;
+  rm) rm -f "$FAKE_DOCKER_LOG.made"; exit ;;
+  exec) shift ;;
+  *) exit 0 ;;
+esac
+while :; do
+  case "$1" in
+    -i|-t|-it) shift ;;
+    -w) cd "$2" || exit 1; shift 2 ;;
+    -u) shift 2 ;;
+    -e) export "$2"; shift 2 ;;
+    *) break ;;
+  esac
+done
+shift
+export IN_CONTAINER=yes
+exec setsid -w "$@"
+"""
+
+
+def container_tests():
+    from tidea import containers, languages
+    check('JSON with comments', containers.parse_jsonc('{ // a\n "u": "http://x/*y*/,}", /* b\n */ "l": [1, 2,], }') == {'u': 'http://x/*y*/,}', 'l': [1, 2]})
+    d = Dir()
+    d.write('.devcontainer/devcontainer.json', b'{"build": {"dockerfile": "Dockerfile", "context": ".."}, "containerEnv": {"A": "${containerWorkspaceFolder}/x", "B": "${localEnv:HOME}"},'
+            b'"forwardPorts": [8080], "postCreateCommand": "echo made > made.txt", /* c */ "remoteUser": "dev",}')
+    d.write('.devcontainer/Dockerfile', b'FROM python:3\n')
+    p = containers.plan(d.root, {'dev': '.devcontainer/devcontainer.json'})
+    cmds = containers.create_commands('docker', 'n', d.root, p)
+    check('dev container', cmds[0] == ['docker', 'build', '-t', 'n', '-f', d.path('.devcontainer/Dockerfile'), d.root] and
+          'A=%s/x' % d.root in cmds[1] and not any('localEnv' in x for x in cmds[1]) and '127.0.0.1:8080:8080' in cmds[1] and
+          cmds[2] == ['docker', 'exec', '-u', 'dev', '-w', d.root, 'n', 'sh', '-c', 'echo made > made.txt'], cmds)
+    first = containers.container_name(d.root, p)
+    d.write('.devcontainer/Dockerfile', b'FROM python:3.12\n')
+    check('a changed Dockerfile is a new container', containers.container_name(d.root, p) != first)
+    if sys.platform != 'linux' or not shutil.which('setsid'):
+        return
+    bins = Dir()
+    os.chmod(bins.write('docker', FAKE_DOCKER.encode()), 0o755)
+    old = dict(os.environ)
+    os.environ.update(PATH=bins.root + os.pathsep + old['PATH'], FAKE_DOCKER_LOG=bins.path('log'))
+    d = Dir()
+    d.write('.devcontainer.json', b'{"image": "python:3", "postCreateCommand": ["sh", "-c", "echo made > made.txt"]}')
+    d.write('a.py', b'import os, sys\nprint("in", os.environ.get("IN_CONTAINER"), sys.argv[0])\n')
+    d.write('loop.py', b'import time, os\nopen("pid", "w").write(str(os.getpid()))\ntime.sleep(100)\n')
+    d.write('m.c', b'#include <stdio.h>\nint main(void) { puts("c-ok"); return 0; }\n')
+    d.write('bad.c', b'int main(void) { return y; }\n')
+    a = make_app(d.root, ['a.py'])
+
+    def text():
+        return ''.join(t for line in a.run_console.snapshot() for _, t in line)
+    try:
+        a.container_dialog()
+        labels = [i.label for i in a.popups[-1].items]
+        check('what to run in', labels == ['This computer', 'Dev container', 'Another image…'], labels)
+        keys(a, 'Down', 'Enter')
+        check('the container starts', pump(a, lambda: a.container, 20) and d.read('made.txt') == b'made\n' and languages.in_container)
+        a.action_run()
+        check('a program runs in it', pump(a, lambda: a.run_session and not a.run_session.alive, 20) and 'in yes %s' % d.path('a.py') in text(), text())
+        a.open_file(d.path('loop.py'))
+        a.action_run()
+        pump(a, lambda: os.path.exists(d.path('pid')) and d.read('pid'), 20)
+        pid = int(d.read('pid'))
+        a.action_stop()
+
+        def gone():
+            try:
+                with open('/proc/%d/stat' % pid) as f:
+                    return f.read().rsplit(')', 1)[1].split()[0] == 'Z'        # ended; nobody collects it in a container without init
+            except OSError:
+                return True
+        check('Stop ends it there too', pump(a, gone, 10))
+        if shutil.which('cc'):
+            a.open_file(d.path('m.c'))
+            a.action_run()
+            check('C is compiled and runs in it', pump(a, lambda: 'c-ok' in text(), 20) and ' cc -std' in bins.read('log').decode(), text())
+            pump(a, lambda: not a.run_session.alive)
+            a.open_file(d.path('bad.c'))
+            a.action_run()
+            check('compiler messages lead to the file', pump(a, lambda: any(v and v[0] == d.path('bad.c') for _, v in a.lists['Build']), 20), a.lists['Build'])
+        a.action_debug()
+        check('no debugger there', 'without the container' in a.status_text, a.status_text)
+        session = a.container
+        a.restart_services()
+        check('new settings keep the container', a.container is session and languages.in_container)
+        a.stop_services()
+        pump(a, lambda: b'stop -t 1' in bins.read('log'))
+        check('it stops with the IDE', a.container is None and not languages.in_container and b'stop -t 1' in bins.read('log'))
+
+        a = make_app(d.root, ['a.py'])
+        check('opening a project starts nothing', a.container is None)
+        a.action_run()
+        check('running asks first', a.popups and '.devcontainer.json' in a.popups[-1].message)
+        press(a, 'Run on This Computer')
+        check('this computer', pump(a, lambda: a.run_session and not a.run_session.alive, 20) and 'in None' in text(), text())
+        a.container_declined = None
+        a.action_run()
+        press(a, 'Start It')
+        check('a known container starts again and the program follows', pump(a, lambda: 'in yes' in text(), 20) and b'\nstart tidea-' in bins.read('log'), text())
+        a.choose_container({})
+        check('back to this computer', a.container is None and 'container' not in a.project.config)
+        a.project.config['container'] = {'dev': 'none.json'}
+        a.start_container()
+        check('a missing file is no crash', 'Dev container' in a.status_text, a.status_text)
+        a.stop_services()
+    finally:
+        languages.in_container = False
+        os.environ.clear()
+        os.environ.update(old)
+
+
+def real_container_test():
+    """With the real Docker of the CI machine (downloads an image)."""
+    from tidea import containers
+    tool = containers.engine()
+    if not os.environ.get('CI') or not tool or subprocess.run([tool, 'info'], capture_output=True).returncode:
+        print('  skip  no Docker, or not on a CI machine')
+        return
+    d = Dir()
+    d.write('a.py', b'import os\nopen("made.txt", "w").write("x")\nprint("system", open("/etc/os-release").read().split()[0], os.getcwd())\n')
+    d.write('loop.py', b'import time\nprint("started", flush=True)\ntime.sleep(300)\n')
+    a = make_app(d.root, ['a.py'])
+
+    def text():
+        return ''.join(t for line in a.run_console.snapshot() for _, t in line)
+    try:
+        a.choose_container({'image': 'python:3-alpine'})
+        check('Docker: the container starts', pump(a, lambda: a.container, 180), a.build_console.snapshot())
+        name = a.container['name']
+        a.action_run()
+        pump(a, lambda: a.run_session and not a.run_session.alive, 30)
+        check('Docker: a program runs in it', 'Alpine' in text() and d.root in text(), text())
+        check('Docker: its files belong to the user', os.stat(d.path('made.txt')).st_uid == os.getuid())
+        a.open_file(d.path('loop.py'))
+        a.action_run()
+        pump(a, lambda: 'started' in text(), 30)
+        a.action_stop()
+        check('Docker: Stop ends the program', pump(a, lambda: 'loop.py' not in subprocess.run([tool, 'top', name], capture_output=True, text=True).stdout, 15))
+    finally:
+        a.stop_services()
+        subprocess.run([tool, 'rm', '-f', containers.container_name(d.root, containers.plan(d.root, {'image': 'python:3-alpine'}))], capture_output=True)
+
+
 def main():
     for title, fn in (('Files on disk', format_tests), ('Changes by other programs', conflict_tests), ('Crash recovery', recovery_tests),
                       ('Project-wide edits', project_edit_tests), ('Git and encodings', git_encoding_tests), ('Undo', undo_tests), ('JSON, YAML, TOML, CSS, HTML', markup_tests), ('Vim mode', vim_tests),
                       ('Interactive rebase', rebase_tests), ('Speed', speed_tests), ('Big projects', index_tests), ('Program output and terminal', output_tests), ('Settings', settings_tests), ('Search everywhere', search_tests),
                       ('Assembly', assembly_editor_tests), ('Debugger connections', connection_tests), ('Compilers', toolchain_tests),
-                      ('AI assistants', assistant_tests),
+                      ('AI assistants', assistant_tests), ('Language servers', server_tests), ('Clipboard and terminal', terminal_tests), ('Containers', container_tests), ('Docker', real_container_test),
                       ('Russian', lambda: translation_tests.run(check))):
         print(title)
         fn()

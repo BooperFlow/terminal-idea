@@ -167,7 +167,8 @@ rustfmt (Ctrl+Alt+L), тесты `#[test]` — значок ▶ в гуттер�
 **Языковые серверы (LSP)**: если установлены clangd (C/C++), pylsp или pyright (Python), rust-analyzer (Rust)
 или jdtls (Java), IDE использует их для дополнения, перехода к объявлению, поиска использований, переименования
 по всему проекту, документации (Ctrl+Q), подсказки параметров (Ctrl+P) и ошибок. Без них работают встроенные
-средства. Например: `sudo apt install clangd python3-pylsp rust-analyzer`.
+средства. Установить сервер для языка открытого файла: **Code → Install Language Server…**
+Для C/C++, Rust, Go, JavaScript, TypeScript и Kotlin сервер даёт и структуру файла (Ctrl+F12), и символы в «Искать везде».
 
 **Сборка и тесты**: Maven, Gradle, CMake и Makefile определяются сами (Ctrl+F9 собирает ими, classpath Maven/Gradle
 подхватывается). **Ctrl+Alt+R** запускает тесты — JUnit 5 (console launcher в `lib/` или через Maven/Gradle),
@@ -210,6 +211,11 @@ pytest, CTest, `cargo test`; результаты — в окне **Tests** (Alt
   документация при наведении мыши.
 * Автосохранение (через 15 с бездействия и при потере фокуса терминалом) и восстановление несохранённого после сбоя.
 * Подсветка JSON, YAML, TOML, INI, CSS/SCSS, HTML и XML.
+
+## Буфер обмена по SSH
+
+Если IDE запущена на сервере, копирование попадает в буфер обмена вашего компьютера, когда терминал поддерживает OSC 52 (kitty, WezTerm,
+Windows Terminal, iTerm2 — с разрешением в настройках). Внутри tmux нужна версия 3.2 или новее. Вставка — сочетанием самого терминала (Ctrl+Shift+V).
 
 ## Сохранение файлов
 
@@ -291,9 +297,13 @@ JavaScript и TypeScript (инспектор Node.js).
 * **Базы данных**: SQLite и PostgreSQL (через `psql`), окно Database со списком таблиц; в `.sql` F5 выполняет запрос под курсором.
 * **Build → Maven / Gradle Tasks** и **Add Library from Maven Central** (в pom.xml, build.gradle или проверенный jar в lib/).
 * **File → Open Remote Project (SSH)**: папка монтируется через sshfs, запуск и терминал — на сервере.
+* **File → Run in Container…** — сборка, запуск, тесты и терминал в контейнере Docker или Podman (Linux, macOS): dev-контейнер
+  (`devcontainer.json`: image, Dockerfile, переменные, порты, `postCreateCommand`; без Docker Compose и features), `Dockerfile` проекта
+  или любой образ. Отладчик и проверка кода на лету работают на компьютере. Java компилирует сама IDE: версия в Project SDK не должна
+  быть новее, чем в контейнере.
 * **Git → Pull Requests**: список, описание и комментарии, изменения с комментариями к строкам, checkout, approve (нужен `gh`).
 * **Git → Log of All Branches**: граф коммитов; cherry-pick, revert, checkout, новая ветка.
-* **Alt+7** — окно структуры файла; **Alt+Shift+Z** — без отвлечений; **Alt+Shift+P** — презентация.
+* **Alt+7** — окно структуры файла; **Alt+Shift+X** — без отвлечений; **Alt+Shift+P** — презентация.
 * Картинки (png, jpg, gif, svg) открываются прямо в терминалах kitty, Ghostty, WezTerm и iTerm2.
 * **File → Export / Import Settings**, **Settings Repository** — синхронизация настроек через git.
 * **Плагины** на Python в `~/.config/terminal-idea/plugins/*.py`: функция `register(ide)` добавляет команды
@@ -364,11 +374,10 @@ F5/Alt+F или отключите эти сочетания в его наст�
   reflection для автодополнения по JDK и jar-библиотекам (компилируется сам в `~/.cache/terminal-idea`);
 - `tidea/codeinsight.py` — разрешение типов, автодополнение, переход к объявлению;
 - `tidea/codegen.py` — шаблоны, Generate, импорты, форматирование;
-- `tidea/terminal.py` — встроенный терминал (pty).
+- `tidea/terminal.py` — встроенный терминал (pty); `tidea/lsp.py`, `servers.py` — языковые серверы; `containers.py` — контейнеры.
 
 Тесты — `python3 tests/run_tests.py`, картинки для README — `python3 packaging/screenshots.py`.
 
 Ошибки самой IDE пишутся в `~/.cache/terminal-idea/error.log`.
 
-Ограничения: нет отладчика и интеграции с Maven/Gradle-зависимостями (кладите jar-файлы в `lib/`);
-Rename для полей/методов работает в пределах файла, для классов — по всему проекту.
+Ограничения: без языкового сервера Rename для полей и методов работает в пределах файла, для классов — по всему проекту.

@@ -191,7 +191,8 @@ jobs:
 
   macos:
     name: macOS (tests and a real terminal session)
-    runs-on: macos-latest
+    runs-on: macos-15-intel          # arm64 machines are often not available; the arm64 build is self-tested below
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-java@v6

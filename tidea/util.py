@@ -1,4 +1,5 @@
 """Small shared helpers: display width, fuzzy matching, clipboard, paths."""
+import base64
 import os
 import re
 import shutil
@@ -177,7 +178,9 @@ def fuzzy_positions(pattern, name):
 
 
 class Clipboard:
-    def __init__(self):
+    def __init__(self, terminal=None):
+        """terminal(text) writes to the terminal, which can fill the clipboard of the computer in front of the user (OSC 52)."""
+        self.terminal = terminal
         self.text = ''
         self.whole_line = False
         self.windows = os.name == 'nt'
@@ -193,6 +196,24 @@ class Clipboard:
             self.copy_cmd, self.paste_cmd = ['xsel', '-b', '-i'], ['xsel', '-b', '-o']
         else:
             self.copy_cmd = self.paste_cmd = None
+        # over SSH the clipboard programs fill the clipboard of the server
+        self.osc52 = not self.windows and bool(not self.copy_cmd or os.environ.get('SSH_CONNECTION'))
+        self.tmux = bool(os.environ.get('TMUX') and shutil.which('tmux'))        # it does not let OSC 52 of programs through
+
+    def _to_terminal(self, text):
+        data = text.encode('utf-8', 'replace')
+        if self.tmux:
+            self._run(['tmux', 'load-buffer', '-w', '-'], data)
+        elif self.terminal and len(data) <= 1 << 20:
+            self.terminal('\x1b]52;c;%s\x07' % base64.b64encode(data).decode('ascii'))
+
+    def _run(self, cmd, data):
+        try:
+            p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+            p.stdin.write(data)
+            p.stdin.close()
+        except OSError:
+            pass
 
     def set(self, text, whole_line=False):
         self.text, self.whole_line = text, whole_line
@@ -203,14 +224,10 @@ class Clipboard:
             except Exception:  # noqa: BLE001
                 pass
             return
+        if self.osc52:
+            self._to_terminal(text)
         if self.copy_cmd:
-            try:
-                p = subprocess.Popen(self.copy_cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
-                                     stderr=subprocess.DEVNULL, start_new_session=True)
-                p.stdin.write(text.encode('utf-8'))
-                p.stdin.close()
-            except OSError:
-                pass
+            self._run(self.copy_cmd, text.encode('utf-8', 'replace'))
 
     def get(self):
         if self.windows:

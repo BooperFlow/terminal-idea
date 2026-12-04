@@ -623,6 +623,7 @@ class RunSession:
         self.env = env
         self.on_text = on_text
         self.pass_fds = tuple(pass_fds)
+        self.stop_command = None         # ends the program in a container
         self.proc = None
         self.exit_code = None
         self.started = time.time()
@@ -636,6 +637,8 @@ class RunSession:
         if getattr(self, 'remote_ok', False) and hasattr(self.app, 'remote') and self.app.remote():
             self.cmd, self.cwd = self.app.remote_wrap(self.cmd, self.cwd, self.env)
             self.console.write('(running on %s over ssh)\n' % self.app.remote()['host'], 'sys')
+        elif getattr(self, 'remote_ok', False) and getattr(self.app, 'container', None):
+            self.app.container_run(self)
         self.proc = subprocess.Popen(self.cmd, cwd=self.cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                      stderr=subprocess.PIPE, env=self.env, **popen_group_kwargs(), **extra)
         readers = [threading.Thread(target=self._pump, args=(self.proc.stdout, 'out'), daemon=True),
@@ -696,6 +699,8 @@ class RunSession:
     def stop(self):
         if not self.alive:
             return
+        if self.stop_command:
+            subprocess.Popen(self.stop_command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
         kill_tree(self.proc)
 
         def killer(p=self.proc):

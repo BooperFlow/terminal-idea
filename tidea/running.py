@@ -6,7 +6,7 @@ import shutil
 import subprocess
 import time
 
-from . import javaparse, textfile
+from . import javaparse, languages, textfile
 from .codeinsight import class_name
 from .javatools import RunSession, java_bin
 from .project import is_runnable
@@ -89,7 +89,7 @@ class RunningMixin:
             for cmd in commands:
                 console.write('$ %s\n' % ' '.join(shlex.quote(c) for c in cmd), 'sys')
                 try:
-                    p = subprocess.Popen(cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+                    p = subprocess.Popen(self.container_command(cmd, cwd), cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
                 except OSError as e:
                     console.write('%s\n' % e, 'err')
                     rc = 127
@@ -238,7 +238,7 @@ class RunningMixin:
             cmds = [pre + ['-m', 'pytest', '-q', '--junitxml=' + out] + sel_args] if py else None
             reports = lambda: [out] if os.path.exists(out) else []
         elif fw == 'ctest':
-            ctest = shutil.which('ctest')
+            ctest = shutil.which('ctest') or (languages.in_container and 'ctest')
             out = os.path.join(root, 'out', 'ctest.xml')
             build = buildsys.build_commands('cmake', root) or []
             cmds = build + [[ctest, '--test-dir', os.path.join(root, 'out', 'cmake'), '--output-junit', out,
@@ -598,7 +598,7 @@ class RunningMixin:
             import time as _t
             t0 = _t.time()
             try:
-                r = subprocess.run(cmd, capture_output=True, text=True, cwd=os.path.dirname(src), timeout=300)
+                r = subprocess.run(self.container_command(cmd, os.path.dirname(src)), capture_output=True, text=True, cwd=os.path.dirname(src), timeout=300)
                 out, ok = r.stderr + r.stdout, r.returncode == 0
             except (OSError, subprocess.TimeoutExpired) as e:
                 out, ok = str(e), False
@@ -690,7 +690,7 @@ class RunningMixin:
             import time as _t
             t0 = _t.time()
             try:
-                r = subprocess.run(cmd, capture_output=True, cwd=cwd, timeout=1800, env=env)
+                r = subprocess.run(self.container_command(cmd, cwd, env), capture_output=True, cwd=cwd, timeout=1800, env=env)
                 out = r.stdout.decode('utf-8', 'replace')
                 err = r.stderr.decode('utf-8', 'replace')
                 ok = r.returncode == 0
