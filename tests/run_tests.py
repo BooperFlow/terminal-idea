@@ -190,21 +190,31 @@ class LspApp:
     def lsp_diagnostics(self, lang, path, d):
         self.diags[os.path.realpath(path)] = d
 
+    def lsp_failed(self, client):
+        self.failed = client.name
+
 
 def lsp_tests(tmp):
     from tidea.lsp import LspManager, find_server
     for lang, fn, text, word in (('cpp', 'm.cpp', 'int twice(int v) { return v * 2; }\nint main() {\n    int a = twice(3);\n    int c = a * 2 + 1;\n    return c + missing;\n}\n', 'twice'),
-                                 ('python', 'm.py', 'def twice(v):\n    return v * 2\n\nprint(twice(3))\n', 'twice')):
+                                 ('python', 'm.py', 'def twice(v):\n    return v * 2\n\nprint(twice(3))\n', 'twice'),
+                                 ('rust', 'src/main.rs', 'fn twice(v: i32) -> i32 { v * 2 }\nfn main() {\n    println!("{} {}", "😀😀😀😀", twice(3));\n}\n', 'twice')):
         if not find_server(lang):
             print('  skip  %s language server not installed' % lang)
             continue
         root = os.path.join(tmp, 'lsp-' + lang)
-        os.makedirs(root)
-        path = os.path.join(root, fn)
+        path = os.path.join(root, *fn.split('/'))
+        os.makedirs(os.path.dirname(path))
+        if lang == 'rust':
+            with open(os.path.join(root, 'Cargo.toml'), 'w') as f:
+                f.write('[package]\nname = "m"\nversion = "0.1.0"\nedition = "2021"\n')
         open(path, 'w', encoding='utf-8').write(text)
         app = LspApp(root)
         m = LspManager(app)
         c = m.client(lang, wait=60)
+        if c is None and lang == 'rust' and getattr(app, 'failed', None):
+            print('  skip  rust-analyzer is not installed in this toolchain')
+            continue
         check('%s: %s starts' % (lang, find_server(lang)[0].split(os.sep)[-1]), c is not None)
         if c is None:
             continue
@@ -242,6 +252,18 @@ def lsp_tests(tmp):
         except Exception as e:  # noqa: BLE001
             ok, new = False, e
         check('%s: rename' % lang, ok, new)
+        if lang == 'rust':
+            check('rust: rename after emoji', ok and new[2] == lines[2].replace('twice', 'double_it'), new)
+            check('rust: usages after emoji', any((x[1], x[2]) == (2, lines[2].index('twice')) for x in refs), refs)
+        if lang != 'python':
+            got = [x[:2] for x in c.outline(path)]
+            check('%s: file structure' % lang, got == [(0, 'twice'), (0, 'main')], got)
+            for _ in range(30):
+                got = c.workspace_symbols('twice')
+                if got:
+                    break
+                time.sleep(0.5)
+            check('%s: symbols of the project' % lang, any(x[0] == 'twice' and x[4] == 0 for x in got), got)
         if lang == 'cpp':
             for _ in range(20):
                 if app.diags.get(os.path.realpath(path)):

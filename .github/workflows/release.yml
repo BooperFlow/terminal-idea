@@ -192,6 +192,7 @@ jobs:
   macos:
     name: macOS (tests and a real terminal session)
     runs-on: macos-latest
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-java@v6

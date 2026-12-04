@@ -5,10 +5,11 @@ import queue
 import shutil
 import subprocess
 import threading
+import sys
 import time
 from urllib.parse import quote, unquote, urlparse
 
-from . import lombok
+from . import lombok, textfile
 from .osdep import WINDOWS, kill_tree, popen_group_kwargs
 
 SERVERS = {
@@ -33,6 +34,10 @@ if WINDOWS:
     INSTALL_HINT = {'c': 'winget install LLVM.LLVM (clangd)', 'cpp': 'winget install LLVM.LLVM (clangd)',
                     'python': 'pip install python-lsp-server', 'java': 'install Eclipse jdtls and put "jdtls" on PATH',
                     'rust': 'rustup component add rust-analyzer'}
+elif sys.platform == 'darwin':
+    INSTALL_HINT = {'c': 'brew install llvm', 'cpp': 'brew install llvm', 'python': 'brew install python-lsp-server', 'java': 'brew install jdtls',
+                    'rust': 'brew install rust-analyzer', 'go': 'brew install gopls', 'javascript': 'brew install typescript-language-server',
+                    'typescript': 'brew install typescript-language-server', 'kotlin': 'brew install kotlin-language-server'}
 # inlay hints and other per-server settings
 INIT_OPTIONS = {
     'java': {'settings': {'java': {'inlayHints': {'parameterNames': {'enabled': 'literals'}}}}},
@@ -42,7 +47,7 @@ INIT_OPTIONS = {
 }
 SETTINGS = {
     'go': {'gopls': {'hints': {'parameterNames': True}}},
-    'rust': {'rust-analyzer': {'inlayHints': {'parameterHints': {'enable': True}, 'typeHints': {'enable': True}}}},
+    'rust': {'rust-analyzer': {'workspace': {'symbol': {'search': {'kind': 'all_symbols'}}}, 'inlayHints': {'parameterHints': {'enable': True}, 'typeHints': {'enable': True}}}},
     'python': {'basedpyright.analysis': {'inlayHints': {'callArgumentNames': True}},
                'python.analysis': {'inlayHints': {'callArgumentNames': 'partial'}}},
 }
@@ -64,11 +69,39 @@ def uri_to_path(uri):
     return os.path.normpath(p)
 
 
+# The protocol counts columns in UTF-16 units: an emoji is two of them, but one character of a Python string.
+def to_units(line, col):
+    return col if line.isascii() else col + sum(c > '\uffff' for c in line[:col])
+
+
+def from_units(line, units):
+    if line.isascii():
+        return units
+    for i, c in enumerate(line):
+        if units <= 0:
+            return i
+        units -= 2 if c > '\uffff' else 1
+    return len(line) + max(0, units)
+
+
+def line_at(lines, row):
+    return lines[row] if 0 <= row < len(lines) else ''
+
+
 def find_server(lang):
     for cmd in SERVERS.get(lang, []):
         if shutil.which(cmd[0]):
             return [shutil.which(cmd[0])] + cmd[1:]
     return None
+
+
+def install_command(lang):
+    """A command that can be run as it is, or None."""
+    if lang == 'rust' and shutil.which('rustup'):           # a rustup toolchain has its own copy
+        return 'rustup component add rust-analyzer'
+    command = INSTALL_HINT.get(lang, '').split(' (')[0]
+    words = command.split()
+    return command if words and shutil.which(words[1] if words[0] == 'sudo' else words[0]) else None
 
 
 class LspError(Exception):
@@ -86,6 +119,7 @@ class LspClient:
         self.versions = {}          # path -> version sent
         self.capabilities = {}
         self.dead = False
+        self.stopped = False        # by the IDE
         self.name = os.path.basename(cmd[0])
 
     def start(self):
@@ -116,16 +150,19 @@ class LspClient:
                             'source', 'source.organizeImports']}}, 'resolveSupport': {'properties': ['edit']},
                             'dataSupport': True, 'isPreferredSupport': True, 'disabledSupport': True},
                         'inlayHint': {'dynamicRegistration': False},
+                        'documentSymbol': {'hierarchicalDocumentSymbolSupport': True},
                     },
                     'workspace': {'workspaceEdit': {'documentChanges': True}, 'workspaceFolders': True,
                                   'applyEdit': True, 'executeCommand': {'dynamicRegistration': False},
-                                  'configuration': True},
+                                  'configuration': True, 'symbol': {'dynamicRegistration': False}},
                 }, 'initializationOptions': INIT_OPTIONS.get(self.lang, {})}, timeout=60)
             self.capabilities = (res or {}).get('capabilities', {})
             self.notify('initialized', {})
             self.ready.set()
         except LspError:
             self.dead = True
+            if not self.stopped:
+                self.app.post(lambda: self.app.lsp_failed(self))
 
     # -------------------------------------------------------------- transport
     def _send(self, msg):
@@ -234,7 +271,27 @@ class LspClient:
                 pass
 
     def pos(self, path, row, col):
-        return {'textDocument': {'uri': path_to_uri(path)}, 'position': {'line': row, 'character': col}}
+        return {'textDocument': {'uri': path_to_uri(path)},
+                'position': {'line': row, 'character': to_units(line_at(self.lines(path), row), col)}}
+
+    def lines(self, path):
+        """The text the server knows: the open document, or the file."""
+        doc = self.versions.get(path) or self.versions.get(os.path.realpath(path))
+        if doc:
+            return doc[1].split('\n')
+        try:
+            return textfile.read(path)[0].split('\n')
+        except (OSError, ValueError):
+            return []
+
+    def locations(self, res):
+        """[(path, row, column)] with columns in characters."""
+        texts, out = {}, []
+        for path, row, units in _locations(res):
+            if units and path not in texts:
+                texts[path] = self.lines(path)
+            out.append((path, row, from_units(line_at(texts[path], row), units) if units else 0))
+        return out
 
     # -------------------------------------------------------------- features
     def completion(self, path, row, col):
@@ -244,12 +301,12 @@ class LspClient:
 
     def definition(self, path, row, col):
         res = self.request('textDocument/definition', self.pos(path, row, col), timeout=8)
-        return _locations(res)
+        return self.locations(res)
 
     def references(self, path, row, col):
         p = self.pos(path, row, col)
         p['context'] = {'includeDeclaration': True}
-        return _locations(self.request('textDocument/references', p, timeout=20))
+        return self.locations(self.request('textDocument/references', p, timeout=20))
 
     def rename(self, path, row, col, new_name):
         p = self.pos(path, row, col)
@@ -263,6 +320,31 @@ class LspClient:
         c = res.get('contents')
         return _markup_text(c)
 
+    def outline(self, path):
+        """[(depth, name, detail, kind, row, column)] of the declarations in a file."""
+        res = self.request('textDocument/documentSymbol', {'textDocument': {'uri': path_to_uri(path)}}, timeout=6) or []
+        lines, out = self.lines(path), []
+
+        def walk(symbols, depth):
+            for s in symbols:
+                rng = s.get('selectionRange') or s.get('range') or s.get('location', {}).get('range') or {}
+                st = rng.get('start', {})
+                row = st.get('line', 0)
+                out.append((depth, s.get('name', ''), s.get('detail') or '', s.get('kind', 0), row,
+                            from_units(line_at(lines, row), st.get('character', 0))))
+                if s.get('kind') not in (6, 9, 12):            # variables inside functions are not part of the outline
+                    walk(s.get('children') or [], depth + 1)
+                else:
+                    walk([c for c in s.get('children') or [] if c.get('kind') in (5, 6, 9, 10, 11, 12, 23)], depth + 1)
+        walk(sorted(res, key=lambda s: ((s.get('range') or s.get('location', {}).get('range') or {}).get('start', {}).get('line', 0))), 0)
+        return out
+
+    def workspace_symbols(self, query, limit=300):
+        """[(name, container, kind, path, row, column)]"""
+        res = [s for s in self.request('workspace/symbol', {'query': query}, timeout=8) or [] if s.get('location', {}).get('uri')][:limit]
+        return [(s.get('name', ''), s.get('containerName') or '', s.get('kind', 0)) + place
+                for s, place in zip(res, self.locations([s['location'] for s in res]))]
+
     def signature_help(self, path, row, col):
         res = self.request('textDocument/signatureHelp', self.pos(path, row, col), timeout=4)
         if not res or not res.get('signatures'):
@@ -270,6 +352,7 @@ class LspClient:
         return res
 
     def stop(self):
+        self.stopped = True
         if self.proc and not self.dead:
             try:
                 self.request('shutdown', None, timeout=2)
@@ -327,12 +410,12 @@ def _edits(edits):
 
 
 def apply_text_edits(lines, edits):
-    """Apply LSP text edits (non-overlapping) to a list of lines, bottom-up."""
+    """Apply LSP text edits (non-overlapping, columns in UTF-16 units) to a list of lines, bottom-up."""
     for sr, sc, er, ec, text in sorted(edits, key=lambda e: (e[0], e[1]), reverse=True):
         while len(lines) <= max(sr, er):
             lines.append('')
-        before = lines[sr][:sc]
-        after = lines[er][ec:]
+        before = lines[sr][:from_units(lines[sr], sc)]
+        after = lines[er][from_units(lines[er], ec):]
         new = (before + text + after).split('\n')
         lines[sr:er + 1] = new
     return lines
@@ -344,12 +427,24 @@ class LspManager:
     def __init__(self, app):
         self.app = app
         self.clients = {}
+        self.tried = 0
         self.missing = set()
+        self.expected = {}          # language -> until when its server may appear (it is being installed)
+
+    def expect(self, lang):
+        self.expected[lang] = time.time() + 600
 
     def client(self, lang, wait=0.0):
         if not lang or not self.app.project or self.app.project.config.get('lsp') == 'off':
             return None
         c = self.clients.get(lang)
+        if lang in self.expected and (c is None or c.dead) and time.time() - self.tried > 5:
+            self.tried = time.time()
+            self.missing.discard(lang)
+            self.clients.pop(lang, None)
+            c = None
+            if time.time() > self.expected[lang]:
+                del self.expected[lang]
         if c is None and lang not in self.missing:
             cmd = find_server(lang)
             if not cmd:

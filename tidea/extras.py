@@ -13,6 +13,7 @@ import threading
 import time
 import zipfile
 
+from .lsp import from_units, line_at
 from .project import CONFIG_HOME, forget_json
 from .util import clip, pad, rel, swidth, vcol
 from .widgets import ConfirmDialog, Field, InputDialog, ListItem, ListPopup, Popup, TextViewer, draw_box
@@ -238,14 +239,15 @@ class ExtrasMixin:
         self.show_structure = not getattr(self, 'show_structure', False)
 
     def structure_items(self, b):
-        key = (b.uid, b.version)
+        self.request_outline(b)
+        key = (b.uid, b.version, b.outline and b.outline[0])
         cache = getattr(self, '_struct_cache', None)
         if cache and cache[0] == key:
             return cache[1]
         saved = (self.status_text, self.status_err, self.status_time, list(self.popups))
         items = []
         try:
-            self.file_structure()
+            self.file_structure(wait=0)
             if len(self.popups) > len(saved[3]) and isinstance(self.popups[-1], ListPopup):
                 items = [it for it in self.popups[-1].items if not it.sep]
         except Exception:  # noqa: BLE001
@@ -318,6 +320,7 @@ class ExtrasMixin:
                 c.sync(path, text)
                 res = c.request('textDocument/semanticTokens/full', {'textDocument': {'uri': path_to_uri(path)}}, timeout=8) or {}
                 data = res.get('data', [])
+                lines = text.split('\n')
                 line = col = 0
                 for i in range(0, len(data) - 4, 5):
                     dl, dc, ln, tt, tm = data[i:i + 5]
@@ -333,7 +336,8 @@ class ExtrasMixin:
                     if 'deprecated' in mset:
                         st = (st[0] if st else 'fg', 'f')
                     if st:
-                        spans.setdefault(line, []).append((col, col + ln, st))
+                        row = line_at(lines, line)
+                        spans.setdefault(line, []).append((from_units(row, col), from_units(row, col + ln), st))
             except Exception:  # noqa: BLE001
                 spans = None
 
@@ -781,7 +785,7 @@ class ExtrasMixin:
         if self.view_mode == 'presentation':
             self.status('Presentation mode — enlarge the font in your terminal (usually Ctrl+= or Ctrl+Shift+=); Alt+Shift+P exits')
         elif self.view_mode:
-            self.status('Distraction-free mode — Alt+Shift+Z exits')
+            self.status('Distraction-free mode — Alt+Shift+X exits')
 
 
 class PluginAPI:
@@ -891,7 +895,7 @@ class WiringMixin:
                                 ('Settings Repository…', '', self.settings_repo_dialog), ('Sync Settings Now', '', self.sync_settings),
                                 ('Plugins…', '', self.plugins_popup)])
         add('View', 'Switch Editor Pane', [('Structure', 'Alt+7', self.toggle_structure),
-                                           ('Distraction-Free Mode', 'Alt+Shift+Z', self.toggle_zen),
+                                           ('Distraction-Free Mode', 'Alt+Shift+X', self.toggle_zen),
                                            ('Presentation Mode', 'Alt+Shift+P', lambda: self.toggle_zen(True)),
                                            ('Semantic Highlighting', '', lambda: self.toggle_view_option('semantic'))])
         add('View', 'Git', [('HTTP Client', '', lambda: self.toggle_bottom('HTTP')), ('Database', '', lambda: self.toggle_bottom('Database'))])

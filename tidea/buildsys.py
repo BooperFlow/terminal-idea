@@ -5,6 +5,7 @@ import re
 import shutil
 import xml.etree.ElementTree as ET
 
+from . import languages
 from .osdep import WINDOWS
 
 
@@ -22,6 +23,10 @@ def detect(root):
 
 
 def tool(name, root):
+    return local_tool(name, root) or ({'maven': 'mvn'}.get(name, name) if languages.in_container else None)
+
+
+def local_tool(name, root):
     if name == 'maven':
         w = os.path.join(root, 'mvnw.cmd' if WINDOWS else 'mvnw')
         return w if os.path.exists(w) else shutil.which('mvn')

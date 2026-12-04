@@ -4,7 +4,7 @@ import shlex
 import subprocess
 import threading
 
-from . import asm
+from . import asm, languages
 from .languages import (INSTALL, go_exe, go_module_root, kotlin_main_class, kotlinc_exe, node_exe, node_version,
                         parse_tool_output, tsc_exe, SOURCE_EXTS, has_main)
 
@@ -30,6 +30,8 @@ def node_runs_ts(node):
 
 def ts_runner(node):
     """How to run TypeScript: ('node', flags) when Node strips types itself, else ('tsc', None) / ('tsx', path) / None."""
+    if languages.in_container:          # its version is not known; newer ones accept the option too
+        return 'node', ['--experimental-strip-types', '--no-warnings']
     if node and node_runs_ts(node):
         major, minor = node_version(node)
         if (major, minor) >= (23, 6):
@@ -93,14 +95,14 @@ def build_command(lang, src, root):
     return None, None, None
 
 
-def run_steps(cmd, cwd):
+def run_steps(cmd, cwd, wrap=None):
     """Run a build command or a list of steps (see asm.build_steps) -> (succeeded, output)."""
     out = ''
     for step in cmd if isinstance(cmd[0], list) else [cmd]:
         if callable(step):
             step()
             continue
-        r = subprocess.run(step, capture_output=True, cwd=cwd, timeout=900)
+        r = subprocess.run(wrap(step, cwd) if wrap else step, capture_output=True, cwd=cwd, timeout=900)
         out += (r.stderr + r.stdout).decode('utf-8', 'replace')
         if r.returncode != 0:
             return False, out
@@ -255,7 +257,7 @@ class LangMixin:
             from .javatools import Diagnostic
             t0 = _t.time()
             try:
-                ok, out = run_steps(cmd, cwd)
+                ok, out = run_steps(cmd, cwd, self.container_command)
             except (OSError, subprocess.TimeoutExpired) as e:
                 out, ok = str(e), False
             diags = [Diagnostic(sev, p, row, col, 1, msg) for p, row, col, sev, msg in parse_tool_output(lang, out, cwd)]

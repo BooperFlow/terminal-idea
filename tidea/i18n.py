@@ -16,6 +16,8 @@ RU = {
     'Autosave: off': 'Автосохранение: выкл', 'Keymap…': 'Сочетания клавиш…', 'Project SDK (Java version)…': 'SDK проекта (версия Java)…',
     'Save All': 'Сохранить всё', 'Reload from Disk': 'Перечитать с диска', 'Move Tab Left': 'Вкладку влево',
     'Move Tab Right': 'Вкладку вправо', 'Close Tab': 'Закрыть вкладку', 'Exit': 'Выход',
+    'Run in Container…': 'Запуск в контейнере…', 'Install Language Server…': 'Установить языковой сервер…',
+    'This computer': 'Этот компьютер', 'Dev container': 'Dev-контейнер', 'Image': 'Образ', 'Another image…': 'Другой образ…',
     # Edit
     'Undo': 'Отменить', 'Redo': 'Повторить', 'Cut': 'Вырезать', 'Copy': 'Копировать', 'Paste': 'Вставить',
     'Select All': 'Выделить всё', 'Find…': 'Найти…', 'Replace…': 'Заменить…', 'Find Next': 'Найти далее',
