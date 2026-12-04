@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.10.0
 - **Containers**: File > Run in Container… builds, runs and tests in a dev container, a Dockerfile or any image (Docker or Podman, Linux and macOS).
 - **Language servers**: file structure and Search Everywhere use them; Code > Install Language Server…
 - **Copying over SSH** reaches the clipboard of your computer (terminals with OSC 52, tmux 3.2+).
