@@ -2,6 +2,7 @@
 import json
 import os
 import re
+import socket
 import subprocess
 import threading
 import time
@@ -9,7 +10,7 @@ import time
 from . import textfile
 from .languages import has_main, parse_tool_output
 
-AGENT = '-agentlib:jdwp=transport=dt_socket,server=y,suspend=y,address=127.0.0.1:0'
+AGENT = '-agentlib:jdwp=transport=dt_socket,server=y,suspend=y,address=127.0.0.1:%d'
 TEST_LINE = {
     'java': re.compile(r'\s*@(?:Test|ParameterizedTest)\b'), 'python': re.compile(r'\s*(?:async\s+)?def test'),
     'rust': re.compile(r'\s*#\[(?:tokio::)?test\]'), 'go': re.compile(r'func Test'),
@@ -89,14 +90,17 @@ class TestDebugMixin:
         last = cmds[-1]
         name = re.split(r'::|#', sels[0])[-1] if sels else b.name
 
-        def go(cmd, cwd=root, env=None, lang=b.lang):
-            self.start_debug({'name': name, 'lang': lang, 'file': os.path.relpath(b.path, self.project.root), 'command': (cmd, cwd, env)})
+        def go(cmd, cwd=root, env=None, lang=b.lang, port=None):
+            self.start_debug({'name': name, 'lang': lang, 'file': os.path.relpath(b.path, self.project.root), 'command': (cmd, cwd, env), 'port': port})
         if fw == 'maven':
-            go(last + ['-Dmaven.surefire.debug=' + AGENT])
+            with socket.socket() as s:
+                s.bind(('127.0.0.1', 0))
+                port = s.getsockname()[1]
+            go(last + ['-Dmaven.surefire.debug=' + AGENT % port], port=port)
         elif fw == 'gradle':
             go(last + ['--debug-jvm'])
         elif fw == 'junit':
-            self.stream_commands('Tests: compiling', cmds[:-1], root, lambda rc, out, ms: go([last[0], AGENT] + last[1:]) if rc == 0 else self._tests_not_compiled())
+            self.stream_commands('Tests: compiling', cmds[:-1], root, lambda rc, out, ms: go([last[0], AGENT % 0] + last[1:]) if rc == 0 else self._tests_not_compiled())
         elif fw == 'pytest':
             runner = os.path.join(root, 'out', 'debug_pytest.py')
             os.makedirs(os.path.dirname(runner), exist_ok=True)

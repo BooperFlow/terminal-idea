@@ -94,15 +94,15 @@ class ContainerPty(PtyProgram):
     """The terminal of a program debugged with gdb: it belongs to the container, `docker exec -t` connects it with the console."""
 
     def __init__(self, app, console, on_exit):
-        self.known = threading.Event()
+        self.known, self.head = threading.Event(), ''
         self.holder = None
         self.marks = []
         super().__init__(app, console, on_exit)
-        self.holder = subprocess.Popen(app.place_command(['sh', '-c', 'stty -echo; tty; exec sleep 1000000'], None, mark=self.mark(), tty=True),
+        self.holder = subprocess.Popen(app.place_command(['sh', '-c', 'readlink /proc/self/fd/0 || tty; stty -echo 2>/dev/null; exec sleep 1000000'], None, mark=self.mark(), tty=True),
                                        stdin=self.slave, stdout=self.slave, stderr=self.slave, start_new_session=True)
         if not self.known.wait(20):
             self.end()
-            raise DebugError('the container gives no terminal')
+            raise DebugError('the container gives no terminal: %s' % self.head.strip()[-200:])
 
     def mark(self):
         self.marks.append('/tmp/.tidea-%s' % uuid.uuid4().hex[:12])
@@ -110,7 +110,7 @@ class ContainerPty(PtyProgram):
 
     def _pump(self):
         import codecs
-        dec, head = codecs.getincrementaldecoder('utf-8')('replace'), ''
+        dec = codecs.getincrementaldecoder('utf-8')('replace')
         while True:
             try:
                 data = os.read(self.master, 8192)
@@ -120,11 +120,11 @@ class ContainerPty(PtyProgram):
                 break
             text = dec.decode(data).replace('\r\n', '\n')
             if not self.known.is_set():
-                head += text
-                m = re.search(r'(/dev/\S+)\n', head)
+                self.head += text
+                m = re.search(r'(/dev/\S+)\n', self.head)
                 if not m:
                     continue
-                self.slave_name, text = m.group(1), head[m.end():]
+                self.slave_name, text = m.group(1), self.head[m.end():]
                 self.known.set()
             text = re.sub(r'warning: GDB: Failed to set controlling terminal: [^\n]*\n', '', text)
             if text:

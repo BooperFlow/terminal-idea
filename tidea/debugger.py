@@ -304,10 +304,14 @@ class JavaBackend:
                 threading.Thread(target=self._attach, args=(m.group(1),), daemon=True).start()
         self.program = RunSession(self.app, cmd, cwd, console, on_exit, env=env, on_text=hook)
         self.program.remote_ok = in_container(self.app)
+        port = self.rc.get('port')              # the program does not say when it is ready (Maven keeps its output)
+        self.port_found = bool(port)
         self.program.start()
+        if port:
+            threading.Thread(target=self._attach, args=(str(port), True), daemon=True).start()
         return self.program
 
-    def _attach(self, port):
+    def _attach(self, port, wait=False):
         try:
             hdir = helper_dir()
             if in_container(self.app):
@@ -321,10 +325,17 @@ class JavaBackend:
             self.session.on_error('cannot start the Java debugger: %s' % e)
             return
         self.chan = _LineChannel(self.proc, self._event, self._parse)
-        try:
-            self._req('ATTACH', '127.0.0.1', port)
-        except DebugError as e:
-            self.session.on_error(str(e))
+        while True:
+            try:
+                self._req('ATTACH', '127.0.0.1', port)
+                return
+            except DebugError as e:
+                if not wait:
+                    self.session.on_error(str(e))
+                    return
+            time.sleep(0.4)
+            if not self.program.alive:
+                return
 
     def _parse(self, chan, line):
         f = [_unesc(x) for x in line.split('\t')]

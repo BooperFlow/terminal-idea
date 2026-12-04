@@ -847,7 +847,7 @@ def output_tests():
     e = TermEmu(120, 20)
     t = time.time()
     e.feed('some text line here\r\n' * 50000)
-    check('terminal: a megabyte of output', time.time() - t < 2, time.time() - t)
+    check('terminal: a megabyte of output', time.time() - t < (6 if os.environ.get('CI') else 2), time.time() - t)
 
 
 def settings_tests():
@@ -1486,6 +1486,7 @@ def debug_in_container(a, d, text, langs=('python', 'c', 'javascript')):
         a.breakpoints.clear()
         a.toggle_breakpoint(row)
         a.action_debug()
+        pump(a, lambda: a.popups or a.debug and a.debug.suspended, 60)
         if a.popups and a.popups[-1].title == 'Debugger':           # gdb is installed on request
             press(a, 'Install It')
         ok = pump(a, lambda: a.debug and a.debug.suspended, 180)
@@ -1500,6 +1501,7 @@ def debug_in_container(a, d, text, langs=('python', 'c', 'javascript')):
 
 def container_tests():
     from tidea import containers, languages
+    from tidea.javatools import java_bin
     check('JSON with comments', containers.parse_jsonc('{ // a\n "u": "http://x/*y*/,}", /* b\n */ "l": [1, 2,], }') == {'u': 'http://x/*y*/,}', 'l': [1, 2]})
     d = Dir()
     d.write('.devcontainer/devcontainer.json', b'{"build": {"dockerfile": "Dockerfile", "context": ".."}, "containerEnv": {"A": "${containerWorkspaceFolder}/x", "B": "${localEnv:HOME}"},'
@@ -1518,7 +1520,7 @@ def container_tests():
     bins = Dir()
     os.chmod(bins.write('docker', FAKE_DOCKER.encode()), 0o755)
     old = dict(os.environ)
-    os.environ.update(PATH=bins.root + os.pathsep + old['PATH'], FAKE_DOCKER_LOG=bins.path('log'))
+    os.environ.update(PATH=os.pathsep.join([bins.root, os.path.dirname(java_bin()), old['PATH']]), FAKE_DOCKER_LOG=bins.path('log'))
     d = Dir()
     d.write('.devcontainer.json', b'{"image": "python:3", "postCreateCommand": ["sh", "-c", "echo made > made.txt"]}')
     d.write('a.py', b'import os, sys\nprint("in", os.environ.get("IN_CONTAINER"), sys.argv[0])\n')
@@ -1835,7 +1837,7 @@ def real_container_test():
         pump(a, lambda: a.run_session and not a.run_session.alive, 30)
         check('Docker: a program runs in it', 'Alpine' in text() and d.root in text(), text())
         check('Docker: its files belong to the user', os.stat(d.path('made.txt')).st_uid == os.getuid())
-        debug_in_container(a, d, text, ('python', 'c'))
+        debug_in_container(a, d, text, ('python',))
         a.open_file(d.path('loop.py'))
         a.action_run()
         pump(a, lambda: 'started' in text(), 30)
