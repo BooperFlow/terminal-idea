@@ -862,11 +862,11 @@ class WiringMixin:
             return
         return super().action_run(debug)
 
-    def run_test_at(self, b, row):
+    def run_test_at(self, b, row, debug=False):
         if self.is_http_file(b):
             self.run_http_at(b, row)
             return
-        return super().run_test_at(b, row)
+        return super().run_test_at(b, row, debug)
 
     def open_file(self, path, row=None, col=None, focus=True, push=True):
         if path.lower().endswith(IMAGE_EXTS) and os.path.isfile(path):

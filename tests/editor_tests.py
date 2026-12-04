@@ -4,6 +4,7 @@ Run: python3 tests/editor_tests.py   (tests/run_tests.py runs it too)"""
 import json
 import os
 import random
+import re
 import shutil
 import stat
 import subprocess
@@ -1347,6 +1348,37 @@ def server_tests():
         def lsp_failed(self, client):
             self.failed = client.name
     if os.name != 'nt':
+        from tidea.lsp import path_to_uri as uri
+        here = Dir()
+        for name in ('old.rs', 'dead.rs', 'kept.rs'):
+            here.write(name, name.encode())
+        a2 = make_app(here.root, ['old.rs', 'dead.rs'])
+        text = lambda new: [{'range': {'start': {'line': 0, 'character': 0}, 'end': {'line': 0, 'character': 0}}, 'newText': new}]  # noqa: E731
+        n = a2.apply_workspace_edit({'documentChanges': [
+            {'kind': 'create', 'uri': uri(here.path('sub/new.rs'))}, {'textDocument': {'uri': uri(here.path('sub/new.rs'))}, 'edits': text('mod x;')},
+            {'kind': 'rename', 'oldUri': uri(here.path('old.rs')), 'newUri': uri(here.path('moved/to.rs'))},
+            {'textDocument': {'uri': uri(here.path('moved/to.rs'))}, 'edits': text('// ')}, {'kind': 'delete', 'uri': uri(here.path('dead.rs'))}]})
+        check('a server creates, renames and deletes files', n == 4 and here.read('sub/new.rs') == b'mod x;' and here.read('moved/to.rs') == b'old.rs' and
+              [(b.path, b.text()) for b in a2.buffers] == [(here.path('moved/to.rs'), '// old.rs')] and not os.path.exists(here.path('dead.rs')),
+              (n, [(b.path, b.text()) for b in a2.buffers], a2.status_text))
+        check('a deleted file is in the local history', [open(s['file']).read() for s in a2.history.list(here.path('dead.rs'))] == ['dead.rs'])
+        outside = Dir()
+        outside.write('x.rs', b'mine')
+        for change in ({'kind': 'delete', 'uri': uri(outside.path('x.rs'))}, {'kind': 'create', 'uri': uri(here.path('kept.rs'))},
+                       {'kind': 'delete', 'uri': uri(here.path('sub'))}, {'kind': 'rename', 'oldUri': uri(here.path('kept.rs')), 'newUri': uri(outside.path('y.rs'))}):
+            a2.apply_workspace_edit({'documentChanges': [change, {'textDocument': {'uri': uri(here.path('kept.rs'))}, 'edits': text('BAD')}]})
+        check('refused steps stop the whole edit', outside.read('x.rs') == b'mine' and here.read('kept.rs') == b'kept.rs' and here.read('sub/new.rs') == b'mod x;')
+
+        class Server:
+            lang, name, dead, stopped = 'rust', 'fake', True, False
+            versions = {}
+        manager = a2.lsp = lsp.LspManager(a2)
+        started = []
+        manager.client = lambda lang, wait=0: started.append(lang) or manager.clients.setdefault(lang, Server())
+        for _ in range(5):
+            a2.lsp_crashed(manager.clients.setdefault('rust', Server()))
+        check('a crashed server starts again, but not forever', len(started) == 3 and 'keeps stopping' in a2.status_text, (started, a2.status_text))
+        a2.lsp = None
         app = App()
         c = lsp.LspClient(app, 'rust', d.root, ['false'])
         c.start()
@@ -1438,6 +1470,34 @@ exec setsid -w "$@"
 """
 
 
+DEBUGGED = (('python', 'dbg.py', 'x = 1\ny = x + 1\nprint("end", y)\n', 2), ('c', 'dbg.c', '#include <stdio.h>\nint main(void) {\n    int y = 2;\n    printf("end %d\\n", y);\n    return 0;\n}\n', 3),
+            ('javascript', 'dbg.js', 'const x = 1;\nconst y = x + 1;\nconsole.log("end", y);\n', 2),
+            ('java', 'Dbg.java', 'public class Dbg {\n  public static void main(String[] a) {\n    int y = 2;\n    System.out.println("end " + y);\n  }\n}\n', 3))
+
+
+def debug_in_container(a, d, text, langs=('python', 'c', 'javascript')):
+    for lang, name, source, row in DEBUGGED:
+        tool = {'c': 'gdb', 'javascript': 'node'}.get(lang)
+        if lang not in langs or (tool and not shutil.which(tool) and not a.in_container_has(tool)):
+            continue
+        d.write(name, source.encode())
+        a.refresh_index(force=True)
+        a.open_file(d.path(name))
+        a.breakpoints.clear()
+        a.toggle_breakpoint(row)
+        a.action_debug()
+        if a.popups and a.popups[-1].title == 'Debugger':           # gdb is installed on request
+            press(a, 'Install It')
+        ok = pump(a, lambda: a.debug and a.debug.suspended, 180)
+        check('%s is debugged in the container' % lang, ok and a.debug.location == (d.path(name), row) and
+              {v.name: v.value.strip() for v in a.debug.vars}.get('y') == '2', (a.status_text, a.debug and (a.debug.state, a.debug.location, [(v.name, v.value) for v in a.debug.vars]),
+                                                                            text()[-900:], a.build_console.snapshot()[-6:]))
+        if a.debug:
+            a.debug.resume()
+            check('%s: it ends there' % lang, pump(a, lambda: a.debug.state == 'terminated' and 'end 2' in text(), 30), (a.debug.state, text()))
+    a.breakpoints.clear()
+
+
 def container_tests():
     from tidea import containers, languages
     check('JSON with comments', containers.parse_jsonc('{ // a\n "u": "http://x/*y*/,}", /* b\n */ "l": [1, 2,], }') == {'u': 'http://x/*y*/,}', 'l': [1, 2]})
@@ -1474,7 +1534,7 @@ def container_tests():
         labels = [i.label for i in a.popups[-1].items]
         check('what to run in', labels == ['This computer', 'Dev container', 'Another image…'], labels)
         keys(a, 'Down', 'Enter')
-        check('the container starts', pump(a, lambda: a.container, 20) and d.read('made.txt') == b'made\n' and languages.in_container)
+        check('the container starts', pump(a, lambda: a.container, 20) and d.read('made.txt') == b'made\n' and languages.elsewhere)
         a.action_run()
         check('a program runs in it', pump(a, lambda: a.run_session and not a.run_session.alive, 20) and 'in yes %s' % d.path('a.py') in text(), text())
         a.open_file(d.path('loop.py'))
@@ -1498,14 +1558,15 @@ def container_tests():
             a.open_file(d.path('bad.c'))
             a.action_run()
             check('compiler messages lead to the file', pump(a, lambda: any(v and v[0] == d.path('bad.c') for _, v in a.lists['Build']), 20), a.lists['Build'])
-        a.action_debug()
-        check('no debugger there', 'without the container' in a.status_text, a.status_text)
+        pump(a, lambda: not a.build_running)
+        debug_in_container(a, d, text)
         session = a.container
         a.restart_services()
-        check('new settings keep the container', a.container is session and languages.in_container)
+        check('new settings keep the container', a.container is session and languages.elsewhere)
+        debug_in_container(a, d, text, ('java',))
         a.stop_services()
         pump(a, lambda: b'stop -t 1' in bins.read('log'))
-        check('it stops with the IDE', a.container is None and not languages.in_container and b'stop -t 1' in bins.read('log'))
+        check('it stops with the IDE', a.container is None and not languages.elsewhere and b'stop -t 1' in bins.read('log'))
 
         a = make_app(d.root, ['a.py'])
         check('opening a project starts nothing', a.container is None)
@@ -1524,9 +1585,143 @@ def container_tests():
         check('a missing file is no crash', 'Dev container' in a.status_text, a.status_text)
         a.stop_services()
     finally:
-        languages.in_container = False
+        languages.elsewhere = False
         os.environ.clear()
         os.environ.update(old)
+
+
+FAKE_PYTEST = b"""import runpy
+def main(args):
+    path, name = args[-1].split('::')
+    runpy.run_path(path)[name]()
+"""
+FAKE_JUNIT = {
+    'org/junit/jupiter/api/Test.java': 'package org.junit.jupiter.api; import java.lang.annotation.*; @Retention(RetentionPolicy.RUNTIME) public @interface Test { }',
+    'Launch.java': """public class Launch { public static void main(String[] a) throws Exception {
+        String cp = "", sel = "";
+        for (int i = 0; i < a.length; i++) { if (a[i].equals("--class-path")) cp = a[i + 1]; if (a[i].equals("--select-method")) sel = a[i + 1]; }
+        java.util.List<java.net.URL> urls = new java.util.ArrayList<>();
+        for (String p : cp.split(java.io.File.pathSeparator)) urls.add(new java.io.File(p).toURI().toURL());
+        Class<?> c = new java.net.URLClassLoader(urls.toArray(new java.net.URL[0])).loadClass(sel.split("#")[0]);
+        java.lang.reflect.Method m = c.getDeclaredMethod(sel.split("#")[1]); m.setAccessible(true);
+        var k = c.getDeclaredConstructor(); k.setAccessible(true); m.invoke(k.newInstance()); } }""",
+}
+
+
+def junit_debug_test():
+    import zipfile
+    from tidea.javatools import javac_cmd
+    lib, d = Dir(), Dir()
+    for name, text in FAKE_JUNIT.items():
+        lib.write(name, text.encode())
+    r = subprocess.run(javac_cmd() + ['-nowarn', '-d', lib.path('out')] + [lib.path(n) for n in FAKE_JUNIT], capture_output=True, text=True)
+    os.makedirs(d.path('lib'))
+    with zipfile.ZipFile(d.path('lib/junit-platform-console-standalone.jar'), 'w') as z:
+        z.writestr('META-INF/MANIFEST.MF', 'Manifest-Version: 1.0\nMain-Class: Launch\n')
+        for base, _, files in os.walk(lib.path('out')):
+            for f in files:
+                z.write(os.path.join(base, f), os.path.relpath(os.path.join(base, f), lib.path('out')).replace(os.sep, '/'))
+    d.write('src/CalcTest.java', b'import org.junit.jupiter.api.Test;\npublic class CalcTest {\n    @Test\n    void one() { System.out.println("ONE"); }\n    @Test\n    void two() {\n'
+            b'        int y = 2;\n        System.out.println("y=" + y);\n    }\n}\n')
+    a = make_app(d.root, ['src/CalcTest.java'], services=True)
+    a.refresh_index(force=True)
+    a.toggle_breakpoint(7)
+    a.buf.move_to(7, 0)
+    a.action_debug()
+    ok = pump(a, lambda: a.debug and a.debug.suspended, 90)
+    check('java: one test stops at its breakpoint', ok and a.debug.location == (d.path('src/CalcTest.java'), 7) and {v.name: v.value for v in a.debug.vars}.get('y') == '2',
+          (r.stderr[-300:], a.status_text, a.run_console.snapshot()[-8:], a.build_console.snapshot()[-8:]))
+    if a.debug:
+        a.debug.resume()
+        pump(a, lambda: a.debug.state == 'terminated', 30)
+    a.stop_services()
+
+
+POM = """<project xmlns="http://maven.apache.org/POM/4.0.0"><modelVersion>4.0.0</modelVersion><groupId>t</groupId><artifactId>t</artifactId><version>1</version>
+<properties><maven.compiler.release>17</maven.compiler.release><project.build.sourceEncoding>UTF-8</project.build.sourceEncoding></properties>
+<dependencies><dependency><groupId>org.junit.jupiter</groupId><artifactId>junit-jupiter</artifactId><version>5.10.2</version><scope>test</scope></dependency></dependencies>
+<build><plugins><plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-surefire-plugin</artifactId><version>3.2.5</version></plugin></plugins></build></project>
+"""
+GRADLE = """plugins { id 'java' }
+repositories { mavenCentral() }
+dependencies { testImplementation 'org.junit.jupiter:junit-jupiter:5.10.2'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher' }
+test { useJUnitPlatform() }
+"""
+
+
+def build_tool_debug_tests():
+    for tool, name, text in (('mvn', 'pom.xml', POM), ('gradle', 'build.gradle', GRADLE)):
+        if not os.environ.get('CI') or not shutil.which(tool) or sys.platform != 'linux':        # they download JUnit
+            print('  skip  debugging a test with %s: not installed, or not on a CI machine' % tool)
+            continue
+        d = Dir()
+        d.write(name, text.encode())
+        path = 'src/test/java/CalcTest.java'
+        d.write(path, b'import org.junit.jupiter.api.Test;\nclass CalcTest {\n    @Test\n    void one() { }\n    @Test\n    void two() {\n        int y = 2;\n'
+                b'        System.out.println("y=" + y);\n    }\n}\n')
+        a = make_app(d.root, [path], services=True)
+        a.toggle_breakpoint(7)
+        a.buf.move_to(7, 0)
+        a.action_debug()
+        ok = pump(a, lambda: a.debug and a.debug.suspended, 300)
+        check('%s: one test stops at its breakpoint' % tool, ok and a.debug.location == (d.path(path), 7) and {v.name: v.value for v in a.debug.vars}.get('y') == '2',
+              (a.status_text, a.debug and (a.debug.state, a.debug.location), a.run_console.snapshot()[-15:]))
+        if a.debug:
+            a.debug.resume()
+            check('%s: it ends' % tool, pump(a, lambda: a.debug.state == 'terminated', 90), a.debug.state)
+        a.stop_services()
+
+
+def test_debug_tests():
+    junit_debug_test()
+    build_tool_debug_tests()
+    from tidea import languages, testdebug
+    cases = [
+        ('python', 'test_a.py', 'def test_one():\n    x = 1\n    assert x == 1\n\ndef test_two():\n    y = 2\n    assert y == 3\n', 6, ('y', '2'), languages.python_exe()),
+        ('rust', 'src/lib.rs', 'pub fn f() -> i32 { 2 }\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn one() { assert_eq!(super::f(), 2); }\n    #[test]\n'
+         '    fn two() {\n        let y = super::f();\n        assert_eq!(y, 3);\n    }\n}\n', 8, ('y', '2'), languages.cargo() and shutil.which('gdb') and os.name != 'nt'),
+        ('go', 'a_test.go', 'package a\n\nimport "testing"\n\nfunc TestOne(t *testing.T) {}\n\nfunc TestTwo(t *testing.T) {\n\ty := 2\n\tif y != 3 {\n\t\tt.Fail()\n\t}\n}\n', 8, ('y', '2'),
+         languages.go_exe() and shutil.which('gdb') and os.name != 'nt'),
+        ('javascript', 'a.test.js', "const test = require('node:test');\ntest('one', () => {});\ntest('the two', () => {\n  const y = 2;\n  if (y !== 3) throw new Error('no');\n});\n", 4, ('y', '2'),
+         languages.node_exe() and languages.node_version(languages.node_exe()) >= (20, 0)),
+    ]
+    for lang, name, text, row, var, ready in cases:
+        if not ready:
+            print('  skip  debugging a test: %s is not installed' % lang)
+            continue
+        d = Dir()
+        d.write(name, text.encode())
+        real_pytest = lang == 'python' and subprocess.run([languages.python_exe(), '-c', 'import pytest'], capture_output=True).returncode == 0
+        if lang == 'python' and not real_pytest:
+            d.write('pytest.py', FAKE_PYTEST)
+        if lang == 'python':
+            print('  (%s pytest)' % ('real' if real_pytest else 'a stand-in for'))
+        if lang == 'rust':
+            d.write('Cargo.toml', b'[package]\nname = "t"\nversion = "0.1.0"\nedition = "2021"\n')
+        if lang == 'go':
+            d.write('go.mod', b'module a\n\ngo 1.18\n')
+        a = make_app(d.root, [name])
+        a.toggle_breakpoint(row)
+        a.buf.move_to(row, 0)
+        check('%s: the caret is in a test' % lang, testdebug.test_around(a.buf, row) is not None and (lang == 'python' or testdebug.test_around(a.buf, len(a.buf.lines) - 1) is None))
+        a.action_debug()
+        ok = pump(a, lambda: a.debug and a.debug.suspended, 120)
+        check('%s: one test stops at its breakpoint' % lang, ok and a.debug.location == (d.path(name), row),
+              (a.status_text, a.debug and a.debug.location, a.run_console.snapshot()[-12:], a.lists['Build'][-5:]))
+        check('%s: its variables' % lang, ok and {v.name: v.value.strip() for v in a.debug.vars}.get(var[0]) == var[1], ok and [(v.name, v.value) for v in a.debug.vars])
+        if a.debug:
+            a.debug.resume()
+            if lang == 'python' and not real_pytest and pump(a, lambda: a.debug.suspended, 10):         # the failed assertion; the real pytest catches it
+                a.debug.resume()
+            check('%s: it ends' % lang, pump(a, lambda: a.debug.state == 'terminated', 40), a.debug.state)
+        shown = ''.join(t for line in a.run_console.snapshot() for _, t in line)
+        check('%s: the other test does not run' % lang, lang == 'javascript' or not re.search(r'test_?one|\bone\b', shown, re.I), shown)
+        a.stop_services()
+    d = Dir()
+    d.write('a_test.go', b'package a\n\nfunc TestHere(t *testing.T) {\n}\n')
+    a = make_app(d.root)
+    check('tests of Go are found from the Tests window', a.test_open(('test', 'a', 'TestHere', 'failed', '', '')) and a.buf.row == 2)
 
 
 def snapshot_tests():
@@ -1545,6 +1740,77 @@ def snapshot_tests():
     a.project.walk_files = walk
     before.scan(until=time.time() - 0.5)
     check('a file deleted during the scan can be restored', before.before(gone) == b'precious', before.before(gone))
+
+
+FAKE_SSH = r"""#!/bin/sh
+# the "server" is another folder of this computer; sshfs is replaced by copying before and after
+shift 2
+echo "$*" >> "$FAKE_SSH_LOG"
+cp -a "$FAKE_MOUNT/." "$FAKE_SERVER/"
+IN_SSH=yes setsid -w sh -c "$2"
+rc=$?
+cp -a "$FAKE_SERVER/." "$FAKE_MOUNT/"
+exit $rc
+"""
+
+
+def ssh_tests():
+    from tidea import languages
+    if sys.platform != 'linux' or not shutil.which('setsid') or not shutil.which('cc'):
+        return
+    bins, server, d = Dir(), Dir(), Dir()
+    os.chmod(bins.write('ssh', FAKE_SSH.encode()), 0o755)
+    old = dict(os.environ)
+    os.environ.update(PATH=bins.root + os.pathsep + old['PATH'], FAKE_SSH_LOG=bins.path('log'), FAKE_MOUNT=d.root, FAKE_SERVER=server.root)
+    d.write('m.c', b'#include <stdio.h>\nint main(void) { printf("built in %s\\n", __FILE__); return 0; }\n')
+    d.write('bad.c', b'int main(void) { return y; }\n')
+    d.write("it's.py", b'import os, sys\nprint("in", os.environ.get("IN_SSH"), os.getcwd(), sys.argv[1:])\n')
+    d.write('loop.py', b'import time, os\nopen("pid", "w").write(str(os.getpid()))\ntime.sleep(100)\n')
+    a = make_app(d.root, ['m.c'])
+    a.remote = lambda: {'host': 'me@server', 'path': server.root, 'mount': d.root} if a.project.root == d.root else None
+    languages.elsewhere = True
+
+    def text():
+        return ''.join(t for line in a.run_console.snapshot() for _, t in line)
+    try:
+        a.action_run()
+        check('SSH: C is compiled on the server and runs there', pump(a, lambda: 'built in %s' % server.path('m.c') in text(), 20), (text(), a.lists['Build']))
+        pump(a, lambda: not a.run_session.alive)
+        a.open_file(d.path('bad.c'))
+        a.action_run()
+        check('SSH: messages lead to the mounted file', pump(a, lambda: any(v and v[0] == d.path('bad.c') for _, v in a.lists['Build']), 20), a.lists['Build'])
+        a.open_file(d.path("it's.py"))
+        rc = a.project.ensure_file_config(d.path("it's.py"), 'python')
+        rc['args'] = '"a b" \'$HOME\''
+        a.action_run()
+        check('SSH: names and arguments with quotes', pump(a, lambda: "in yes %s ['a b', '$HOME']" % server.root in text(), 20), text())
+        pump(a, lambda: not a.run_session.alive)
+        a.open_file(d.path('loop.py'))
+        a.action_run()
+        pump(a, lambda: os.path.exists(server.path('pid')) and server.read('pid'), 20)
+        pid = int(server.read('pid'))
+        a.action_stop()
+
+        def gone():
+            try:
+                with open('/proc/%d/stat' % pid) as f:
+                    return f.read().rsplit(')', 1)[1].split()[0] == 'Z'
+            except OSError:
+                return True
+        check('SSH: Stop ends the program on the server', pump(a, gone, 10))
+        if shutil.which('gdb'):
+            before = bins.read('log')
+            a.open_file(d.path('m.c'))
+            a.breakpoints.clear()
+            a.toggle_breakpoint(1)
+            a.action_debug()
+            check('SSH: programs are debugged on this computer', pump(a, lambda: a.debug and a.debug.suspended, 30) and bins.read('log') == before, a.status_text)
+            a.debug and a.debug.stop()
+        a.stop_services()
+    finally:
+        languages.elsewhere = False
+        os.environ.clear()
+        os.environ.update(old)
 
 
 def real_container_test():
@@ -1569,6 +1835,7 @@ def real_container_test():
         pump(a, lambda: a.run_session and not a.run_session.alive, 30)
         check('Docker: a program runs in it', 'Alpine' in text() and d.root in text(), text())
         check('Docker: its files belong to the user', os.stat(d.path('made.txt')).st_uid == os.getuid())
+        debug_in_container(a, d, text, ('python', 'c'))
         a.open_file(d.path('loop.py'))
         a.action_run()
         pump(a, lambda: 'started' in text(), 30)
@@ -1577,6 +1844,19 @@ def real_container_test():
     finally:
         a.stop_services()
         subprocess.run([tool, 'rm', '-f', containers.container_name(d.root, containers.plan(d.root, {'image': 'python:3-alpine'}))], capture_output=True)
+    for image, langs in (('python:3', ('c',)), ('node:22-alpine', ('javascript',)), ('eclipse-temurin:25', ('java',))):
+        d = Dir()
+        a = make_app(d.root, services=True)
+        name = None
+        try:
+            a.choose_container({'image': image})
+            check('Docker: %s starts' % image, pump(a, lambda: a.container, 300), a.build_console.snapshot()[-5:])
+            name = a.container['name']
+            debug_in_container(a, d, text, langs)
+        finally:
+            a.stop_services()
+            if name:
+                subprocess.run([tool, 'rm', '-f', name], capture_output=True)
 
 
 def main():
@@ -1584,7 +1864,7 @@ def main():
                       ('Project-wide edits', project_edit_tests), ('Git and encodings', git_encoding_tests), ('Undo', undo_tests), ('JSON, YAML, TOML, CSS, HTML', markup_tests), ('Vim mode', vim_tests),
                       ('Interactive rebase', rebase_tests), ('Speed', speed_tests), ('Big projects', index_tests), ('Program output and terminal', output_tests), ('Settings', settings_tests), ('Search everywhere', search_tests),
                       ('Assembly', assembly_editor_tests), ('Debugger connections', connection_tests), ('Compilers', toolchain_tests),
-                      ('AI assistants', assistant_tests), ('Language servers', server_tests), ('Clipboard and terminal', terminal_tests), ('Containers', container_tests), ('Docker', real_container_test), ('Files before the edits of OpenCode', snapshot_tests),
+                      ('AI assistants', assistant_tests), ('Language servers', server_tests), ('Clipboard and terminal', terminal_tests), ('Containers', container_tests), ('Projects on a server', ssh_tests), ('Docker', real_container_test), ('Debugging one test', test_debug_tests), ('Files before the edits of OpenCode', snapshot_tests),
                       ('Russian', lambda: translation_tests.run(check))):
         print(title)
         fn()

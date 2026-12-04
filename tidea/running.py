@@ -74,8 +74,8 @@ class RunningMixin:
         self.builder.build(done)
 
     # ---------------------------------------------------------------- build tools & tests
-    def stream_commands(self, title, commands, cwd, on_done, console_attr='build_console'):
-        """Run commands one after another in the background, streaming output into a console."""
+    def stream_commands(self, title, commands, cwd, on_done, console_attr='build_console', here=False):
+        """Run commands one after another in the background, streaming output into a console. here: on this computer, also when the project runs elsewhere."""
         import threading as _th
         from .javatools import Console
         console = Console()
@@ -89,13 +89,14 @@ class RunningMixin:
             for cmd in commands:
                 console.write('$ %s\n' % ' '.join(shlex.quote(c) for c in cmd), 'sys')
                 try:
-                    p = subprocess.Popen(self.container_command(cmd, cwd), cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+                    p = subprocess.Popen(cmd if here else self.place_command(cmd, cwd), cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
                 except OSError as e:
                     console.write('%s\n' % e, 'err')
                     rc = 127
                     break
                 for raw in p.stdout:
                     line = raw.decode('utf-8', 'replace')
+                    line = line if here else self.place_output(line)
                     output.append(line)
                     console.write(line, 'err' if re.search(r'\b(ERROR|error|FAILED|FAILURE)\b', line) else 'out')
                     self.wake()
@@ -196,9 +197,9 @@ class RunningMixin:
                     self.analyzer.schedule(0.2)
             if then:
                 then()
-        self.stream_commands('Classpath: %s' % bs, [cmd], self.project.root, done, console_attr='cp_console')
+        self.stream_commands('Classpath: %s' % bs, [cmd], self.project.root, done, console_attr='cp_console', here=True)
 
-    def run_tests(self, selector=None, lang=None):
+    def run_tests(self, selector=None, lang=None, debug=False):
         from . import buildsys
         from .languages import python_exe
         p = self.project
@@ -238,7 +239,7 @@ class RunningMixin:
             cmds = [pre + ['-m', 'pytest', '-q', '--junitxml=' + out] + sel_args] if py else None
             reports = lambda: [out] if os.path.exists(out) else []
         elif fw == 'ctest':
-            ctest = shutil.which('ctest') or (languages.in_container and 'ctest')
+            ctest = shutil.which('ctest') or (languages.elsewhere and 'ctest')
             out = os.path.join(root, 'out', 'ctest.xml')
             build = buildsys.build_commands('cmake', root) or []
             cmds = build + [[ctest, '--test-dir', os.path.join(root, 'out', 'cmake'), '--output-junit', out,
@@ -283,6 +284,12 @@ class RunningMixin:
         if not cmds:
             self.status('Test tool for %s is not installed' % fw, error=True)
             return
+        if debug:
+            if fw == 'junit':
+                self.action_build(then=lambda: self.debug_tests(fw, cmds, root, sels))
+            else:
+                self.debug_tests(fw, cmds, root, sels)
+            return
         self.test_framework = fw
         self.status('Running tests (%s)…' % fw)
         self.show_bottom('Tests', focus=False)
@@ -320,7 +327,7 @@ class RunningMixin:
             ok = failed == 0
             rows.append(([('✓ ' if ok else '✗ ', 'green' if ok else 'red', 'b'),
                           ('%d passed' % passed, 'green', ''), (', %d failed' % failed if failed else '', 'red', 'b'),
-                          (', %d skipped' % skipped if skipped else '', 'dim', ''), ('   %.1f s   Enter: go to test · Space: details · o: output · R: rerun' % (ms / 1000.0), 'dim', '')], None))
+                          (', %d skipped' % skipped if skipped else '', 'dim', ''), ('   %.1f s   Enter: go to test · Space: details · D: debug · o: output · R: rerun' % (ms / 1000.0), 'dim', '')], None))
         cov_out = getattr(self, '_pending_test_cov', None)
         if cov_out:
             self._pending_test_cov = None
@@ -351,17 +358,19 @@ class RunningMixin:
             self.popups.append(TextViewer('Test %s — %s' % (status, name), lines, width=110))
             return
         simple = cls.rsplit('.', 1)[-1] if cls else ''
-        pats = [re.compile(r'\b(?:void|def)\s+%s\s*\(' % re.escape(name.split('(')[0].split('[')[0]))]
-        cands = [f for f in self.project.walk_files(None, ('.java', '.py', '.cpp', '.c', '.rs'), limit=5000)
-                 if not simple or os.path.splitext(os.path.basename(f))[0] in (simple, simple.split('$')[0]) or f.endswith(('.py', '.rs'))]
+        pats = [re.compile(r'\b(?:void|def|func)\s+%s\s*\(' % re.escape(name.split('(')[0].split('[')[0])),
+                re.compile(r'''\b(?:test|it)\s*\(\s*(['"`])%s\1''' % re.escape(name))]
+        cands = [f for f in self.project.walk_files(None, ('.java', '.py', '.cpp', '.c', '.rs', '.go', '.js', '.ts', '.mjs', '.mts'), limit=5000)
+                 if not simple or os.path.splitext(os.path.basename(f))[0] in (simple, simple.split('$')[0]) or f.endswith(('.py', '.rs', '.go', '.js', '.ts', '.mjs', '.mts'))]
         if any(f.endswith('.rs') for f in cands):
             pats.insert(0, re.compile(r'\bfn\s+%s\s*\(' % re.escape(name)))
         for f in cands:
             for i, l in enumerate(read_lines(f)):
                 if any(p.search(l) for p in pats):
                     self.open_file(f, i, l.find(name.split('(')[0]))
-                    return
+                    return True
         self.status('Cannot find the source of %s' % name)
+        return False
 
     def tests_key(self, k):
         items = self.lists.get('Tests', [])
@@ -377,29 +386,29 @@ class RunningMixin:
             return False
         return True
 
-    def run_test_at(self, b, row):
-        """Gutter ▶ on a test: run just that test."""
+    def run_test_at(self, b, row, debug=False):
+        """Gutter ▶ on a test: run (or debug) just that test."""
         from . import buildsys
         line = b.lines[row]
         if b.lang == 'go':
             m = re.match(r'\s*func\s+(Test\w*)', line)
             if m:
-                self.run_tests(selector=m.group(1), lang='go')
+                self.run_tests(selector=m.group(1), lang='go', debug=debug)
             return
         if b.lang in ('javascript', 'typescript'):
             m = re.match(r"\s*(?:test|it)\s*\(\s*(['\"`])(.*?)\1", line)
             if m:
-                self.run_tests(selector=m.group(2), lang=b.lang)
+                self.run_tests(selector=m.group(2), lang=b.lang, debug=debug)
             return
         if b.lang == 'rust':
             for r in range(row, min(row + 6, len(b.lines))):
                 m = re.search(r'\bfn\s+(\w+)', b.lines[r])
                 if m:
-                    self.run_tests(selector=m.group(1), lang='rust')
+                    self.run_tests(selector=m.group(1), lang='rust', debug=debug)
                     return
             return
         if b.lang == 'python':
-            m = re.match(r'\s*def\s+(test\w*)', line)
+            m = re.match(r'\s*(?:async\s+)?def\s+(test\w*)', line)
             if m:
                 cls = None
                 for r in range(row - 1, -1, -1):
@@ -410,7 +419,7 @@ class RunningMixin:
                     if b.lines[r] and not b.lines[r][0].isspace():
                         break
                 sel = b.path + ('::' + cls if cls else '') + '::' + m.group(1)
-                self.run_tests(selector=sel, lang='python')
+                self.run_tests(selector=sel, lang='python', debug=debug)
             return
         m = None
         for r in range(row, min(row + 4, len(b.lines))):
@@ -421,7 +430,7 @@ class RunningMixin:
             info = javaparse.parse(b.text(), class_name(b.path))
             cls = (info.package + '.' if info.package else '') + class_name(b.path)
             fw = buildsys.detect_tests(self.project, 'java')
-            self.run_tests(selector=('%s#%s' % (cls, m.group(1))) if fw != 'gradle' else '%s.%s' % (cls, m.group(1)), lang='java')
+            self.run_tests(selector=('%s#%s' % (cls, m.group(1))) if fw != 'gradle' else '%s.%s' % (cls, m.group(1)), lang='java', debug=debug)
 
     def action_clean(self):
         out = os.path.join(self.project.root, 'out')
@@ -598,8 +607,8 @@ class RunningMixin:
             import time as _t
             t0 = _t.time()
             try:
-                r = subprocess.run(self.container_command(cmd, os.path.dirname(src)), capture_output=True, text=True, cwd=os.path.dirname(src), timeout=300)
-                out, ok = r.stderr + r.stdout, r.returncode == 0
+                r = subprocess.run(self.place_command(cmd, os.path.dirname(src)), capture_output=True, text=True, cwd=os.path.dirname(src), timeout=300)
+                out, ok = self.place_output(r.stderr + r.stdout), r.returncode == 0
             except (OSError, subprocess.TimeoutExpired) as e:
                 out, ok = str(e), False
             ms = int((_t.time() - t0) * 1000)
@@ -690,9 +699,9 @@ class RunningMixin:
             import time as _t
             t0 = _t.time()
             try:
-                r = subprocess.run(self.container_command(cmd, cwd, env), capture_output=True, cwd=cwd, timeout=1800, env=env)
-                out = r.stdout.decode('utf-8', 'replace')
-                err = r.stderr.decode('utf-8', 'replace')
+                r = subprocess.run(self.place_command(cmd, cwd, env), capture_output=True, cwd=cwd, timeout=1800, env=env)
+                out = self.place_output(r.stdout.decode('utf-8', 'replace'))
+                err = self.place_output(r.stderr.decode('utf-8', 'replace'))
                 ok = r.returncode == 0
             except (OSError, subprocess.TimeoutExpired) as e:
                 out, err, ok = '', str(e), False
@@ -713,6 +722,8 @@ class RunningMixin:
 
     def program_command(self, rc):
         """(argv, cwd, env) to run a C/C++/Python configuration."""
+        if rc.get('command'):           # a test
+            return rc['command']
         from .languages import python_exe, INSTALL
         args = shlex.split(rc.get('args', ''))
         vm = shlex.split(rc.get('vm', ''))
@@ -801,6 +812,8 @@ class RunningMixin:
         self.status('Running %s' % rc['name'])
 
     def java_command(self, rc, debug=False):
+        if rc.get('command'):
+            return rc['command']
         jb = java_bin()
         if not jb:
             raise RuntimeError('java executable not found')
@@ -839,7 +852,7 @@ class RunningMixin:
                 cmd, cwd, env = self.program_command(rc)
                 backend = PythonBackend(self, rc)
             else:
-                if not shutil.which('gdb'):
+                if not self.container and not shutil.which('gdb'):
                     self.status('%s debugging needs gdb: %s' % ({'rust': 'Rust', 'asm': 'Assembly'}.get(lang, 'C/C++'), INSTALL['gdb']), error=True)
                     return
                 cmd, cwd, env = self.program_command(rc)

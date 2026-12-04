@@ -14,7 +14,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from . import textfile
+from . import languages, textfile
 from .project import CACHE_HOME, load_json, load_json_often, save_json
 from .util import clip, rel, swidth
 from .widgets import ConfirmDialog, Field, InputDialog, ListItem, ListPopup, TextViewer
@@ -515,6 +515,7 @@ class ToolsMixin:
             self.open_project(mount)
             self.project.config['remote'] = {'host': host, 'path': path, 'mount': mount}
             self.project.save_config()
+            languages.elsewhere = True
             self.status('Remote project %s:%s — programs run on %s over ssh' % (host, path, host))
         self.popups.append(InputDialog('Open Remote Project (SSH)', [Field('user@host:/path/to/project:', '')], ok, width=72,
                                        hint='Files are mounted with sshfs; Run and the Terminal execute on the server through ssh'))
@@ -523,23 +524,18 @@ class ToolsMixin:
         r = self.project.config.get('remote') if self.project else None
         return r if r and os.path.ismount(r.get('mount', '')) else None
 
-    def remote_wrap(self, cmd, cwd, env=None):
-        """Rewrite a local command line to run on the remote host (paths in the mount become remote paths)."""
-        r = self.remote()
-        if not r:
-            return cmd, cwd
-        mount, rpath = r['mount'], r['path']
+    def remote_command(self, r, cmd, cwd, env, mark=None):
+        """The command line that runs cmd on the server (paths in the mount become paths there)."""
+        mounts = sorted({r['mount'], os.path.realpath(r['mount'])}, key=len, reverse=True)
 
-        def tr(s):
-            return s.replace(mount, rpath) if isinstance(s, str) else s
-        prog = cmd[0]
-        if os.path.isabs(prog) and not prog.startswith(mount):
-            prog = os.path.basename(prog)
-        args = [tr(prog)] + [tr(a) for a in cmd[1:]]
-        envs = ['%s=%s' % (k, shlex.quote(tr(v))) for k, v in (env or {}).items() if os.environ.get(k) != v]
-        line = 'cd %s && exec %s%s' % (shlex.quote(tr(cwd or mount)), ('env ' + ' '.join(envs) + ' ') if envs else '',
-                                       ' '.join(shlex.quote(a) for a in args))
-        return ['ssh', '-o', 'BatchMode=yes', r['host'], line], None
+        def there(s):
+            for m in mounts:
+                s = s.replace(m, r['path'].rstrip('/') or '/')
+            return s
+        line = 'cd %s && %sexec %s%s' % (shlex.quote(there(cwd or r['mount'])), 'echo $$ > %s && ' % mark if mark else '',
+                                         'env %s ' % ' '.join(shlex.quote('%s=%s' % (k, there(v))) for k, v in env.items()) if env else '',
+                                         ' '.join(shlex.quote(there(a)) for a in cmd))
+        return ['ssh', '-o', 'BatchMode=yes', r['host'], 'exec sh -lc ' + shlex.quote(line)]        # a login shell knows cargo, go, node…
 
     def unmount_remote(self):
         r = self.remote()

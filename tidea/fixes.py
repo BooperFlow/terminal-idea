@@ -82,25 +82,81 @@ class FixesMixin:
 
     def apply_workspace_edit(self, edit):
         """Apply an LSP WorkspaceEdit to open buffers (undoable) and files on disk; returns #files."""
-        from .lsp import workspace_edit_changes, apply_text_edits
-        changes = workspace_edit_changes(edit)
-        bufs = {b.path: b for b in self.buffers}
-        for path, edits in changes.items():
+        from .lsp import workspace_edit_steps
+        touched, moved = set(), False
+        for kind, path, *args in workspace_edit_steps(edit):
             path = os.path.realpath(path)
-            b = bufs.get(path)
-            if b is not None:
-                b.snapshot('edit')
-                b.lines = apply_text_edits(list(b.lines), edits)
-                b.changed(0)
-                b.clamp()
-            else:
-                try:
-                    text = textfile.read(path)[0]
-                    self.history.record(path, text, 'before rename')
-                    textfile.rewrite(path, '\n'.join(apply_text_edits(text.split('\n'), edits)))
-                except OSError as e:
-                    self.status('Cannot edit %s: %s' % (path, e), error=True)
-        return len(changes)
+            try:
+                if kind == 'edit':
+                    self._edit_file(path, args[0])
+                else:
+                    moved = True
+                    getattr(self, '_%s_file' % kind)(path, *args)
+            except (OSError, ValueError) as e:           # the steps after it count on this one
+                self.status('Cannot edit %s: %s' % (path, e), error=True)
+                break
+            touched.add(path)
+        if moved:
+            self.project.invalidate_tree()
+            self.refresh_index(force=True)
+        return len(touched)
+
+    def _edit_file(self, path, edits):
+        from .lsp import apply_text_edits
+        b = next((b for b in self.buffers if b.path == path), None)
+        if b is not None:
+            b.snapshot('edit')
+            b.lines = apply_text_edits(list(b.lines), edits)
+            b.changed(0)
+            b.clamp()
+        else:
+            text = textfile.read(path)[0]
+            self.history.record(path, text, 'before rename')
+            textfile.rewrite(path, '\n'.join(apply_text_edits(text.split('\n'), edits)))
+
+    def _in_project(self, *paths):
+        root = os.path.realpath(self.project.root) + os.sep
+        if not all(p.startswith(root) for p in paths):
+            raise ValueError('outside of the project')
+
+    def _create_file(self, path, options):
+        self._in_project(path)
+        if os.path.exists(path) and not options.get('overwrite'):
+            if options.get('ignoreIfExists'):
+                return
+            raise ValueError('it exists already')
+        if os.path.isfile(path):
+            self.history.record(path, textfile.read(path)[0], 'before overwriting')
+        textfile.write_bytes(path, b'')
+
+    def _rename_file(self, path, new, options):
+        new = os.path.join(os.path.realpath(os.path.dirname(new)), os.path.basename(new))
+        self._in_project(path, new)
+        if os.path.exists(new) and not os.path.samefile(path, new):
+            if options.get('ignoreIfExists') and not options.get('overwrite'):
+                return
+            raise ValueError('%s exists already' % os.path.basename(new))
+        os.makedirs(os.path.dirname(new), exist_ok=True)
+        os.rename(path, new)
+        for b in self.buffers:
+            if b.path and (b.path == path or b.path.startswith(path + os.sep)):
+                b.path = new + b.path[len(path):]
+
+    def _delete_file(self, path, options):
+        self._in_project(path)
+        if not os.path.exists(path):
+            if options.get('ignoreIfNotExists'):
+                return
+            raise ValueError('it does not exist')
+        if os.path.isdir(path):
+            os.rmdir(path)                  # only empty folders: what is in them cannot be brought back
+        else:
+            b = next((b for b in self.buffers if b.path == path), None)
+            self.history.record(path, b.text() if b else textfile.read(path)[0], 'before deleting')
+            os.remove(path)
+        for i in range(len(self.buffers) - 1, -1, -1):
+            if self.buffers[i].path == path:
+                self.close_tab(i, force=True)
 
     def quick_doc(self):
         """Ctrl+Q: documentation of the symbol at the caret (language server, or the IDE's own index for Java)."""

@@ -283,8 +283,8 @@ def main_line(text, lang):
 
 
 # ------------------------------------------------------------------ toolchains
-# programs are built and run in a container: tools missing on this computer are looked for there
-in_container = False
+# programs are built and run in a container or on a server: tools missing on this computer are looked for there
+elsewhere = False
 
 
 def compiler(lang):
@@ -293,7 +293,7 @@ def compiler(lang):
         p = shutil.which(n)
         if p:
             return p
-    return names[1] if in_container else None
+    return names[1] if elsewhere else None
 
 
 _python_override = None
@@ -312,7 +312,7 @@ def python_exe():
         p = shutil.which(name)
         if p and 'WindowsApps' not in p:          # skip the Microsoft Store stub
             return p
-    return 'python3' if in_container else None
+    return 'python3' if elsewhere else None
 
 
 _clang = {}
@@ -362,11 +362,11 @@ def c_sources_for(main_file, lang):
 
 
 def c_build_command(main_file, lang, out_exe, config, debug=True):
-    cc = {'c': 'cc', 'cpp': 'c++'}[lang] if in_container else compiler(lang)
+    cc = {'c': 'cc', 'cpp': 'c++'}[lang] if elsewhere else compiler(lang)
     if not cc:
         return None
     flags = ['-g', '-O0'] if debug else ['-O2']
-    cmd = [cc, '-std=' + c_standard(lang, config), '-Wall', '-Wextra'] + ([] if in_container else diag_flags(cc)) + flags + config.get('cflags', '').split() + ['-o', out_exe] + \
+    cmd = [cc, '-std=' + c_standard(lang, config), '-Wall', '-Wextra'] + ([] if elsewhere else diag_flags(cc)) + flags + config.get('cflags', '').split() + ['-o', out_exe] + \
         c_sources_for(main_file, lang)
     if lang == 'c':
         cmd.append('-lm')
@@ -398,7 +398,7 @@ def rustc():
     p = shutil.which('rustc')
     if not p:
         cand = bin_path(os.path.join(os.path.expanduser('~'), '.cargo'), 'rustc')
-        p = cand if os.path.exists(cand) else 'rustc' if in_container else None
+        p = cand if os.path.exists(cand) else 'rustc' if elsewhere else None
     return p
 
 
@@ -407,7 +407,7 @@ def cargo():
     p = shutil.which('cargo')
     if not p:
         cand = bin_path(os.path.join(os.path.expanduser('~'), '.cargo'), 'cargo')
-        p = cand if os.path.exists(cand) else 'cargo' if in_container else None
+        p = cand if os.path.exists(cand) else 'cargo' if elsewhere else None
     return p
 
 
@@ -545,7 +545,7 @@ def _which(*names, extra_dirs=()):
                 p = os.path.join(os.path.expanduser(d), n + ext)
                 if os.path.isfile(p):
                     return p
-    return names[0] if in_container else None
+    return names[0] if elsewhere else None
 
 
 def go_exe():

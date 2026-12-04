@@ -14,16 +14,16 @@ import threading
 import time
 from urllib.parse import quote, unquote, urlparse
 
-from .debugger import DebugError, Frame, JavaBackend
+from .debugger import DebugError, Frame, JavaBackend, in_container
 from .javatools import RunSession
 from .osdep import WINDOWS, kill_tree, popen_group_kwargs
 
 
 # ====================================================================== minimal WebSocket client (RFC 6455)
 class WebSocket:
-    def __init__(self, url, timeout=10):
+    def __init__(self, url, timeout=10, sock=None):
         u = urlparse(url)
-        self.sock = socket.create_connection((u.hostname, u.port or 80), timeout=timeout)
+        self.sock = sock or socket.create_connection((u.hostname, u.port or 80), timeout=timeout)
         key = base64.b64encode(os.urandom(16)).decode()
         path = u.path + ('?' + u.query if u.query else '')
         self.sock.sendall(('GET %s HTTP/1.1\r\nHost: %s:%d\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n'
@@ -163,12 +163,17 @@ class NodeBackend:
             if m:
                 threading.Thread(target=self._attach, args=(m.group(1),), daemon=True).start()
         self.program = RunSession(self.app, cmd, cwd, console, on_exit, env=env, on_text=hook)
+        self.program.remote_ok = in_container(self.app)
         self.program.start()
         return self.program
 
     def _attach(self, url):
         try:
-            self.ws = WebSocket(url)
+            sock = None
+            if in_container(self.app):
+                from .debugplace import node_socket
+                sock = node_socket(self.app, urlparse(url).port)
+            self.ws = WebSocket(url, sock=sock)
         except OSError as e:
             self.session.on_error('cannot connect to Node.js: %s' % e)
             return
@@ -711,10 +716,10 @@ class DebugMixin:
                                                        kotlin_main_class(src)] + shlex.split(rc.get('args', ''))
                 cwd, env = self.rc_cwd(rc, os.path.dirname(src)), self.rc_env(rc)
                 backend = KotlinBackend(self, rc)
-            elif lang == 'go' and delve():
+            elif lang == 'go' and not self.container and delve():
                 cmd, cwd, env = self.program_command(rc)
                 backend = DapBackend(self, rc, 'dlv', delve(), ('go',))
-            elif lang in ('c', 'cpp', 'rust', 'go', 'asm') and not shutil.which('gdb') and lldb_dap():
+            elif lang in ('c', 'cpp', 'rust', 'go', 'asm') and not self.container and not shutil.which('gdb') and lldb_dap():
                 cmd, cwd, env = self.program_command(rc)
                 backend = DapBackend(self, rc, 'lldb', lldb_dap(), ('c', 'cpp', 'rust', 'go', 'asm'))
         except (RuntimeError, ValueError) as e:

@@ -4,6 +4,8 @@ import glob
 import os
 import re
 
+from harness import HOME, make_app
+
 from tidea import i18n
 from tidea.ru import MESSAGES
 
@@ -65,6 +67,9 @@ def run(check):
                         if re.search('[A-Za-z]{2}', line.replace('Xx', '')) and i18n.trm(line) == line and not SAME.fullmatch(line):
                             missing.add(line)
         check('every message has a Russian translation', not missing, sorted(missing))
+        a = make_app(HOME)
+        english = [it[0] for _, items in a.menus_base() for it in items if it and i18n.tr(it[0]) == it[0] and it[0] not in ('TODO', 'Claude', 'OpenCode', 'Git', 'Karel')]
+        check('every menu command has a Russian translation', not english, english)
         wrong = []
         for line in MESSAGES.strip().split('\n'):
             en, ru = line.split(' => ')

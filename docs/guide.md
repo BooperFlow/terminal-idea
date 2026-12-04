@@ -109,20 +109,21 @@ Click left of a line number or press Ctrl+F8 to set a breakpoint, then Shift+F9 
 
 - F8 steps over, F7 into, Shift+F8 out, F9 continues, Alt+F9 runs to the caret, Alt+F8 evaluates an expression.
 - The **Debug** window (Alt+5) has the call stack, variables, watches and the console; Tab switches between them, F2 changes a value.
+- **One test**: put the caret into it and press Shift+F9, or press D in the **Tests** window.
 - Breakpoints can have conditions. The program also stops at unhandled exceptions, and for Java at changes of a field (**Run → Field Watchpoints (Java)…**).
 
 ## Containers and servers
 
-**File → Run in Container…** builds, runs and tests in Docker or Podman on Linux and macOS. New terminals open there too. Choose:
+**File → Run in Container…** builds, runs, debugs and tests in Docker or Podman on Linux and macOS. New terminals open there too. Choose:
 
 - a **dev container** (`devcontainer.json`): image or Dockerfile, environment variables, forwarded ports, user and `postCreateCommand` are used;
   Docker Compose and features are not supported;
 - the **Dockerfile** of the project, or any **image**.
 
-The IDE asks before it starts the container of a project you have just opened, and stops it when you leave. The debugger and the checks while you type
-work on your computer. Java is compiled by the IDE, so the version in **Project SDK** must not be newer than the one in the container.
+The IDE asks before it starts the container of a project you have just opened, and stops it when you leave. Debugging C, C++, Rust, Go and
+assembly needs gdb in the container; the IDE offers to install it. The checks while you type work on your computer. Java is compiled by the IDE, so the version in **Project SDK** must not be newer than the one in the container.
 
-**File → Open Remote Project (SSH)…** mounts a folder of a server with `sshfs`. Programs and the terminal run on the server.
+**File → Open Remote Project (SSH)…** mounts a folder of a server with `sshfs`. Programs are built, tested and run on the server; the terminal opens there too. The debugger works on your computer.
 
 **The IDE itself on a server.** Copied text reaches the clipboard of your computer if the terminal supports OSC 52 (kitty, WezTerm, Windows Terminal;
 iTerm2 after you allow it). tmux has to be 3.2 or newer. Paste with the shortcut of the terminal, usually Ctrl+Shift+V.

@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+- **Debug one test**: Shift+F9 with the caret in a test, or D in the Tests window (JUnit, Maven, Gradle, pytest, cargo, go test, Node.js).
+- **The debugger works in containers**; gdb is installed there on request. Maven and Gradle libraries are available in them.
+- **Projects over SSH** are built and tested on the server, and Stop ends the program there.
+- **Language servers** start again after a crash and can create, rename and delete files (for example "Extract module to file" in Rust).
+- The Russian menu is translated completely.
+- Fixed: language servers kept the old text of closed files; Enter in the Tests window did not find tests of Go and JavaScript.
+
 ## 2.10.1
 - **Containers**: File > Run in Container… builds, runs and tests in a dev container, a Dockerfile or any image (Docker or Podman, Linux and macOS).
 - **Language servers**: file structure and Search Everywhere use them; Code > Install Language Server…

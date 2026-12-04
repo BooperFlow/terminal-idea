@@ -623,7 +623,7 @@ class RunSession:
         self.env = env
         self.on_text = on_text
         self.pass_fds = tuple(pass_fds)
-        self.stop_command = None         # ends the program in a container
+        self.stop_command = None         # ends the program in a container or on a server
         self.proc = None
         self.exit_code = None
         self.started = time.time()
@@ -634,11 +634,8 @@ class RunSession:
 
     def start(self):
         extra = {'pass_fds': self.pass_fds} if self.pass_fds else {}
-        if getattr(self, 'remote_ok', False) and hasattr(self.app, 'remote') and self.app.remote():
-            self.cmd, self.cwd = self.app.remote_wrap(self.cmd, self.cwd, self.env)
-            self.console.write('(running on %s over ssh)\n' % self.app.remote()['host'], 'sys')
-        elif getattr(self, 'remote_ok', False) and getattr(self.app, 'container', None):
-            self.app.container_run(self)
+        if getattr(self, 'remote_ok', False):
+            self.app.run_elsewhere(self)
         self.proc = subprocess.Popen(self.cmd, cwd=self.cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                      stderr=subprocess.PIPE, env=self.env, **popen_group_kwargs(), **extra)
         readers = [threading.Thread(target=self._pump, args=(self.proc.stdout, 'out'), daemon=True),
