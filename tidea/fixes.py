@@ -251,13 +251,13 @@ class FixesMixin:
             here = sorted([d for d in b.diags if d.row == b.row], key=lambda d: (not d.is_error, abs(d.col - b.col)))
             if here:
                 d0 = here[0]
-                acts.append(ListItem('✦ Ask Claude: explain this %s and how to fix it' % ('error' if d0.is_error else 'warning'), '',
+                acts.append(ListItem(self.ai('✦ Ask Claude: explain this %s and how to fix it') % ('error' if d0.is_error else 'warning'), '',
                                      lambda: self.ask_claude('Explain this %s and how to fix it: %s' % (
                                          'error' if d0.is_error else 'warning', d0.message)), 'bulb'))
-                acts.append(ListItem('✦ Ask Claude to fix it in the code', '',
+                acts.append(ListItem(self.ai('✦ Ask Claude to fix it in the code'), '',
                                      lambda: self.ask_claude('Fix this problem in the file: %s' % d0.message), 'bulb'))
             if b.sel():
-                acts.append(ListItem('✦ Ask Claude about the selected code', '', lambda: self.ask_claude(), 'bulb'))
+                acts.append(ListItem(self.ai('✦ Ask Claude about the selected code'), '', lambda: self.ask_claude(), 'bulb'))
             if not acts:
                 self.status('No intentions available here')
                 return
@@ -324,11 +324,11 @@ class FixesMixin:
                     add("Import class '%s'" % fq, lambda fq=fq: self._fix_import(fq))
         if here:
             d0 = here[0]
-            add('✦ Ask Claude: explain this %s and how to fix it' % ('error' if d0.is_error else 'warning'),
+            add(self.ai('✦ Ask Claude: explain this %s and how to fix it') % ('error' if d0.is_error else 'warning'),
                 lambda d0=d0: self.ask_claude('Explain this compiler %s and how to fix it: %s' % (
                     'error' if d0.is_error else 'warning', d0.message.replace('\n', ' '))), 'bulb')
         if b.sel():
-            add('✦ Ask Claude about the selected code', lambda: self.ask_claude(), 'bulb')
+            add(self.ai('✦ Ask Claude about the selected code'), lambda: self.ask_claude(), 'bulb')
         if info.imports:
             add('Optimize imports', self.optimize_imports, 'action')
         if not acts:

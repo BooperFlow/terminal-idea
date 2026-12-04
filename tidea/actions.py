@@ -18,7 +18,7 @@ from .panels import PanelsMixin
 from .fixes import FixesMixin
 from .running import RunningMixin
 from .vcs import VcsMixin
-from .assistant import AssistantMixin
+from .assistant import AI_CHOICES, AI_TABS, AssistantMixin
 
 MAX_FILE = 8 * 1024 * 1024
 
@@ -156,8 +156,10 @@ class ActionsMixin(EditingMixin, PanelsMixin, FixesMixin, RunningMixin, VcsMixin
                   Field('Updates:', choices=['ask before installing', 'install automatically', 'do not check']),
                   Field('Theme:', choices=list(THEMES)),
                   Field('Interface language:', choices=['auto (system)', 'English', 'Русский']),
-                  Field('Claude completions while typing (gray text, Tab accepts; uses your Claude plan):', choices=['off', 'on']),
-                  Field('Editor tab limit (older unmodified tabs close):', choices=['20', '10', '30', 'unlimited'])]
+                  Field(self.ai('Claude completions while typing (gray text, Tab accepts; uses your Claude plan):'), choices=['off', 'on']),
+                  Field('Editor tab limit (older unmodified tabs close):', choices=['20', '10', '30', 'unlimited']),
+                  Field('AI assistant:', choices=['Claude Code', 'OpenCode', 'Claude Code + OpenCode'])]
+        fields[11].choice = list(AI_CHOICES).index(st['assistant']) if st.get('assistant') in AI_CHOICES else 0
         fields[9].choice = 1 if st.get('claude_completions') else 0
         fields[10].choice = {20: 0, 10: 1, 30: 2, 0: 3}.get(st.get('tab_limit', 20), 0)
         fields[8].choice = {'en': 1, 'ru': 2}.get(st.get('ui_lang', 'auto'), 0)
@@ -169,7 +171,7 @@ class ActionsMixin(EditingMixin, PanelsMixin, FixesMixin, RunningMixin, VcsMixin
         fields[6].choice = modes.index(st['update_mode'])
 
         def ok(vals):
-            lang, cstd, cxxstd, py, cflags, preview, upd, theme, ui, ghost, tabs = vals
+            lang, cstd, cxxstd, py, cflags, preview, upd, theme, ui, ghost, tabs, assistant = vals
             if py.strip() and not os.path.isfile(os.path.expanduser(py.strip())):
                 return 'Python interpreter not found: %s' % py
             old = (cfg.get('lang'), cfg.get('preview', True))
@@ -184,11 +186,13 @@ class ActionsMixin(EditingMixin, PanelsMixin, FixesMixin, RunningMixin, VcsMixin
             s2['update_mode'] = modes[['ask before installing', 'install automatically', 'do not check'].index(upd)]
             s2['theme'] = theme
             s2['claude_completions'] = ghost == 'on'
+            s2['assistant'] = list(AI_CHOICES)[['Claude Code', 'OpenCode', 'Claude Code + OpenCode'].index(assistant)]
             s2['tab_limit'] = 0 if tabs == 'unlimited' else int(tabs)
             updater.save_settings(s2)
             from .i18n import set_lang
             set_lang({'English': 'en', 'Русский': 'ru'}.get(ui, 'auto'))
             self.set_theme(theme)
+            self.ai_tab_check()
             if old != (cfg['lang'], cfg['preview']):
                 self.restart_services()
             elif self.analyzer:
@@ -319,6 +323,7 @@ class ActionsMixin(EditingMixin, PanelsMixin, FixesMixin, RunningMixin, VcsMixin
         self.project_w = ws.get('project_w', 32)
         self.bottom_visible = False
         self.bottom_tab = ws.get('bottom_tab', 'Run') if ws.get('bottom_tab') != 'Terminal' else 'Run'
+        self.ai_tab_check()
         self.bottom_h = ws.get('bottom_h', 12)
         self.recent_files = [os.path.join(self.project.root, p) for p in ws.get('recent', [])]
         self.breakpoints = {}
@@ -831,6 +836,8 @@ class ActionsMixin(EditingMixin, PanelsMixin, FixesMixin, RunningMixin, VcsMixin
     def show_bottom(self, tab, focus=False):
         self.bottom_visible = True
         self.bottom_tab = tab
+        if tab in AI_TABS:
+            self.ai_last = tab
         if tab == 'TODO':
             self.scan_todos()
         if tab == 'Problems':
@@ -965,7 +972,7 @@ class ActionsMixin(EditingMixin, PanelsMixin, FixesMixin, RunningMixin, VcsMixin
                       ('Find', 'Alt+3', lambda: self.toggle_bottom('Find')), ('TODO', 'Alt+2', lambda: self.toggle_bottom('TODO')),
                       ('Terminal', 'Alt+F12 / Alt+T', lambda: self.toggle_bottom('Terminal')),
                       ('Debug', 'Alt+5', lambda: self.toggle_bottom('Debug')),
-                      ('Claude', 'Alt+A', lambda: self.toggle_bottom('Claude')), None,
+                      *[(t, 'Alt+A' if t == self.ai_name() else '', lambda t=t: self.toggle_bottom(t)) for t in self.ai_tabs()], None,
                       ('Hide Active Tool Window', 'Shift+Esc', self.hide_active_tool),
                       ('Wider Project View', '', lambda: setattr(self, 'project_w', min(self.W - 30, self.project_w + 4))),
                       ('Narrower Project View', '', lambda: setattr(self, 'project_w', max(16, self.project_w - 4))),
@@ -1164,7 +1171,7 @@ class ActionsMixin(EditingMixin, PanelsMixin, FixesMixin, RunningMixin, VcsMixin
             'Alt+Shift+W / Alt+Shift+M\tSoft wrap / Markdown preview',
             'Alt+drag\tColumn (block) selection',
             'Right click\tContext menu · mouse hover shows documentation',
-            'Alt+I\tEdit the selection with Claude (diff to review)',
+            self.ai('Alt+I\tEdit the selection with Claude (diff to review)'),
             'Ctrl+Shift+F8\tBreakpoint properties (condition, pass count, logging)',
             '',
             '# Editing',
@@ -1222,8 +1229,8 @@ class ActionsMixin(EditingMixin, PanelsMixin, FixesMixin, RunningMixin, VcsMixin
             'Alt+6\tProblems',
             'Alt+3 / Alt+2\tFind / TODO',
             'Alt+F12 or Alt+T\tTerminal',
-            'Alt+A\tClaude (Tab: Ask / Code / Full mode)',
-            'Alt+Shift+A\tClaude Code full screen in the project',
+            self.ai('Alt+A\tClaude (Tab: Ask / Code / Full mode)'),
+            self.ai('Alt+Shift+A\tClaude Code full screen in the project'),
             'Alt+5 / Alt+8 / Alt+9\tDebug / Tests / Git',
             'Esc\tBack to the editor;  Shift+Esc hides the tool window',
             '',

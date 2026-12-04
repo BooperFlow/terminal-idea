@@ -157,6 +157,9 @@ RU = {
     'No TODO items found.': 'TODO не найдено.',
 }
 
+RU.update([(k.replace('Claude Code', 'OpenCode').replace('Claude', 'OpenCode'), v.replace('Claude Code', 'OpenCode').replace('Claude', 'OpenCode'))
+           for k, v in RU.items() if 'Claude' in k])      # the same texts for the other assistant (assistant.ai_text)
+
 PATTERNS = [
     (r'^Opened project (.+)$', 'Открыт проект {0}'),
     (r'^Running (.+) with coverage$', 'Запуск {0} с покрытием'),
@@ -285,7 +288,8 @@ def _russian(s):
     global _messages
     if _messages is None:
         from .ru import MESSAGES
-        exact, patterns = load_messages(MESSAGES)
+        from .assistant import ai_text
+        exact, patterns = load_messages(MESSAGES + '\n'.join(ai_text(x, 'OpenCode') for x in MESSAGES.split('\n') if 'Claude' in x))
         _messages = exact, [x[1:] for x in sorted(patterns + _PATTERNS, key=lambda x: -x[0])]
     if s in _messages[0]:
         return _messages[0][s]

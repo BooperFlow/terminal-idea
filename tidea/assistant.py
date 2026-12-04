@@ -1,20 +1,61 @@
-"""Claude in the IDE: chat window, edits and their review."""
+"""AI assistants (Claude Code, OpenCode) in the IDE: chat windows, edits and their review."""
 import os
 import shlex
 import subprocess
 
-from . import textfile
+from . import textfile, updater
 from .util import rel
 from .widgets import ConfirmDialog, ListItem, ListPopup
 
+AI_TABS = ('Claude', 'OpenCode')
+AI_CHOICES = {'claude': ('Claude',), 'opencode': ('OpenCode',), 'both': AI_TABS}
+
+
+def ai_text(text, name):
+    """The interface texts are written for Claude; the same text for another assistant."""
+    if name == 'Claude' or text in AI_TABS:
+        return text
+    return text.replace('a Claude Code', 'an ' + name).replace('Claude Code', name).replace('Claude', name).replace('`claude`', '`%s`' % name.lower())
+
 
 class AssistantMixin:
+    ai_last = 'Claude'
+
+    # ================================================================ which assistant
+    def ai_tabs(self):
+        """Tool windows of the assistants chosen in Settings."""
+        return AI_CHOICES.get(updater.settings().get('assistant'), AI_CHOICES['claude'])
+
+    def ai_name(self):
+        """The assistant that actions like "Ask Claude" use: the one in the tool window, else the last one used."""
+        tabs = self.ai_tabs()
+        return next((t for t in (self.bottom_tab, self.ai_last) if t in tabs), tabs[0])
+
+    def ai_tab_check(self):
+        """The tool window of an assistant that is switched off is not left open."""
+        if self.bottom_tab in AI_TABS:
+            self.bottom_tab = self.ai_name()
+
+    def ai(self, text, name=None):
+        return ai_text(text, name or self.ai_name())
+
+    def ai_oneshot(self, prompt, on_done, timeout=240):
+        """One question without a chat; on_done(text, error) runs on the interface thread."""
+        if self.ai_name() == 'OpenCode':
+            from .opencode import oneshot
+        else:
+            from .claude import oneshot
+        oneshot(prompt, self.project.root, lambda t, e: self.post(lambda: on_done(t, e)), timeout=timeout)
+
     # ================================================================ Claude
     def claude_chat(self):
-        if self.claude is None:
+        """The chat of the current assistant."""
+        name = self.ai_name()
+        if name not in self.ai_chats:
             from .claude import ClaudeChat
-            self.claude = ClaudeChat(self)
-        return self.claude
+            from .opencode import OpenCodeChat
+            self.ai_chats[name] = (OpenCodeChat if name == 'OpenCode' else ClaudeChat)(self)
+        return self.ai_chats[name]
 
     def claude_context_label(self):
         b = self.buf
@@ -92,8 +133,7 @@ class AssistantMixin:
         return '\n'.join(parts)
 
     def ask_claude(self, prompt=None):
-        ch = self.claude_chat()
-        self.show_bottom('Claude', focus=True)
+        self.show_bottom(self.ai_name(), focus=True)
         if prompt:
             self.claude_send(prompt)
 
@@ -106,7 +146,7 @@ class AssistantMixin:
             if ch.mode != 'ask':
                 self.claude_project_changed()
                 if ch.preimages:
-                    self.claude_review_offer(dict(ch.preimages))
+                    self.claude_review_offer(dict(ch.preimages), ch.name)
         cwd = self.project.root if self.project else os.path.expanduser('~')
         jdk = self.jdk['home'] if getattr(self, 'jdk', None) else None
         ch.send(prompt, self.claude_context(), cwd, on_done=done, jdk_home=jdk)
@@ -158,19 +198,19 @@ class AssistantMixin:
 
         def apply():
             ch.mode = nxt
-            self.status('Claude mode: ' + desc[nxt])
+            self.status(self.ai('Claude mode: %s', ch.name) % self.ai(desc[nxt], ch.name))
         if nxt == 'full':
-            self.popups.append(ConfirmDialog('Full access for Claude',
-                                             'In Full mode Claude may run any shell command (install packages, delete files, '
-                                             'use the network) without asking, in %s and beyond.\nEnable it?' % (
+            self.popups.append(ConfirmDialog(self.ai('Full access for Claude'),
+                                             self.ai('In Full mode Claude may run any shell command (install packages, delete files, '
+                                             'use the network) without asking, in %s and beyond.\nEnable it?') % (
                                                  self.project.root if self.project else '~'),
                                              [('Enable Full', apply), ('Cancel', lambda: setattr(ch, 'mode', 'ask') or
-                                                                       self.status('Claude mode: ' + desc['ask']))],
+                                                                       self.status(self.ai('Claude mode: %s') % self.ai(desc['ask'])))],
                                              default=1, danger=True))
             return
         apply()
 
-    def claude_file_changed(self, path):
+    def claude_file_changed(self, path, name='Claude'):
         """Claude edited/created a file: show it live in the editor and mark the changed lines."""
         import difflib
         path = os.path.realpath(path)
@@ -195,7 +235,7 @@ class AssistantMixin:
                 th = self.text_rect[2] or 20
                 if not (b.top <= first < b.top + th):
                     b.top = max(0, first - th // 3)
-        self.status('✦ Claude edited %s' % rel(path, self.project.root if self.project else '/'))
+        self.status(self.ai('✦ Claude edited %s', name) % rel(path, self.project.root if self.project else '/'))
         self.claude_project_changed()
 
     def claude_project_changed(self):
@@ -207,38 +247,38 @@ class AssistantMixin:
             self.analyzer.schedule(0.3)
 
     def claude_sessions_popup(self):
-        from .claude import project_sessions, ago
-        cwd = self.project.root if self.project else os.path.expanduser('~')
-        sessions = project_sessions(cwd)
-        if not sessions:
-            self.status('No Claude Code conversations in this project yet (start one with `claude` here, or just ask in the Claude window)')
-            return
-        items = [ListItem(s['title'], '', s, 'bulb', right=ago(s['mtime'])) for s in sessions]
+        from .claude import ago
         ch = self.claude_chat()
 
         def pick(it):
             ch.attach(it.value)
-            self.show_bottom('Claude', focus=True)
-        self.popups.append(ListPopup('Continue a Claude Code conversation', items, pick, width=96))
+            self.show_bottom(ch.name, focus=True)
+
+        def show(sessions):
+            if not sessions:
+                self.status(self.ai('No Claude Code conversations in this project yet (start one with `claude` here, '
+                                    'or just ask in the Claude window)', ch.name))
+                return
+            items = [ListItem(s['title'], '', s, 'bulb', right=ago(s['mtime'])) for s in sessions]
+            self.popups.append(ListPopup(self.ai('Continue a Claude Code conversation', ch.name), items, pick, width=96))
+        ch.load_sessions(self.project.root if self.project else os.path.expanduser('~'), show)
 
     def claude_fullscreen(self, resume=None):
-        """Hand the terminal over to the interactive Claude Code UI, then come back."""
-        from .claude import find_claude, INSTALL_HINT
-        exe = find_claude()
+        """Hand the terminal over to the interactive UI of the assistant, then come back."""
+        ch = self.claude_chat()
+        exe = ch.find()
         if not exe:
-            self.status(INSTALL_HINT, error=True)
+            self.status(ch.install_hint, error=True)
             return
         if self.project:
             self.save_all(quiet=True)
         cwd = self.project.root if self.project else os.path.expanduser('~')
         self.term.suspend()
-        print('\nClaude Code in %s — exit it (Ctrl+D or /exit) to return to Terminal IDEA.\n' % cwd, flush=True)
-        env = dict(os.environ)
-        env.pop('ANTHROPIC_API_KEY', None)
+        print('\n%s in %s — exit it (Ctrl+D or /exit) to return to Terminal IDEA.\n' % (ch.product, cwd), flush=True)
         try:
-            subprocess.call([exe] + (['--resume', resume] if resume else []), cwd=cwd, env=env)
+            subprocess.call([exe] + ch.fullscreen_args(resume), cwd=cwd, env=ch.environment('full'))
         except OSError as e:
-            print('Cannot start Claude Code: %s' % e)
+            print('Cannot start %s: %s' % (ch.product, e))
         finally:
             self.term.resume()
             self.resync_terminal()
@@ -249,38 +289,42 @@ class AssistantMixin:
             if self.analyzer:
                 self.analyzer.schedule(0.2)
 
-    # ================================================================ Claude review
-    def claude_review_offer(self, preimages):
-        """preimages: {path: bytes before Claude's first edit, None for a new file}"""
-        changed = {}
-        self.claude_originals = {}
+    # ================================================================ review of the edits
+    def claude_review_offer(self, preimages, name='Claude'):
+        """preimages: {path: bytes before the assistant's first edit, None for a new file}"""
+        changed, originals = {}, {}
         for path, old in preimages.items():
             try:
-                new = open(path, 'rb').read() if os.path.exists(path) else None
+                new = None
+                if os.path.exists(path):
+                    with open(path, 'rb') as f:
+                        new = f.read()
             except OSError:
                 continue
             if new != old:
                 texts = [None if x is None else textfile.parse(x)[0] for x in (old, new)]
                 changed[path] = tuple(texts)
-                self.claude_originals[path] = old
+                originals[path] = old
                 if old is not None:
-                    self.history.record(path, texts[0], 'before Claude')
+                    self.history.record(path, texts[0], 'before ' + name)
         if not changed:
             return
-        self.claude_changes = changed
+        # each dialog keeps its own review: another assistant may finish while it is open
+        review = self.claude_pending = (name, changed, originals)
 
         def revert_all():
             for p in list(changed):
-                self.claude_revert(p)
-        self.popups.append(ConfirmDialog('Claude changed %d file%s' % (len(changed), '' if len(changed) == 1 else 's'),
+                self.claude_revert(p, review)
+        self.popups.append(ConfirmDialog(self.ai('Claude changed %d file%s', name) % (len(changed), '' if len(changed) == 1 else 's'),
                                          '\n'.join(rel(p, self.project.root) for p in list(changed)[:8]),
-                                         [('Review', self.claude_review), ('Keep All', None), ('Revert All', revert_all)]))
+                                         [('Review', lambda: self.claude_review(review)), ('Keep All', None), ('Revert All', revert_all)]))
 
-    def claude_review(self):
+    def claude_review(self, review=None):
         from .diffview import DiffPopup, diff_stats
-        changed = getattr(self, 'claude_changes', {})
+        review = review or self.claude_pending
+        name, changed, _ = review
         if not changed:
-            self.status('No pending Claude changes')
+            self.status(self.ai('No pending Claude changes'))
             return
         items = []
         for p, (old, new) in changed.items():
@@ -293,15 +337,19 @@ class AssistantMixin:
 
             def keep():
                 changed.pop(it.value, None)
-                self.claude_review()
-            self.popups.append(DiffPopup('Claude\'s change — %s' % it.label, old or '', new or '', 'before Claude', 'after',
-                                         buttons=[('Keep', 'k', keep), ('Revert', 'r', lambda: (self.claude_revert(it.value), self.claude_review()))],
+                self.claude_review(review)
+            self.popups.append(DiffPopup(self.ai('Claude\'s change — %s', name) % it.label, old or '', new or '', 'before ' + name, 'after',
+                                         buttons=[('Keep', 'k', keep),
+                                                  ('Revert', 'r', lambda: (self.claude_revert(it.value, review), self.claude_review(review)))],
                                          on_jump=lambda r: self.open_file(it.value, r, 0)))
-        self.popups.append(ListPopup('Review Claude\'s changes', items, pick, width=80))
+        self.popups.append(ListPopup(self.ai('Review Claude\'s changes', name), items, pick, width=80))
 
-    def claude_revert(self, path):
-        self.claude_changes.pop(path, None)
-        old = self.claude_originals.get(path)
+    def claude_revert(self, path, review=None):
+        name, changed, originals = review or self.claude_pending
+        if path not in originals:
+            return
+        changed.pop(path, None)
+        old = originals[path]
         try:
             if old is None:
                 if os.path.exists(path):
@@ -318,4 +366,4 @@ class AssistantMixin:
             else:
                 self.close_tab(self.buffers.index(b), force=True)
         self.claude_project_changed()
-        self.status('Reverted Claude\'s change in %s' % rel(path, self.project.root))
+        self.status(self.ai('Reverted Claude\'s change in %s', name) % rel(path, self.project.root))

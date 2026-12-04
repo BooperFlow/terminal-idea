@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.9.0
+- **OpenCode** works like Claude Code: chat with the Ask, Code and Full modes, live edits with review and revert, conversations, full screen,
+  commit messages and Alt+I. File > Settings > AI assistant: Claude Code, OpenCode or both. Needs OpenCode 2.3 or newer.
+- Fixed: after pressing New while Claude was answering, the new chat could continue the old conversation.
+
 ## 2.8.1
 - **Debian and Ubuntu**: the package brings gcc, g++, gdb, nasm and git, so C, C++ and assembly work right away; `apt upgrade` adds them too.
 - **`tidea --install-languages rust,go,javascript,kotlin`** works on Linux and macOS as well, and reports tools the IDE cannot find.

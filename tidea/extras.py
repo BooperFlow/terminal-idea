@@ -574,7 +574,6 @@ class ExtrasMixin:
         line = b.lines[b.row]
         if b.col != len(line) or not line.strip():
             return
-        from .claude import oneshot
         before = '\n'.join(b.lines[max(0, b.row - 80):b.row] + [line])
         after = '\n'.join(b.lines[b.row + 1:b.row + 30])
         self.ghost = {'buf': b, 'version': b.version, 'row': b.row, 'col': b.col, 'text': '', 'pending': True}
@@ -590,7 +589,7 @@ class ExtrasMixin:
             if b.version == g['version'] and text:
                 g['text'] = text
                 self.dirty = True
-        oneshot(prompt, self.project.root, lambda t, e: self.post(lambda: done(t, e)), timeout=60)
+        self.ai_oneshot(prompt, done, timeout=60)
 
     def ghost_text(self, b):
         g = getattr(self, 'ghost', None)
