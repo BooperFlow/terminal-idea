@@ -66,6 +66,9 @@ def start(app, cmd, **streams):
 
 
 def java_helper(app, folder):
+    version = app.java_there()
+    if 0 < version < 17:
+        raise DebugError('it needs Java 17 or newer, there is Java %d' % version)
     copy(app, [os.path.join(folder, f) for f in os.listdir(folder) if f.endswith('.class')])
     return app.place_command(['java', '-XX:+UseSerialGC', '-cp', FOLDER, 'IdeaDebugger'], None)
 

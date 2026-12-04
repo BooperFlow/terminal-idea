@@ -59,6 +59,11 @@ class Buffer:
         if data is None:
             with open(path, 'rb') as f:
                 data = f.read()
+        if path.lower().endswith('.ipynb'):
+            from .notebook import NotebookBuffer, read_notebook
+            nb = read_notebook(data)
+            if nb is not None:
+                return NotebookBuffer(path, nb, data)
         text, fmt = textfile.parse(data)
         b = cls(path, text, raw=data)
         b.format = fmt if data else editorconfig.new_format(b.path)
@@ -142,12 +147,19 @@ class Buffer:
         self.conflict = False
         self.mtime = os.path.getmtime(self.path)
 
+    def encode(self):
+        """-> (bytes of the file, encoding)"""
+        return self.format.encode(self.lines)
+
+    def decode(self, data):
+        return textfile.parse(data, self.chosen_encoding)
+
     def save(self, overwrite=False):
         """Write the file; raises FileChanged when it was changed on disk (unless overwrite) and OSError."""
         if not self.path:
             return False
         self.tidy()
-        data, enc = self.format.encode(self.lines)
+        data, enc = self.encode()
         disk = None if overwrite else self.disk_bytes()
         if disk is not None and textfile.digest(disk) != self.disk_digest:
             if disk != data:
@@ -178,7 +190,7 @@ class Buffer:
     def reload(self):
         with open(self.path, 'rb') as f:
             data = f.read()
-        text, fmt = textfile.parse(data, self.chosen_encoding)
+        text, fmt = self.decode(data)
         self.snapshot('reload')
         self.format = fmt
         self.lines = text.split('\n')

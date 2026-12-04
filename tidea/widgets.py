@@ -807,7 +807,7 @@ class ChecklistPopup(Popup):
 class MenuPopup(Popup):
     def __init__(self, menus, index, positions):
         self.menus, self.index, self.positions = menus, index, positions
-        self.sel = 0
+        self.sel = self.top = 0
         self._skip_sep(1)
         self.rect = (0, 0, 0, 0)
 
@@ -867,8 +867,10 @@ class MenuPopup(Popup):
         y = 1
         self.rect = (y, x, h, w)
         draw_box(app, y, x, h, w)
-        for i, it in enumerate(items[:h - 2]):
-            yy = y + 1 + i
+        # the selected item is always visible on low screens
+        self.top = max(0, min(max(self.sel - h + 3, min(self.top, self.sel)), len(items) - h + 2))
+        for i, it in enumerate(items[self.top:self.top + h - 2], self.top):
+            yy = y + 1 + i - self.top
             if it is None:
                 app.put(yy, x + 1, '─' * (w - 2), t.attr('popup_border', 'popup_bg'))
                 continue
@@ -877,12 +879,20 @@ class MenuPopup(Popup):
             app.put(yy, x + 1, pad(' ' + it[0], w - 2), a)
             if it[1]:
                 app.put(yy, x + w - 2 - len(it[1]), it[1], t.attr('bright' if sel else 'dim', 'popup_sel' if sel else 'popup_bg'))
+        for more, yy, mark in ((self.top > 0, y, '▲'), (self.top + h - 2 < len(items), y + h - 1, '▼')):
+            if more:
+                app.put(yy, x + w // 2, ' %s ' % mark, t.attr('bright', 'popup_bg'))
         return None
 
     def mouse(self, app, y, x, bstate):
         py, px, h, w = self.rect
         if py <= y < py + h and px <= x < px + w:
-            idx = y - py - 1
+            for button, code, k in (('BUTTON4_PRESSED', 0, 'Up'), ('BUTTON5_PRESSED', 1 << 21, 'Down')):
+                if bstate & getattr(curses, button, code):
+                    return self.key(app, k)
+            if not py < y < py + h - 1:
+                return True
+            idx = y - py - 1 + self.top
             if bstate & (curses.BUTTON1_PRESSED | curses.BUTTON1_CLICKED | curses.BUTTON1_RELEASED) and 0 <= idx < len(self.items):
                 if self.items[idx] is not None:
                     if bstate & curses.BUTTON1_RELEASED and self.sel != idx:

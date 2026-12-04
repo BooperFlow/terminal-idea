@@ -136,7 +136,7 @@ class LspClient:
         try:
             res = self.request('initialize', {
                 'processId': os.getpid(), 'rootUri': path_to_uri(self.root), 'rootPath': self.root,
-                'workspaceFolders': [{'uri': path_to_uri(self.root), 'name': os.path.basename(self.root)}],
+                'workspaceFolders': [{'uri': path_to_uri(f), 'name': os.path.basename(f)} for f in [self.root] + (self.app.project.folders if self.app.project else [])],
                 'capabilities': {
                     'textDocument': {
                         'synchronization': {'didSave': True, 'dynamicRegistration': False},

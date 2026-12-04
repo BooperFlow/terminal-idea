@@ -169,6 +169,8 @@ public class IdeaDebugger {
             }
             case "KARELTRACE" -> karelTrace(p[2].equals("1"));
             case "COVER" -> cover(p[2]);
+            case "REDEFINE" -> rows.add(new String[]{"N", String.valueOf(redefine(p))});
+            case "DETACH" -> { try { vm.dispose(); } catch (Exception e) { /* already gone */ } }
             case "EXCCLASS" -> exceptionClass(p[2]);
             case "FIELDWATCH" -> fieldWatch(p[2], p[3]);
             case "SETVAR" -> setVariable(thread(p[2]), Integer.parseInt(p[3]), p[4], p[5]);
@@ -394,6 +396,36 @@ public class IdeaDebugger {
             event("KARELWORLD", name, goal == null ? "" : goal);
         }
         event("KAREL", m.name(), map);
+    }
+
+    /** Replaces the code of loaded classes: p = id, command, name, bytes (base64), name, bytes… */
+    static int redefine(String[] p) throws Exception {
+        if (!vm.canRedefineClasses()) throw new IllegalStateException("this JVM cannot replace classes");
+        Map<ReferenceType, byte[]> classes = new HashMap<>();
+        for (int i = 2; i + 1 < p.length; i += 2)
+            for (ReferenceType t : vm.classesByName(p[i])) classes.put(t, Base64.getDecoder().decode(p[i + 1]));
+        if (classes.isEmpty()) return 0;
+        List<Bp> moved = new ArrayList<>();            // breakpoints belong to the old code
+        for (Bp bp : breakpoints.values())
+            for (ReferenceType t : classes.keySet())
+                if (matches(t, bp.file, bp.pkg) && !moved.contains(bp)) moved.add(bp);
+        for (Bp bp : moved) {
+            for (BreakpointRequest r : bp.requests) vm.eventRequestManager().deleteEventRequest(r);
+            bp.requests.clear();
+            bp.verified = false;
+        }
+        try {
+            vm.redefineClasses(classes);
+        } catch (UnsupportedOperationException e) {
+            throw new IllegalStateException("SCHEMA");
+        } finally {
+            List<ReferenceType> all = vm.allClasses();
+            for (Bp bp : moved) {
+                for (ReferenceType t : all) if (matches(t, bp.file, bp.pkg)) install(bp, t);
+                reportBp(bp);
+            }
+        }
+        return classes.size();
     }
 
     static void resume() {

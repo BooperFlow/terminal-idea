@@ -30,7 +30,7 @@ With the zip: `tidea --install-languages java,python`.
 
 ### macOS
 
-`TerminalIDEA-macos-arm64.zip` (Apple silicon): unzip, then `xattr -dr com.apple.quarantine tidea && ./tidea/tidea`
+`TerminalIDEA-macos-arm64.zip` (Apple silicon) or `TerminalIDEA-macos-x64.zip` (Intel): unzip, then `xattr -dr com.apple.quarantine tidea && ./tidea/tidea`
 (the app is not signed by Apple). Needs a JDK 17+ (`brew install openjdk`). Or with Homebrew:
 
 ```sh

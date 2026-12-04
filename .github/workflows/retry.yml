@@ -1,0 +1,24 @@
+name: Retry a release
+# a machine that is not available or a server that does not answer must not stop a release
+on:
+  workflow_run:
+    workflows: ['Build & release']
+    types: [completed]
+
+permissions:
+  actions: write
+
+jobs:
+  retry:
+    if: >-
+      github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.event == 'push' &&
+      startsWith(github.event.workflow_run.head_branch, 'v') && github.event.workflow_run.run_attempt < 6
+    runs-on: ubuntu-latest
+    steps:
+      - name: Run the failed jobs again after a while
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ github.event.workflow_run.id }}
+        run: |
+          sleep 600
+          gh run rerun "$RUN" --failed --repo "$GITHUB_REPOSITORY"

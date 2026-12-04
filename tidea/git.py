@@ -81,13 +81,14 @@ class Git:
         return header, items
 
     def head_text(self, path):
+        from .notebook import shown_text
         if not self.head:
             return None
         rel = self.rel(path)
         if rel in self._head_cache:
             return self._head_cache[rel]
         rc, out, _ = self.run_bytes(['show', 'HEAD:' + rel])
-        text = parse(out)[0] if rc == 0 else None
+        text = shown_text(path, out, parse(out)[0]) if rc == 0 else None
         self._head_cache[rel] = text
         return text
 

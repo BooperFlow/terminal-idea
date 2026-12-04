@@ -211,7 +211,7 @@ class PanelsMixin:
                                        [Field('Name%s:' % (' (dots create sub-packages)' if in_src else ''), '')], ok, width=56))
 
     def delete_path(self, path):
-        if path == self.project.root:
+        if path in self.project.roots():
             self.status('Cannot delete the project root', error=True)
             return
 
@@ -239,7 +239,7 @@ class PanelsMixin:
                                          [('Delete', do), ('Cancel', None)], default=1, danger=True))
 
     def rename_path(self, path):
-        if path == self.project.root:
+        if path in self.project.roots():
             return
         old = os.path.basename(path)
 

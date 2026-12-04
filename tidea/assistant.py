@@ -128,7 +128,7 @@ class AssistantMixin:
             main = self.current_file_main() or (p.run_config() or {}).get('main')
             if main:
                 parts.append('Run: %s %s-cp %s %s   (GUI programs such as Karel open a window; add -Dkarel.headless=true to run them without one)' % (
-                    jb, '--enable-preview ' if p.preview else '', p.run_classpath().replace(p.root + os.sep, ''), main))
+                    jb, '--enable-preview ' if p.preview_works else '', p.run_classpath().replace(p.root + os.sep, ''), main))
         parts.append('</ide_context>')
         return '\n'.join(parts)
 

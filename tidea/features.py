@@ -9,7 +9,7 @@ import re
 import threading
 import time
 
-from . import editorx, refactor, servers, textfile
+from . import editorx, notebook, refactor, servers, textfile
 from .lsp import from_units, line_at, to_units
 from .project import CACHE_HOME
 from .util import clip, fuzzy, rel, shorten_home, swidth, vcol, col_from_vcol, word_bounds, cw, TAB
@@ -196,7 +196,7 @@ class FeaturesMixin:
         if b:
             return b.lines
         try:
-            return textfile.read(path)[0].split('\n')
+            return notebook.file_text(path).split('\n')
         except OSError:
             return []
 
@@ -353,14 +353,14 @@ class FeaturesMixin:
 
         def background():
             try:
-                result = work(files or project.walk_files(None, exts, limit=3000))
+                result = work(files or project.searched_files(exts, limit=3000))
             except Exception:  # noqa: BLE001 - the next search tries again
                 self.log_error()
                 result = known, self._sym_list
             self.post(lambda: ready(result))
-        files = project.walk_files(None, exts, limit=3000) if not known else None
+        files = project.searched_files(exts, limit=3000) if not known else None
         if files is not None and len(files) <= 150 or files is None and len(known) <= 150:
-            take(work(files if files is not None else project.walk_files(None, exts, limit=3000)))
+            take(work(files if files is not None else project.searched_files(exts, limit=3000)))
         else:
             self._sym_busy = True
             threading.Thread(target=background, daemon=True).start()
@@ -424,7 +424,7 @@ class FeaturesMixin:
                         data = fh.read()
                     if b'\0' in data[:4096]:
                         continue
-                    text = textfile.parse(data)[0]
+                    text = notebook.file_text(f, data)
                     if opt != 'regular expression' and not rx.search(text):
                         continue
                     lines = text.split('\n')
@@ -505,7 +505,7 @@ class FeaturesMixin:
             else:
                 try:
                     self.history.record(p, old, 'before Replace in Path')
-                    textfile.rewrite(p, new)
+                    notebook.rewrite(p, new)
                 except OSError as e:
                     self.status('Cannot write %s: %s' % (p, e), error=True)
         self.fip_replace = None
@@ -620,7 +620,10 @@ class FeaturesMixin:
             path = data.get('path', '')
             if not path.startswith(root + os.sep):
                 continue
-            disk = textfile.read_text(path)
+            try:
+                disk = notebook.file_text(path)
+            except OSError:
+                disk = ''
             if disk != data.get('text', ''):
                 found.append((path, data.get('text', ''), p, data.get('time', 0)))
             else:
@@ -1331,6 +1334,7 @@ class FeaturesMixin:
                          ('Copy Relative Path', '', lambda: (self.clipboard.set(rel(n.path, self.project.root)), self.status('Copied'))), None,
                          ('Find in Path…', 'Alt+Shift+F', self.find_in_files), ('Replace in Path…', '', self.replace_in_path),
                          ('Open in Terminal', '', lambda: self.open_in_terminal(n.path if n.is_dir else os.path.dirname(n.path)))]
+                items = self.context_items(n) + items
                 if not n.is_dir:
                     items.insert(0, ('Open', 'Enter', lambda: self.open_file(n.path)))
                     items.insert(1, ('Run', 'Shift+F10', lambda: (self.open_file(n.path), self.action_run())))

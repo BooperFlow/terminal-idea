@@ -6,7 +6,7 @@ import subprocess
 import threading
 import time
 
-from . import __version__, codegen, editorx, textfile, updater
+from . import __version__, codegen, editorx, notebook, textfile, updater
 from .buffer import Buffer, FileChanged
 from .codeinsight import Intel
 from .javatools import Analyzer, Builder, java_bin
@@ -698,7 +698,7 @@ class ActionsMixin(EditingMixin, PanelsMixin, FixesMixin, RunningMixin, VcsMixin
         def keep_mine():
             data = b.disk_bytes()
             if data is not None:
-                self.history.record(b.path, textfile.parse(data)[0], 'on disk, before it was overwritten')
+                self.history.record(b.path, notebook.file_text(b.path, data), 'on disk, before it was overwritten')
             if self.save_buffer(b, overwrite=True):
                 self.status('Saved %s; the version from disk is in Local History' % b.name)
 
@@ -712,7 +712,7 @@ class ActionsMixin(EditingMixin, PanelsMixin, FixesMixin, RunningMixin, VcsMixin
 
         def compare():
             from .diffview import DiffPopup
-            self.popups.append(DiffPopup('%s: on disk → your edits' % b.name, textfile.read_text(b.path), b.text(), 'on disk', 'your edits',
+            self.popups.append(DiffPopup('%s: on disk → your edits' % b.name, notebook.file_text(b.path), b.text(), 'on disk', 'your edits',
                                          buttons=[('Keep my edits', 'k', keep_mine), ('Load from disk', 'l', take_disk)]))
         d = ConfirmDialog('File changed on disk', '%s was changed by another program while it has unsaved edits here.' % b.name,
                           [('Show Difference', compare), ('Keep My Edits', keep_mine), ('Load from Disk', take_disk), ('Cancel', None)])

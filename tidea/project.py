@@ -142,6 +142,8 @@ class Project:
         self.expanded = set(os.path.join(self.root, p) if p != '.' else self.root
                             for p in self.workspace.get('expanded', ['.']))
         self.expanded.add(self.root)
+        # more folders of this window (absolute paths)
+        self.folders = [f for f in self.workspace.get('folders', []) if isinstance(f, str) and os.path.isdir(f) and f != self.root]
         for sr in self.source_roots():
             d = sr
             while d.startswith(self.root) and d != self.root:
@@ -195,11 +197,20 @@ class Project:
         """Preview language features (--enable-preview) are on unless the project turns them off."""
         return self.config.get('preview', True)
 
+    java_there = 0     # version of the Java in the container or on the server that runs the program; 0: this computer
+
+    @property
+    def preview_works(self):
+        """Classes with preview features run only on the Java version that compiled them."""
+        return self.preview and self.java_there in (0, self.jdk_major)
+
     def compile_flags(self):
         """Extra javac flags: --release, --enable-preview and the Lombok processor."""
         rel = str(self.config.get('release') or '').strip()
-        ver = rel or (self.jdk_major if self.preview else '')
-        flags = ['--enable-preview'] if self.preview and ver else []
+        ver = rel or (self.jdk_major if self.preview_works else '')
+        if 0 < self.java_there < self.jdk_major and not (rel.isdigit() and int(rel) < self.java_there):
+            ver = self.java_there
+        flags = ['--enable-preview'] if self.preview_works and ver else []
         if ver:
             flags += ['--release', str(ver)]
         return ' '.join(flags + self.processor_flags())
@@ -235,12 +246,19 @@ class Project:
         return rel.split(os.sep)[0] in EXCLUDED
 
     # ---------- files ----------
+    def roots(self):
+        return [self.root] + self.folders
+
+    def searched_files(self, exts=None, limit=20000):
+        """Like walk_files, with the other folders of the window."""
+        return self.walk_files(self.roots(), exts, limit)
+
     def walk_files(self, roots=None, exts=None, limit=20000):
-        out = []
+        out, own = [], self.roots()
         for base in roots or [self.root]:
             for dp, dns, fns in os.walk(base):
                 dns[:] = sorted(d for d in dns if d not in SKIP_DIRS and not (
-                    dp == self.root and d in EXCLUDED))
+                    dp in own and d in EXCLUDED))
                 for fn in sorted(fns):
                     if exts and not fn.endswith(exts):
                         continue
@@ -252,7 +270,7 @@ class Project:
     def all_files(self):
         t, files = self._files_cache
         if time.time() - t > 3:
-            files = self.walk_files()
+            files = self.searched_files()
             self._files_cache = (time.time(), files)
         return files
 
@@ -300,13 +318,18 @@ class Project:
                     walk(path, depth + 1)
         if self.root in self.expanded:
             walk(self.root, 1)
+        for f in self.folders:
+            nodes.append(TreeNode(f, os.path.basename(f), True, 0))
+            if f in self.expanded:
+                walk(f, 1)
         return nodes
 
     def reveal(self, path):
         d = os.path.dirname(path)
-        while d.startswith(self.root):
+        root = next((r for r in self.roots() if d == r or d.startswith(r + os.sep)), None)
+        while root:
             self.expanded.add(d)
-            if d == self.root:
+            if d == root:
                 break
             d = os.path.dirname(d)
 
@@ -493,5 +516,6 @@ class Project:
 
     def save_workspace(self, data):
         exp = sorted(os.path.relpath(p, self.root) for p in self.expanded if p.startswith(self.root))
-        data['expanded'] = exp
+        data['expanded'] = exp + sorted(p for p in self.expanded if any(p == f or p.startswith(f + os.sep) for f in self.folders))
+        data['folders'] = self.folders
         save_json(os.path.join(self.cfg_dir, 'workspace.json'), data)

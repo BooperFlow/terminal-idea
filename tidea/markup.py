@@ -10,11 +10,12 @@ SYNTAX = {
     'toml': ('.toml', 'cargo.lock', 'poetry.lock', 'uv.lock'),
     'ini': ('.ini', '.cfg', '.conf', '.properties', '.editorconfig', '.gitconfig', '.env', '.desktop', '.service'),
     'css': ('.css',),
+    'sql': ('.sql', '.ddl', '.psql'),
     'scss': ('.scss', '.less'),
     'html': ('.html', '.htm', '.xhtml', '.xml', '.svg', '.vue', '.svelte', '.xsl', '.xsd', '.fxml', '.plist', '.csproj', '.iml', '.xaml'),
     'text': ('.txt', '.md', '.markdown', '.rst', '.log', '.csv', '.tsv'),
 }
-COMMENTS = {'json': ('//', ''), 'yaml': ('#', ''), 'toml': ('#', ''), 'ini': ('#', ''), 'css': ('/*', '*/'), 'scss': ('//', ''),
+COMMENTS = {'sql': ('--', ''), 'json': ('//', ''), 'yaml': ('#', ''), 'toml': ('#', ''), 'ini': ('#', ''), 'css': ('/*', '*/'), 'scss': ('//', ''),
             'html': ('<!--', '-->')}
 
 COMMENT = 1
@@ -254,6 +255,62 @@ def _ini(line, state):
     return [(m.start(1), m.end(1), 'field'), (m.start(2), m.end(2), 'op')] + ([(v, len(line), 'string')] if v < len(line) else []), 0
 
 
+# ======================================================================== SQL
+SQL_WORDS = frozenset('''ADD ALL ALTER ANALYZE AND ANY AS ASC BEGIN BETWEEN BY CASCADE CASE CAST CHECK COLLATE COLUMN COMMIT CONFLICT CONSTRAINT CREATE CROSS
+CURRENT_DATE CURRENT_TIMESTAMP DATABASE DEFAULT DELETE DESC DISTINCT DO DROP ELSE END ESCAPE EXCEPT EXECUTE EXISTS EXPLAIN FALSE FETCH FOR FOREIGN FROM FULL FUNCTION GRANT
+GROUP HAVING IF ILIKE IN INDEX INNER INSERT INTERSECT INTO IS JOIN KEY LEFT LIKE LIMIT MATERIALIZED NATURAL NOT NOTHING NULL OFFSET ON OR ORDER OUTER OVER PARTITION
+PRIMARY PROCEDURE RECURSIVE REFERENCES RENAME REPLACE RETURNING RETURNS REVOKE RIGHT ROLLBACK ROW ROWS SAVEPOINT SCHEMA SELECT SET SHOW TABLE TEMPORARY THEN TO TRANSACTION
+TRIGGER TRUE TRUNCATE UNION UNIQUE UPDATE USE USING VALUES VIEW WHEN WHERE WINDOW WITH'''.split())
+SQL_TYPES = frozenset('''BIGINT BIGSERIAL BINARY BLOB BOOL BOOLEAN BYTEA CHAR CHARACTER DATE DATETIME DECIMAL DOUBLE ENUM FLOAT INT INTEGER INTERVAL JSON JSONB LONGTEXT
+MEDIUMTEXT NUMERIC PRECISION REAL SERIAL SMALLINT TEXT TIME TIMESTAMP TIMESTAMPTZ TINYINT UNSIGNED UUID VARCHAR'''.split())
+_SQL = re.compile(r"--.*|/\*.*?(?:\*/|$)|(?:'(?:[^']|'')*(?:'|$))|\"[^\"]*(?:\"|$)|`[^`]*(?:`|$)|[^\W\d]\w*|\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|[^\w\s]")
+IN_STRING = 2
+
+
+def _sql(line, state):
+    toks, i, n = [], 0, len(line)
+    if state == COMMENT:
+        j = line.find('*/')
+        if j < 0:
+            return ([(0, n, 'comment')] if n else []), COMMENT
+        toks.append((0, j + 2, 'comment'))
+        i = j + 2
+    elif state == IN_STRING:
+        m = re.match(r"(?:[^']|'')*", line)
+        i = min(n, m.end() + 1)
+        if n:
+            toks.append((0, i, 'string'))
+        if m.end() == n:
+            return toks, IN_STRING
+    for m in _SQL.finditer(line, i):
+        s, word = m.group(), m.group().upper()
+        if s.startswith('--'):
+            kind = 'comment'
+        elif s.startswith('/*'):
+            kind = 'comment'
+            if len(s) < 4 or not s.endswith('*/'):
+                return toks + [(m.start(), n, kind)], COMMENT
+        elif s[0] == "'":
+            kind = 'string'
+            if s.count("'") % 2:
+                return toks + [(m.start(), n, kind)], IN_STRING
+        elif s[0] in '"`':
+            kind = 'field'
+        elif s[0].isdigit():
+            kind = 'number'
+        elif word in SQL_WORDS:
+            kind = 'keyword'
+        elif word in SQL_TYPES:
+            kind = 'builtin'
+        elif re.match(r'\w', s):
+            kind = 'method_decl' if line[m.end():m.end() + 1] == '(' else None
+        else:
+            kind = 'op'
+        if kind:
+            toks.append((m.start(), m.end(), kind))
+    return toks, 0
+
+
 # ======================================================================== CSS
 _C_NAME = re.compile(r'-{0,2}[^\W\d][\w\-]*|--[\w\-]+')
 
@@ -440,4 +497,4 @@ def _html(line, state):
     return toks, state
 
 
-TOKENIZERS = {'json': _json, 'yaml': _yaml, 'toml': _toml, 'ini': _ini, 'css': _css, 'scss': lambda l, s: _css(l, s, True), 'html': _html, 'text': _text}
+TOKENIZERS = {'sql': _sql, 'json': _json, 'yaml': _yaml, 'toml': _toml, 'ini': _ini, 'css': _css, 'scss': lambda l, s: _css(l, s, True), 'html': _html, 'text': _text}

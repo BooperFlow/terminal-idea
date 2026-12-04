@@ -2,7 +2,8 @@
 import os
 import re
 
-from . import textfile
+from . import notebook, textfile
+from .buffer import Buffer
 from .util import rel
 from .widgets import ConfirmDialog, Field, InputDialog, ListItem, ListPopup, TextViewer
 
@@ -64,7 +65,9 @@ class VcsMixin:
 
     def vcs_marks(self, b):
         g = getattr(self, 'git', None)
-        if not g or not g.available or not b.path or not b.path.startswith(g.root):
+        if g and b.path and not (g.available and b.path.startswith(g.root)):
+            g = self.folder_git(b.path)
+        if not g or not g.available or not b.path:
             return {}, set()
         return self.overlay(b, 'git', (b.version, g.head, self.vcs_stamp), lambda s: g.line_changes(s.path, s.lines), ({}, set()))
 
@@ -143,7 +146,7 @@ class VcsMixin:
         base = g.head_text(path) or ''
         cur_buf = next((x for x in self.buffers if x.path == path), None)
         try:
-            cur = cur_buf.text() if cur_buf else textfile.read_text(path)
+            cur = cur_buf.text() if cur_buf else Buffer.load(path).text()
         except OSError:
             cur = ''
         self.popups.append(DiffPopup('Changes — %s' % rel(path, self.project.root), base, cur, 'HEAD', 'working tree',
@@ -158,7 +161,7 @@ class VcsMixin:
         def do():
             cur_buf = next((x for x in self.buffers if x.path == path), None)
             try:
-                self.history.record(path, textfile.read(path)[0], 'before rollback')
+                self.history.record(path, notebook.file_text(path), 'before rollback')
             except OSError:
                 pass
             rc, out, err = g.rollback(path, untracked=xy.strip() == '??')

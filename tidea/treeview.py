@@ -24,7 +24,7 @@ class TreeMixin:
     # ================================================================ following the editor
     def select_path(self, path):
         """Show a file of the project in the tree."""
-        if not inside(path, self.project.root):
+        if not any(inside(path, r) for r in self.project.roots()):
             return
         self.project.reveal(path)
         self.tree_nodes = self.project.tree()
@@ -47,7 +47,8 @@ class TreeMixin:
         now = time.time()
         if self.tree_git_busy or now < self.tree_git_next or not self.show_project:
             return
-        if not g or not g.available:
+        folders = list(self.project.folders)
+        if not g or not (g.available or folders):
             self.tree_git = {}
             return
         self.tree_git_busy = True
@@ -55,7 +56,7 @@ class TreeMixin:
 
         def work():
             try:
-                colours = git_colours(g.status()[1], root)
+                colours = self.folder_colours(folders, git_colours(g.status()[1], root) if g.available else {})
             except Exception:  # noqa: BLE001 - only colours
                 colours = {}
             self.post(lambda: done(colours))
@@ -70,7 +71,7 @@ class TreeMixin:
 
     # ================================================================ copying and moving
     def tree_copy(self, path, cut=False):
-        if path == self.project.root:
+        if path in self.project.roots():
             self.status('The project folder itself cannot be copied here', error=True)
             return
         self.tree_clip = (path, cut)
@@ -112,7 +113,7 @@ class TreeMixin:
         self.popups.append(InputDialog('Copy', [Field('New name:', '%s%d%s' % (stem, n, ext))], ok, width=56))
 
     def move_dialog(self, path):
-        if path == self.project.root:
+        if path in self.project.roots():
             return
 
         def ok(vals):

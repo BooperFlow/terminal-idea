@@ -32,46 +32,47 @@ class RunningMixin:
         self.save_all(quiet=True)
         self.build_running = True
         self.status('Building…')
-        t0 = time.time()
+        self.builder.build(lambda ok, diags, ms, err: self.java_built(ok, diags, ms, err, then))
 
-        def done(ok, diags, ms, err):
-            self.build_running = False
-            items = []
-            root = self.project.root
-            nerr = sum(1 for d in diags if d.is_error)
-            nwarn = len(diags) - nerr
-            if ok:
-                items.append(([('✓ ', 'green', 'b'), ('Build completed successfully in %.1f s' % (ms / 1000.0), 'fg', ''),
-                               ('  (%d warning%s)' % (nwarn, '' if nwarn == 1 else 's') if nwarn else '', 'warning', '')], None))
-            else:
-                items.append(([('✖ ', 'red', 'b'), ('Build failed: ' + (err or '%d error%s' % (nerr, '' if nerr == 1 else 's')), 'red', '')], None))
-            for d in sorted(diags, key=lambda d: (not d.is_error, d.path, d.row)):
-                items.append(([('  %s ' % ('●' if d.is_error else '▲'), 'red' if d.is_error else 'warning', ''),
-                               ('%s:%d:%d  ' % (rel(d.path, root), d.row + 1, d.col + 1), 'link', 'u'),
-                               (d.first_line(), 'fg', '')], (d.path, d.row, d.col)))
-                for extra in d.message.split('\n')[1:]:
-                    items.append(([('      ' + extra.strip(), 'dim', '')], (d.path, d.row, d.col)))
-            self.lists['Build'] = items
-            self.list_sel['Build'] = 1 if len(items) > 1 and not ok else 0
-            if ok:
-                self.status('Build completed successfully in %.1f s' % (ms / 1000.0))
-                if then:
-                    then()
-            else:
-                self.status('Build failed: %s' % (err or '%d error(s)' % nerr), error=True)
-                self.show_bottom('Build', focus=False)
-                if diags:
-                    by = {}
-                    for d in diags:
-                        by.setdefault(d.path, []).append(d)
-                    for p, ds in by.items():
-                        self.diagnostics[p] = ds
-                    for b in self.buffers:
-                        if b.path in by:
-                            b.diags = by[b.path]
-                    self.rebuild_problems()
-            self.project.invalidate_tree()
-        self.builder.build(done)
+    def java_built(self, ok, diags, ms, err, then=None):
+        self.build_running = False
+        items = []
+        root = self.project.root
+        nerr = sum(1 for d in diags if d.is_error)
+        nwarn = len(diags) - nerr
+        if ok:
+            items.append(([('✓ ', 'green', 'b'), ('Build completed successfully in %.1f s' % (ms / 1000.0), 'fg', ''),
+                           ('  (%d warning%s)' % (nwarn, '' if nwarn == 1 else 's') if nwarn else '', 'warning', '')], None))
+        else:
+            items.append(([('✖ ', 'red', 'b'), ('Build failed: ' + (err or '%d error%s' % (nerr, '' if nerr == 1 else 's')), 'red', '')], None))
+        if 0 < self.project.java_there < self.project.jdk_major:
+            items.append(([('  Compiled for Java %d: that version runs the program' % self.project.java_there, 'dim', '')], None))
+        for d in sorted(diags, key=lambda d: (not d.is_error, d.path, d.row)):
+            items.append(([('  %s ' % ('●' if d.is_error else '▲'), 'red' if d.is_error else 'warning', ''),
+                           ('%s:%d:%d  ' % (rel(d.path, root), d.row + 1, d.col + 1), 'link', 'u'),
+                           (d.first_line(), 'fg', '')], (d.path, d.row, d.col)))
+            for extra in d.message.split('\n')[1:]:
+                items.append(([('      ' + extra.strip(), 'dim', '')], (d.path, d.row, d.col)))
+        self.lists['Build'] = items
+        self.list_sel['Build'] = 1 if len(items) > 1 and not ok else 0
+        if ok:
+            self.status('Build completed successfully in %.1f s' % (ms / 1000.0))
+            if then:
+                then()
+        else:
+            self.status('Build failed: %s' % (err or '%d error(s)' % nerr), error=True)
+            self.show_bottom('Build', focus=False)
+            if diags:
+                by = {}
+                for d in diags:
+                    by.setdefault(d.path, []).append(d)
+                for p, ds in by.items():
+                    self.diagnostics[p] = ds
+                for b in self.buffers:
+                    if b.path in by:
+                        b.diags = by[b.path]
+                self.rebuild_problems()
+        self.project.invalidate_tree()
 
     # ---------------------------------------------------------------- build tools & tests
     def stream_commands(self, title, commands, cwd, on_done, console_attr='build_console', here=False):
@@ -277,7 +278,7 @@ class RunningMixin:
             from .javatools import javac_cmd, java_bin
             cmds = [javac_cmd() + ['-encoding', textfile.common_encoding(test_files), '-g', '-d', out_test, '-cp', cp] + p.processor_flags() + test_files,
                     [java_bin(), '-jar', jar, '--class-path', cp, '--reports-dir', rep, '--disable-banner',
-                     '--details=tree'] + ([a for s_ in sels for a in ('--select-method', s_)] if sels else ['--scan-class-path'])]
+                     '--details=tree'] + ([a for s_ in sels for a in ('--select-method' if '#' in s_ else '--select-class', s_)] if sels else ['--scan-class-path'])]
             reports = lambda: glob_reports(os.path.join(rep, '*.xml'))
             for f in glob_reports(os.path.join(rep, '*.xml')):
                 os.remove(f)
@@ -788,7 +789,7 @@ class RunningMixin:
             self.status('Bad run configuration: %s' % e, error=True)
             return
         cp = self.project.run_classpath()
-        cmd = [jb] + vm + (['--enable-preview'] if self.project.preview else []) + \
+        cmd = [jb] + vm + (['--enable-preview'] if self.project.preview_works else []) + \
             ['-Dfile.encoding=UTF-8', '-Dstdout.encoding=UTF-8', '-Dstderr.encoding=UTF-8', '-cp', cp, rc['main']] + args
         from .javatools import Console
         self.run_console = Console()
@@ -820,7 +821,7 @@ class RunningMixin:
         vm = shlex.split(rc.get('vm', ''))
         args = shlex.split(rc.get('args', ''))
         agent = ['-agentlib:jdwp=transport=dt_socket,server=y,suspend=y,address=127.0.0.1:0'] if debug else []
-        cmd = [jb] + agent + vm + (['--enable-preview'] if self.project.preview else []) + \
+        cmd = [jb] + agent + vm + (['--enable-preview'] if self.project.preview_works else []) + \
             ['-Dfile.encoding=UTF-8', '-Dstdout.encoding=UTF-8', '-Dstderr.encoding=UTF-8',
              '-cp', self.project.run_classpath(), rc['main']] + args
         return cmd, self.rc_cwd(rc, self.project.root), (self.rc_env(rc) if rc.get('env') else None)

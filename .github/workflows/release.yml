@@ -174,8 +174,26 @@ jobs:
           go install github.com/go-delve/delve/cmd/dlv@latest && echo "$HOME/go/bin" >> "$GITHUB_PATH"
           which kotlinc || echo "kotlinc not on this runner"
           go version; node --version; javac -version
+      - name: Libraries the tests download (Maven Central sometimes refuses requests)
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.m2/repository
+            ~/.gradle/caches/modules-2
+          key: libraries-${{ hashFiles('tests/editor_tests.py') }}
+          restore-keys: libraries-
+      - name: Debuggers may attach to running programs
+        run: sudo sysctl kernel.yama.ptrace_scope=0
       - name: Tests (all languages)
         run: python3 tests/run_tests.py
+      - name: Real servers (OpenSSH with sshfs, PostgreSQL, MySQL)
+        timeout-minutes: 10
+        env:
+          TIDEA_NEED_SERVERS: '1'
+        run: |
+          sudo apt-get install -y --no-install-recommends sshfs openssh-server postgresql postgresql-client default-mysql-client || \
+            sudo apt-get install -y --no-install-recommends sshfs openssh-server postgresql postgresql-client
+          python3 tests/server_tests.py
       - name: Go and TypeScript run in the IDE (tmux)
         run: |
           mkdir -p /tmp/gots/src
@@ -346,10 +364,21 @@ jobs:
           git push origin main
 
   macos-package:
-    name: macOS build attached to the release (arm64)
+    name: macOS build attached to the release (${{ matrix.arch }})
     if: startsWith(github.ref, 'refs/tags/v')
     needs: publish
-    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      max-parallel: 1              # both change SHA256SUMS; Intel first: those machines are free more often
+      matrix:
+        include:
+          - arch: x64
+            runner: macos-15-intel
+          - arch: arm64
+            runner: macos-latest
+    env:
+      ZIP: TerminalIDEA-macos-${{ matrix.arch }}.zip
+    runs-on: ${{ matrix.runner }}
     permissions:
       contents: write
     steps:
@@ -368,17 +397,17 @@ jobs:
           python -m PyInstaller --noconfirm --distpath dist --workpath build/pyi packaging/windows/tidea.spec
           dist/tidea/tidea --version
           dist/tidea/tidea --selftest
-          cd dist && ditto -c -k --keepParent tidea TerminalIDEA-macos-arm64.zip
+          cd dist && ditto -c -k --keepParent tidea "$ZIP"
       - name: Attach to the release and update SHA256SUMS
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           cd dist
           gh release download "${GITHUB_REF_NAME}" --pattern SHA256SUMS --clobber
-          grep -v 'TerminalIDEA-macos-arm64.zip$' SHA256SUMS > S || true
-          shasum -a 256 TerminalIDEA-macos-arm64.zip >> S
+          grep -v "$ZIP\$" SHA256SUMS > S || true
+          shasum -a 256 "$ZIP" >> S
           mv S SHA256SUMS
-          gh release upload "${GITHUB_REF_NAME}" TerminalIDEA-macos-arm64.zip SHA256SUMS --clobber
+          gh release upload "${GITHUB_REF_NAME}" "$ZIP" SHA256SUMS --clobber
 
   pages:
     name: Deploy APT repository to GitHub Pages

@@ -309,17 +309,7 @@ class RunMixin:
         if not failed or not fw:
             self.status('No failed tests to rerun')
             return
-        sel = []
-        for cls, name, *_ in failed:
-            n = name.split('(')[0]
-            if fw in ('maven', 'junit'):
-                sel.append('%s#%s' % (cls, n))
-            elif fw == 'gradle':
-                sel.append('%s.%s' % (cls, n))
-            elif fw == 'pytest':
-                sel.append(n.split('[')[0])
-            else:
-                sel.append(n)
+        sel = self.failed_selectors(fw)
         self.run_tests(selector=sel)
 
     def tests_done(self, rc, output, ms, report_paths):
