@@ -4,12 +4,11 @@ import os
 import re
 import time
 
-from . import markup, textfile
+from . import editorconfig, markup, textfile
 from .highlight import Highlighter
 from .textfile import FileChanged, decode_bytes  # noqa: F401 - part of this module's interface
 from .util import TAB, is_ident_char, vcol, col_from_vcol
 
-INDENT = ' ' * TAB
 PAIRS = {'(': ')', '[': ']', '{': '}', '"': '"', "'": "'"}
 CLOSERS = set(')]}')
 _ids = itertools.count(1)
@@ -40,6 +39,7 @@ class Buffer:
         self.saved_id = self.change_id
         self.version = 0
         self._lang = (None, None)
+        self._indent = (None, '')
         self.hl = Highlighter(self)
         self.diags = []
         self.mtime = os.path.getmtime(self.path) if self.path and os.path.exists(self.path) else 0
@@ -61,7 +61,7 @@ class Buffer:
                 data = f.read()
         text, fmt = textfile.parse(data)
         b = cls(path, text, raw=data)
-        b.format = fmt
+        b.format = fmt if data else editorconfig.new_format(b.path)
         return b
 
     # ---------- basic info ----------
@@ -96,6 +96,17 @@ class Buffer:
     def syntax(self):
         """Highlighting of files without a language: 'json', 'yaml', 'html'… or None."""
         return markup.syntax_of(self.path)
+
+    @property
+    def indent(self):
+        """One step of indentation: from .editorconfig, like the rest of the file, or usual for the language."""
+        configured = editorconfig.configured_indent(self.path)
+        if configured:
+            return configured
+        key = (self.path, self.version // 50)
+        if self._indent[0] != key:
+            self._indent = (key, editorconfig.found_indent(self.lines) or editorconfig.usual_indent(self.path))
+        return self._indent[1]
 
     @property
     def comment_prefix(self):
@@ -135,6 +146,7 @@ class Buffer:
         """Write the file; raises FileChanged when it was changed on disk (unless overwrite) and OSError."""
         if not self.path:
             return False
+        self.tidy()
         data, enc = self.format.encode(self.lines)
         disk = None if overwrite else self.disk_bytes()
         if disk is not None and textfile.digest(disk) != self.disk_digest:
@@ -148,6 +160,20 @@ class Buffer:
             self.format.set_eols(self.format.join(self.lines))
         self._on_disk(data)
         return True
+
+    def tidy(self):
+        """What .editorconfig asks for before saving; the lines with a caret stay as they are."""
+        rules = editorconfig.rules(self.path)
+        lines = self.lines
+        if rules.get('trim_trailing_whitespace') == 'true':
+            keep = {self.row} | {c[0] for c in getattr(self, 'carets', None) or []} | ({self.anchor[0]} if self.anchor else set())
+            lines = [line if i in keep else line.rstrip(' \t') for i, line in enumerate(lines)]
+        if rules.get('insert_final_newline') == 'true' and lines[-1]:
+            lines = lines + ['']
+        if lines != self.lines:
+            self.lines, self._nlines = lines, len(lines)
+            self.version += 1
+            self.hl.invalidate(0)
 
     def reload(self):
         with open(self.path, 'rb') as f:
@@ -455,6 +481,7 @@ class Buffer:
 
     def newline(self):
         self.snapshot('enter')
+        unit = self.indent
         self.delete_sel()
         line = self.lines[self.row]
         before, after = line[:self.col], line[self.col:]
@@ -473,21 +500,21 @@ class Buffer:
             code = re.sub(r'\s*#.*$', '', before).rstrip() if '#' in before and not in_comment else before.rstrip()
             extra = ''
             if code.endswith(':'):
-                extra = INDENT
-            elif re.match(r'\s*(return|pass|break|continue|raise)\b', code) and len(ind) >= len(INDENT):
-                ind = ind[:-len(INDENT)]
+                extra = unit
+            elif re.match(r'\s*(return|pass|break|continue|raise)\b', code) and ind.endswith(unit):
+                ind = ind[:-len(unit)]
             after_s = after.lstrip(' \t')
             if code.endswith(('(', '[', '{')) and after_s[:1] == PAIRS.get(code[-1]):
                 self.lines[self.row] = before.rstrip(' \t')
-                self.lines.insert(self.row + 1, indent_of(line) + INDENT)
+                self.lines.insert(self.row + 1, indent_of(line) + unit)
                 self.lines.insert(self.row + 2, indent_of(line) + after_s)
                 self.changed(self.row)
                 self.row += 1
-                self.col = len(indent_of(line) + INDENT)
+                self.col = len(indent_of(line) + unit)
                 self.anchor = None
                 return
             if code.endswith(('(', '[', '{')):
-                extra = INDENT
+                extra = unit
             if not before.strip():
                 ind = before
             new_before = before.rstrip(' \t') if before.strip() else before
@@ -501,9 +528,9 @@ class Buffer:
             return
         extra = ''
         if self.lang == 'asm' and stripped.endswith(':') and ind == '':
-            extra = INDENT
+            extra = unit
         if stripped.endswith(('{', '(', '[')) or re.match(r'\s*(case\b.*|default\s*):\s*$', stripped):
-            extra = INDENT
+            extra = unit
         after_s = after.lstrip(' \t')
         if stripped.endswith(('{', '(', '[')) and after_s[:1] == PAIRS[stripped[-1]]:
             self.lines[self.row] = before.rstrip(' \t')
@@ -543,7 +570,9 @@ class Buffer:
             return
         before = line[:self.col]
         if not before.strip():
-            target = ((len(before) - 1) // TAB) * TAB
+            unit = len(self.indent.replace('\t', ' ' * TAB))
+            blanks = len(before) - len(before.rstrip(' '))
+            target = len(before) - (1 if not blanks else min(blanks, (vcol(line, self.col) - 1) % unit + 1))
             self.delete_range((self.row, target), (self.row, self.col))
             return
         prv, nxt = line[self.col - 1], line[self.col:self.col + 1]
@@ -589,25 +618,28 @@ class Buffer:
             return
         self.delete_sel()
         v = vcol(self.lines[self.row], self.col)
-        self.insert(' ' * (TAB - v % TAB))
+        unit = self.indent
+        self.insert(unit if unit == '\t' else ' ' * (len(unit) - v % len(unit)))
 
     def indent_lines(self, d):
         r1, r2 = self.sel_rows()
         had_sel = self.sel() is not None
+        unit = self.indent
+        size = len(self.lines[self.row])
         for r in range(r1, r2 + 1):
             line = self.lines[r]
             if d > 0:
                 if line.strip():
-                    self.lines[r] = INDENT + line
+                    self.lines[r] = unit + line
             else:
                 ind = indent_of(line)
-                rm = min(len(ind), TAB) if not ind.startswith('\t') else 1
+                rm = 1 if ind.startswith('\t') else min(len(ind) - len(ind.lstrip(' ')), len(unit) if unit != '\t' else TAB)
                 self.lines[r] = line[rm:]
         if had_sel:
             self.anchor = (r1, 0)
             self.row, self.col = r2, len(self.lines[r2])
         else:
-            self.col = max(0, self.col + (TAB if d > 0 and self.lines[self.row].strip() else -TAB if d < 0 else 0))
+            self.col = max(0, self.col + len(self.lines[self.row]) - size)
         self.changed(r1)
         self.clamp()
 
@@ -761,7 +793,7 @@ class Buffer:
         body = line.lstrip(' \t')
         if body.startswith('}'):
             depth = max(0, depth - 1)
-        new = INDENT * depth + body
+        new = self.indent * depth + body
         delta = len(new) - len(line)
         self.lines[row] = new
         if self.row == row:

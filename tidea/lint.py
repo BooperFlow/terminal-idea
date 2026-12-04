@@ -344,7 +344,7 @@ def lint_rust(project, open_texts):
             if cr not in cargo_roots:
                 cargo_roots.append(cr)
             continue
-    for cr in cargo_roots[:4]:
+    for cr in cargo_roots[:4] if project.trusted else ():
         diags += lint_cargo(cr, open_texts)
     # standalone files: crate roots (fn main) and open files that are not a `mod` of a sibling
     standalone = [p for p in texts if not cargo_root(p, project.root)]

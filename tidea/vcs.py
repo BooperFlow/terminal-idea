@@ -1,9 +1,13 @@
 """Local history and git commands."""
 import os
+import re
 
 from . import textfile
 from .util import rel
 from .widgets import ConfirmDialog, Field, InputDialog, ListItem, ListPopup, TextViewer
+
+
+NEEDS_ANSWER = re.compile(r'terminal prompts disabled|could not read (?:Username|Password)|Permission denied \(|Host key verification failed|Authentication failed|askpass')
 
 
 class VcsMixin:
@@ -192,13 +196,17 @@ class VcsMixin:
                                        [Field('Commit message:', ''), Field('Action:', choices=['Commit', 'Commit and Push', 'Amend last commit'])],
                                        ok, width=80))
 
-    def _git_bg(self, label, fn):
+    def _git_bg(self, label, fn, command=None):
+        """command: the same for the terminal, where git can ask for a password."""
         import threading as _th
         self.status('%s…' % label)
 
         def work():
             rc, out, err = fn()
             text = (err or out).strip().splitlines()
+            if rc and command and NEEDS_ANSWER.search(err + out):
+                self.post(lambda: self.popups.append(ConfirmDialog('Git', '%s\n\nGit may need a password or an answer. In the terminal it can ask for it.' % text[-1],
+                                                                   [('Run in Terminal', lambda: self.run_in_terminal(command)), ('Cancel', None)])))
             self.post(lambda: (self.status('%s: %s' % (label, 'done' if rc == 0 else (text[-1] if text else 'failed')), error=rc != 0),
                                self.git_refresh(), self.check_external_changes()))
         _th.Thread(target=work, daemon=True).start()
@@ -206,13 +214,13 @@ class VcsMixin:
     def git_push(self):
         g = self.git_ok()
         if g:
-            self._git_bg('Push', g.push)
+            self._git_bg('Push', g.push, 'git push -u origin HEAD')
 
     def git_pull(self):
         g = self.git_ok()
         if g:
             self.save_all(quiet=True)
-            self._git_bg('Update project (pull)', g.pull)
+            self._git_bg('Update project (pull)', g.pull, 'git pull --ff-only')
 
     def git_branches(self):
         g = self.git_ok()

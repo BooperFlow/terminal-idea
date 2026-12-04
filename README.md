@@ -11,7 +11,7 @@ For **Java, Kotlin, C, C++, Python, Rust, Go, JavaScript, TypeScript and assembl
   Uses language servers (clangd, pyright, rust-analyzer, gopls, jdtls…) when they are installed and works without them.
 - **Run, test, debug**: one key runs the current file; test results as a tree, coverage, a profiler and a real debugger.
 - **Git**: commit window, branches, conflict resolution, interactive rebase, blame, pull requests, and a local history of every file.
-- **Also inside**: a terminal, Claude Code and OpenCode, an HTTP client, SQLite and PostgreSQL, Maven and Gradle, remote projects over SSH, Docker and dev containers.
+- **Also inside**: a terminal, Claude Code and OpenCode, an HTTP client, SQLite, PostgreSQL and MySQL, Maven and Gradle, remote projects over SSH, Docker and dev containers.
 - **Yours**: mouse support, themes, your own keymap, Vim mode, plugins in Python. The interface is in English and Russian.
 
 | Debugger | Interactive rebase |

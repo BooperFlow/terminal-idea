@@ -1250,19 +1250,8 @@ class FeaturesMixin:
 
     # ================================================================ indent guides and rainbow brackets
     def indent_unit(self, b):
-        key = getattr(b, '_iu_key', None)
-        if key != b.version // 50:
-            b._iu_key = b.version // 50
-            b._iu = 4
-            for l in b.lines[:400]:
-                if l.startswith('\t'):
-                    b._iu = TAB
-                    break
-                n = len(l) - len(l.lstrip(' '))
-                if n in (2, 3) and l.strip():
-                    b._iu = n
-                    break
-        return b._iu
+        unit = b.indent
+        return TAB if unit == '\t' else len(unit)
 
     def guide_level(self, b, li):
         line = b.lines[li]
@@ -1335,6 +1324,8 @@ class FeaturesMixin:
                 n = self.tree_nodes[idx]
                 items = [('New Java Class…', 'Alt+Insert', self.new_class_dialog), ('New File…', '', self.new_file_dialog),
                          ('New Directory…', '', self.new_dir_dialog), None,
+                         ('Cut', 'Ctrl+X', lambda: self.tree_copy(n.path, cut=True)), ('Copy', 'Ctrl+C', lambda: self.tree_copy(n.path)),
+                         ('Paste', 'Ctrl+V', self.tree_paste), ('Move…', '', lambda: self.move_dialog(n.path)),
                          ('Rename…', 'Shift+F6', lambda: self.rename_path(n.path)), ('Delete…', 'Del', lambda: self.delete_path(n.path)),
                          ('Copy Path', '', lambda: (self.clipboard.set(n.path), self.status('Copied %s' % n.path))),
                          ('Copy Relative Path', '', lambda: (self.clipboard.set(rel(n.path, self.project.root)), self.status('Copied'))), None,

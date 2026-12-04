@@ -1,6 +1,8 @@
 """Tool windows and integrations: HTTP client (.http files), databases (SQLite, PostgreSQL via psql),
 Maven/Gradle tasks and libraries from Maven Central, remote projects over SSH (sshfs)."""
 import hashlib
+import csv
+import io
 import json
 import os
 import re
@@ -117,21 +119,61 @@ def sqlite_query(path, sql, limit=500):
         con.close()
 
 
+def _client(cmd, env=None):
+    r = subprocess.run(cmd, capture_output=True, stdin=subprocess.DEVNULL, timeout=120, env=dict(os.environ, **(env or {})))
+    if r.returncode != 0:
+        raise RuntimeError(r.stderr.decode('utf-8', 'replace').strip()[-400:] or '%s: %d' % (os.path.basename(cmd[0]), r.returncode))
+    return r.stdout.decode('utf-8', 'replace')
+
+
 def psql_query(dsn, sql, limit=500):
     psql = shutil.which('psql')
     if not psql:
         raise RuntimeError('psql not found: sudo apt install postgresql-client')
-    r = subprocess.run([psql, dsn, '-X', '-A', '-F', '\x1f', '-P', 'footer=off', '-v', 'ON_ERROR_STOP=1', '-c', sql],
-                       capture_output=True, timeout=120)
-    if r.returncode != 0:
-        raise RuntimeError(r.stderr.decode('utf-8', 'replace').strip()[-400:])
-    lines = r.stdout.decode('utf-8', 'replace').splitlines()
-    if not lines or '\x1f' not in ''.join(lines[:1]) and len(lines) == 1 and not lines[0].strip():
+    # -w: it must not ask for a password in the middle of the screen
+    out = _client([psql, '-d', dsn, '-X', '-w', '--csv', '-P', 'null=NULL', '-v', 'ON_ERROR_STOP=1', '-c', sql], {'PGCONNECT_TIMEOUT': '10'})
+    if not out.strip() or re.fullmatch(r'[A-Z][A-Z ]+(?: \d+)*\s*', out):            # "INSERT 0 1"
+        return [], [], out.strip() or 'OK'
+    rows = list(csv.reader(io.StringIO(out, newline='')))
+    return rows[0], rows[1:limit + 1], ''
+
+
+def mysql_query(url, sql, limit=500):
+    """MySQL or MariaDB, with the client of either."""
+    exe = shutil.which('mariadb') or shutil.which('mysql')
+    if not exe:
+        raise RuntimeError('mysql not found: sudo apt install default-mysql-client')
+    u = urllib.parse.urlsplit(url)
+    cmd = [exe, '--no-auto-rehash', '--connect-timeout=10', '--default-character-set=utf8mb4', '--xml']
+    for option, value in (('host', u.hostname), ('port', u.port), ('user', u.username), ('database', u.path.strip('/'))):
+        if value:
+            cmd.append('--%s=%s' % (option, urllib.parse.unquote(str(value))))
+    if re.match(r'\s*(insert|update|delete|replace)\b', sql, re.I):
+        sql = sql.rstrip().rstrip(';') + '\n;SELECT ROW_COUNT() AS `rows affected`'
+    out = _client(cmd + ['--execute=' + sql], {'MYSQL_PWD': urllib.parse.unquote(u.password)} if u.password else None)
+    import xml.etree.ElementTree as ET
+    out = re.sub(r'<\?xml.*?\?>|[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]', lambda m: '' if m.group()[0] == '<' else '\ufffd', out)
+    sets = ET.fromstring('<all>%s</all>' % out).findall('resultset')
+    if not sets:
         return [], [], 'OK'
-    if len(lines) == 1 and '\x1f' not in lines[0]:
-        return [], [], lines[0]
-    cols = lines[0].split('\x1f')
-    return cols, [l.split('\x1f') for l in lines[1:limit + 1]], ''
+    rows = [[(f.get('name'), 'NULL' if any(k.endswith('}nil') for k in f.attrib) else f.text or '') for f in r] for r in sets[-1].findall('row')]
+    if not rows:
+        return [], [], '0 rows'
+    return [n for n, _ in rows[0]], [[v for _, v in r] for r in rows[:limit]], ''
+
+
+def db_run(root, db, sql):
+    """-> (columns, rows, message)"""
+    if db['kind'] == 'sqlite':
+        return sqlite_query(os.path.join(root, db['path']), sql)
+    return (mysql_query if db['kind'] == 'mysql' else psql_query)(db['dsn'], sql)
+
+
+DB_ERRORS = (sqlite3.Error, RuntimeError, OSError, ValueError, SyntaxError, subprocess.TimeoutExpired)
+DB_TABLES = {
+    'sqlite': "SELECT name, type FROM sqlite_master WHERE type IN ('table','view') AND name NOT LIKE 'sqlite_%' ORDER BY name",
+    'postgres': "SELECT table_name, table_type FROM information_schema.tables WHERE table_schema NOT IN ('pg_catalog','information_schema') ORDER BY 1",
+    'mysql': "SELECT table_name AS n, table_type AS t FROM information_schema.tables WHERE table_schema = DATABASE() ORDER BY 1"}
 
 
 def table_lines(cols, rows, maxw=40):
@@ -257,18 +299,23 @@ class ToolsMixin:
                     return 'File not found: %s' % target
                 entry = {'name': name, 'kind': 'sqlite', 'path': os.path.relpath(p, self.project.root)}
             else:
-                if not shutil.which('psql'):
+                mysql = kind.startswith('MySQL')
+                if mysql and not re.match(r'(mysql|mariadb)://.', target):
+                    return 'Type an address like mysql://user@host/database'
+                if not mysql and not shutil.which('psql'):
                     return 'psql not found: sudo apt install postgresql-client'
-                entry = {'name': name, 'kind': 'postgres', 'dsn': target}
+                if mysql and not (shutil.which('mariadb') or shutil.which('mysql')):
+                    return 'mysql not found: sudo apt install default-mysql-client'
+                entry = {'name': name, 'kind': 'mysql' if mysql else 'postgres', 'dsn': target}
             dbs = [d for d in self.databases() if d['name'] != name] + [entry]
             os.makedirs(self.project.cfg_dir, exist_ok=True)
             save_json(self._db_file(), dbs)
             self.db_current = name
             self.db_refresh()
             self.show_bottom('Database', focus=True)
-        self.popups.append(InputDialog('Add Data Source', [Field('Name:', 'db'), Field('Kind:', choices=['SQLite file', 'PostgreSQL (psql)']),
-                                                           Field('SQLite file or PostgreSQL URL (postgresql://user@host/db):', '', path=True)],
-                                       ok, width=80, hint='Saved in .tidea/databases.json (passwords: use ~/.pgpass, not the URL)'))
+        self.popups.append(InputDialog('Add Data Source', [Field('Name:', 'db'), Field('Kind:', choices=['SQLite file', 'PostgreSQL (psql)', 'MySQL or MariaDB']),
+                                                           Field('SQLite file or address (postgresql://user@host/db, mysql://…):', '', path=True)],
+                                       ok, width=80, hint='Saved in .tidea/databases.json (passwords: use ~/.pgpass or ~/.my.cnf)'))
 
     def db_get(self, name=None):
         dbs = self.databases()
@@ -282,17 +329,15 @@ class ToolsMixin:
             self.db_add()
             return
         self.status('Running SQL on %s…' % db['name'])
+        root = self.project.root
 
         def work():
             t0 = time.time()
             try:
-                if db['kind'] == 'sqlite':
-                    cols, rows, msg = sqlite_query(os.path.join(self.project.root, db['path']), sql)
-                else:
-                    cols, rows, msg = psql_query(db['dsn'], sql)
+                cols, rows, msg = db_run(root, db, sql)
                 err = ''
-            except (sqlite3.Error, RuntimeError, OSError, subprocess.TimeoutExpired) as e:
-                cols, rows, msg, err = [], [], '', str(e)
+            except DB_ERRORS as e:
+                cols, rows, msg, err = [], [], '', str(e) or type(e).__name__
             ms = int((time.time() - t0) * 1000)
 
             def done():
@@ -318,19 +363,24 @@ class ToolsMixin:
         rows = [([('Data sources: ', 'dim', '')] + [((' [%s] ' if d['name'] == (db or {}).get('name') else ' %s ') % d['name'], 'accent', 'b')
                                                    for d in self.databases()] +
                  [('   a: add · d: switch · Enter: open table · F5 in a .sql file runs the statement at the caret', 'dim', '')], None)]
-        if db:
-            try:
-                if db['kind'] == 'sqlite':
-                    cols, tabs, _ = sqlite_query(os.path.join(self.project.root, db['path']),
-                                                 "SELECT name, type FROM sqlite_master WHERE type IN ('table','view') AND name NOT LIKE 'sqlite_%' ORDER BY name")
-                else:
-                    cols, tabs, _ = psql_query(db['dsn'], "SELECT table_name, table_type FROM information_schema.tables "
-                                                         "WHERE table_schema NOT IN ('pg_catalog','information_schema') ORDER BY 1")
-                for t in tabs:
-                    rows.append(([('  ▦ ', 'blue', ''), (t[0], 'fg', ''), ('  ' + t[1].lower(), 'dim', '')], ('dbtable', t[0])))
-            except (sqlite3.Error, RuntimeError, OSError, subprocess.TimeoutExpired) as e:
-                rows.append(([('✖ %s' % e, 'red', '')], None))
         self.lists['Database'] = rows
+        if not db:
+            return
+        root = self.project.root
+
+        def work():                        # a server may take long to answer
+            try:
+                found = [([('  ▦ ', 'blue', ''), (t[0], 'fg', ''), ('  ' + t[1].lower(), 'dim', '')], ('dbtable', t[0])) for t in db_run(root, db, DB_TABLES[db['kind']])[1]]
+            except DB_ERRORS as e:
+                found = [([('✖ %s' % e, 'red', '')], None)]
+            if db['kind'] == 'sqlite':
+                rows.extend(found)
+            else:
+                self.post(lambda: self.lists.get('Database') is rows and rows.extend(found))
+        if db['kind'] == 'sqlite':
+            work()
+        else:
+            threading.Thread(target=work, daemon=True).start()
 
     def database_key(self, k):
         items = self.lists.get('Database', [])
@@ -347,7 +397,8 @@ class ToolsMixin:
             self.db_refresh()
         elif k == 'Enter' and target and target[0] == 'dbtable':
             name = target[1]
-            q = '"%s"' % name.replace('"', '""')
+            mark = '`' if (self.db_get() or {}).get('kind') == 'mysql' else '"'
+            q = mark + name.replace(mark, mark * 2) + mark
             self.db_query('SELECT * FROM %s LIMIT 200' % q, label='SELECT * FROM %s' % q)
         elif k == 'Esc' or k == 'Backspace':
             self.db_refresh()
@@ -491,7 +542,8 @@ class ToolsMixin:
         self.status('Added %s to %s — reloading the classpath' % (coord, os.path.basename(p)))
         if hasattr(self, 'load_tool_classpath'):
             try:
-                self.load_tool_classpath()
+                from . import buildsys
+                self.load_tool_classpath(buildsys.detect(self.project.root))
             except Exception:  # noqa: BLE001
                 pass
 
@@ -507,24 +559,37 @@ class ToolsMixin:
             host, path = m.group(1), m.group(2)
             mount = os.path.join(CACHE_HOME, 'remote', re.sub(r'[^\w.-]', '_', host + path))
             os.makedirs(mount, exist_ok=True)
-            if not os.path.ismount(mount):
-                r = subprocess.run(['sshfs', '%s:%s' % (host, path), mount, '-o', 'reconnect,ServerAliveInterval=15'],
-                                   capture_output=True, text=True, timeout=60)
-                if r.returncode != 0:
-                    return 'sshfs: %s' % (r.stderr.strip()[-200:] or 'failed')
-            self.open_project(mount)
-            self.project.config['remote'] = {'host': host, 'path': path, 'mount': mount}
-            self.project.save_config()
-            languages.elsewhere = True
-            self.status('Remote project %s:%s — programs run on %s over ssh' % (host, path, host))
+            self.status('Connecting to %s…' % host)
+
+            def work():
+                error = ''
+                if not os.path.ismount(mount):
+                    try:
+                        r = subprocess.run(['sshfs', '%s:%s' % (host, path), mount, '-o', 'reconnect,ServerAliveInterval=15,BatchMode=yes'],
+                                           capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL, start_new_session=True)
+                        error = (r.stderr.strip()[-120:] or 'sshfs: %d' % r.returncode) if r.returncode else ''
+                    except (OSError, subprocess.TimeoutExpired) as e:
+                        error = str(e)
+                self.post(lambda: self.status('Not connected: log in without a password first (ssh-copy-id %s). %s' % (host, error), error=True) if error
+                          else self.open_remote(host, path, mount))
+            threading.Thread(target=work, daemon=True).start()
         self.popups.append(InputDialog('Open Remote Project (SSH)', [Field('user@host:/path/to/project:', '')], ok, width=72,
                                        hint='Files are mounted with sshfs; Run and the Terminal execute on the server through ssh'))
+
+    def open_remote(self, host, path, mount):
+        self.open_project(mount)
+        if self.project is None or self.project.root != os.path.realpath(mount):
+            return                          # unsaved files: the other project stays open
+        self.project.config['remote'] = {'host': host, 'path': path, 'mount': mount}
+        self.project.save_config()
+        languages.elsewhere = True
+        self.status('Remote project %s:%s — programs run on %s over ssh' % (host, path, host))
 
     def remote(self):
         r = self.project.config.get('remote') if self.project else None
         return r if r and os.path.ismount(r.get('mount', '')) else None
 
-    def remote_command(self, r, cmd, cwd, env, mark=None):
+    def remote_command(self, r, cmd, cwd, env, mark=None, tty=False):
         """The command line that runs cmd on the server (paths in the mount become paths there)."""
         mounts = sorted({r['mount'], os.path.realpath(r['mount'])}, key=len, reverse=True)
 
@@ -535,7 +600,7 @@ class ToolsMixin:
         line = 'cd %s && %sexec %s%s' % (shlex.quote(there(cwd or r['mount'])), 'echo $$ > %s && ' % mark if mark else '',
                                          'env %s ' % ' '.join(shlex.quote('%s=%s' % (k, there(v))) for k, v in env.items()) if env else '',
                                          ' '.join(shlex.quote(there(a)) for a in cmd))
-        return ['ssh', '-o', 'BatchMode=yes', r['host'], 'exec sh -lc ' + shlex.quote(line)]        # a login shell knows cargo, go, node…
+        return ['ssh', '-o', 'BatchMode=yes'] + (['-q', '-tt'] if tty else []) + [r['host'], 'exec sh -lc ' + shlex.quote(line)]        # a login shell knows cargo, go, node…
 
     def unmount_remote(self):
         r = self.remote()

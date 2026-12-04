@@ -13,7 +13,7 @@ from tidea.ru import MESSAGES
 SHOWN = {'status': [0], 'ConfirmDialog': [0, 1], 'InputDialog': [0], 'ListPopup': [0], 'TextViewer': [0], 'Field': [0], 'ChecklistPopup': [0],
          'HunkPopup': [0], 'DiffPopup': [0]}
 # names of programs and texts put together from translated parts
-SAME = re.compile(r'(gh|Claude|rustfmt|GitHub|Rebase|cargo Xx|HTTP|Maven Central): Xx|OK|Git|git init|Pull request #3|Names:|'
+SAME = re.compile(r'Docker Compose: Xx|GitHub…|(gh|Claude|rustfmt|GitHub|Rebase|cargo Xx|HTTP|Maven Central): Xx|OK|Git|git init|Pull request #3|Names:|'
                   r'Xx: HEAD → Xx|Xx in Xx|New Xx|Delete Xx "Xx"\?|Nothing more to Xx')
 
 

@@ -467,7 +467,7 @@ class LspManager:
         self.expected[lang] = time.time() + 600
 
     def client(self, lang, wait=0.0):
-        if not lang or not self.app.project or self.app.project.config.get('lsp') == 'off':
+        if not lang or not self.app.project or not self.app.project.trusted or self.app.project.config.get('lsp') == 'off':
             return None
         c = self.clients.get(lang)
         if lang in self.expected and (c is None or c.dead) and time.time() - self.tried > 5:

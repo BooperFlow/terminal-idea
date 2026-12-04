@@ -4,8 +4,10 @@ import queue
 import shutil
 import re
 import sys
+import threading
 import time
 import traceback
+import warnings
 
 from . import javaparse
 from .actions import ActionsMixin
@@ -13,6 +15,8 @@ from .features import FeaturesMixin
 from .gitx import GitMixin, RemoteMixin
 from .containers import ContainersMixin
 from .servers import ServersMixin
+from .treeview import TreeMixin
+from .trust import TrustMixin
 from .testdebug import TestDebugMixin, test_rows
 from .runx import RunMixin
 from .langx import LangMixin
@@ -54,6 +58,11 @@ BOTTOM_ICONS = {'Run': '▶', 'Build': '⚙', 'Problems': '●', 'Find': '⌕', 
 LINK_RE = re.compile(r'\(([\w$]+\.java):(\d+)\)|^([^\s:]+\.java):(\d+)')
 
 
+def indent_name(b):
+    unit = b.indent
+    return 'Tab' if unit == '\t' else '%d spaces' % len(unit)
+
+
 class FindBar:
     def __init__(self, replace=False, text=''):
         self.find = LineEdit(text, select_all=True)
@@ -93,9 +102,10 @@ class FindBar:
         return self.matches
 
 
-class App(ContainersMixin, TestDebugMixin, ServersMixin, VimMixin, RebaseMixin, OverlayMixin, RemoteMixin, MoreWiringMixin, MoreMixin, WiringMixin, ExtrasMixin, ToolsMixin, FeaturesMixin, DebugMixin, LangMixin, RunMixin, GitMixin, ActionsMixin):
+class App(TrustMixin, TreeMixin, ContainersMixin, TestDebugMixin, ServersMixin, VimMixin, RebaseMixin, OverlayMixin, RemoteMixin, MoreWiringMixin, MoreMixin, WiringMixin, ExtrasMixin, ToolsMixin, FeaturesMixin, DebugMixin, LangMixin, RunMixin, GitMixin, ActionsMixin):
     def __init__(self, scr, path=None):
         self.term = scr
+        threading.excepthook = self.thread_error
         sys.setswitchinterval(0.001)     # background threads give way to the screen sooner
         from .updater import settings as _settings
         from .theme import THEMES
@@ -112,6 +122,7 @@ class App(ContainersMixin, TestDebugMixin, ServersMixin, VimMixin, RebaseMixin, 
         self.cur = -1
         self.focus = 'editor'
         self.show_project = True
+        self.ignore_double = False     # the second press of a double click on a button that is gone by now
         self.project_w = 32
         self.bottom_visible = False
         self.bottom_tab = 'Run'
@@ -212,13 +223,23 @@ class App(ContainersMixin, TestDebugMixin, ServersMixin, VimMixin, RebaseMixin, 
     def log_error(self):
         try:
             os.makedirs(CACHE_HOME, exist_ok=True)
-            with open(os.path.join(CACHE_HOME, 'error.log'), 'a', encoding='utf-8') as f:
+            log = os.path.join(CACHE_HOME, 'error.log')
+            with open(log, 'w' if os.path.exists(log) and os.path.getsize(log) > 2000000 else 'a', encoding='utf-8') as f:
                 f.write(time.strftime('%Y-%m-%d %H:%M:%S ') + traceback.format_exc() + '\n')
         except OSError:
             pass
 
+    def thread_error(self, args):
+        try:
+            raise args.exc_value
+        except SystemExit:
+            pass
+        except BaseException:  # noqa: BLE001
+            self.log_error()
+
     # ------------------------------------------------------------------ loop
     def run(self):
+        warnings.simplefilter('ignore')
         self.check_updates()
         try:
             self.sync_settings(quiet=True)
@@ -290,6 +311,7 @@ class App(ContainersMixin, TestDebugMixin, ServersMixin, VimMixin, RebaseMixin, 
         if not self.project:
             return
         self.autosave_tick()
+        self.tree_git_tick()
         self.hover_tick()
         self.overlay_tick()
         b = self.buf
@@ -467,7 +489,8 @@ class App(ContainersMixin, TestDebugMixin, ServersMixin, VimMixin, RebaseMixin, 
             self.put(y, 0, ' ' * W, t.attr('fg', 'panel_bg'))
         from .project import recent_projects
         from .util import shorten_home
-        items = [('New Project', 'Create a new Java project', 'new'), ('Open', 'Open a folder as a project', 'open')]
+        items = [('New Project', 'Create a new Java project', 'new'), ('Open', 'Open a folder as a project', 'open'),
+                 ('Clone', 'Get a project from a Git repository', 'clone')]
         for p in recent_projects():
             items.append((os.path.basename(p), shorten_home(p), p))
         self.welcome_items = items
@@ -478,19 +501,19 @@ class App(ContainersMixin, TestDebugMixin, ServersMixin, VimMixin, RebaseMixin, 
         self.put(y + 1, x, tr('Java IDE for the terminal'), t.attr('dim', 'panel_bg'))
         y += 3
         for i, (label, detail, _) in enumerate(items):
-            if i == 2:
+            if i == 3:
                 self.put(y, x, tr('Recent projects'), t.attr('dim', 'panel_bg'))
                 y += 1
             sel = i == self.welcome_sel
             bg = 'panel_sel' if sel else 'panel_bg'
-            icon = '+' if i == 0 else '▸' if i == 1 else '■'
+            icon = '+▸⎇■'[min(i, 3)]
             self.put(y, x, pad(' %s %s' % (icon, tr(label)), w), t.attr('white' if sel else 'bright', bg, 'b'))
             self.click.append((y, x, x + w, lambda i=i: self.welcome_activate(i)))
             y += 1
             self.put(y, x, pad('     ' + tr(detail), w), t.attr('bright' if sel else 'dim', bg))
             self.click.append((y, x, x + w, lambda i=i: self.welcome_activate(i)))
             y += 1
-        self.put(H - 1, 1, clip(tr('↑↓ select · Enter open · N new project · O open folder · Ctrl+Q quit'), W - 2), t.attr('dim', 'panel_bg'))
+        self.put(H - 1, 1, clip(tr('↑↓ select · Enter open · N new project · O open folder · C clone · Ctrl+Q quit'), W - 2), t.attr('dim', 'panel_bg'))
 
     MENU_TITLES = ['File', 'Edit', 'View', 'Navigate', 'Code', 'Build', 'Run', 'Git', 'Help']
 
@@ -552,6 +575,14 @@ class App(ContainersMixin, TestDebugMixin, ServersMixin, VimMixin, RebaseMixin, 
                 if m:
                     crumbs.append(m.name + '()')
         x = 1
+        if not self.show_project and self.W >= 50:
+            s = ' » %s ' % tr('Project')
+            if x + swidth(s) + 12 > rx:      # no room: only the icon
+                s = ' » '
+            if x + swidth(s) < rx:
+                self.put(1, x, s, t.attr('bright', 'tab_active_bg'))
+                self.click.append((1, x, x + swidth(s), self.select_in_project))
+                x += swidth(s) + 1
         if self.git_branch:
             s = ' ⎇ %s ' % self.git_branch
             self.put(1, x, s, t.attr('dim', 'header_bg'))
@@ -570,11 +601,15 @@ class App(ContainersMixin, TestDebugMixin, ServersMixin, VimMixin, RebaseMixin, 
         bg = t.attr('panel_fg', 'panel_bg')
         for r in range(h):
             self.put(y0 + r, x0, ' ' * w, bg)
-        title = ' Project'
+        title = ' ' + tr('Project')
         if self.tree_search:
             title += '  ⌕ ' + self.tree_search
-        self.put(y0, x0, pad(title, w), t.attr('bright', 'header_bg' if focused else 'panel_bg', 'b'))
+        title_bg = 'header_bg' if focused else 'panel_bg'
+        self.put(y0, x0, pad(clip(title, w - 4), w), t.attr('bright', title_bg, 'b'))
+        self.put(y0, x0 + w - 3, ' « ', t.attr('dim', title_bg))
+        self.click.append((y0, x0 + w - 3, x0 + w, self.hide_project_click))
         self.click.append((y0, x0, x0 + w, lambda: self.set_focus('project')))
+        self.follow_editor()
         self.tree_nodes = self.project.tree()
         nodes = self.tree_nodes
         self.tree_sel = max(0, min(self.tree_sel, len(nodes) - 1))
@@ -607,13 +642,15 @@ class App(ContainersMixin, TestDebugMixin, ServersMixin, VimMixin, RebaseMixin, 
                 label = n.name
                 if n.depth == 0:
                     label += '  ' + self.short_root()
-                self.put(yy, x + 4, clip(label, max(0, x0 + w - x - 5)), t.attr('white' if sel else 'panel_fg', rbg, 'b' if n.depth == 0 else ''))
+                self.put(yy, x + 4, clip(label, max(0, x0 + w - x - 5)), t.attr('white' if sel else self.tree_git.get(n.path, 'panel_fg'), rbg, 'b' if n.depth == 0 else ''))
             else:
                 icon, icol = self.file_icon(n.path)
                 self.put(yy, x + 2, icon, t.attr(icol, rbg, 'b'))
                 b = open_paths.get(n.path)
                 name = n.name[:-5] if n.name.endswith('.java') and icon in 'CIER▶' else n.name
-                col = 'red' if n.path in err_files else ('blue' if b and b.modified else ('white' if sel else 'panel_fg'))
+                if b and b.modified:
+                    name += ' *'
+                col = 'red' if n.path in err_files else 'white' if sel and focused else self.tree_git.get(n.path, 'white' if sel else 'panel_fg')
                 flags = 'u' if n.path in err_files else ''
                 self.put(yy, x + 4, clip(name, max(0, x0 + w - x - 5)), t.attr(col, rbg, flags))
 
@@ -1883,7 +1920,7 @@ class App(ContainersMixin, TestDebugMixin, ServersMixin, VimMixin, RebaseMixin, 
             if s:
                 chars = len(b.get_range(*s))
                 right_parts[-1] += ' (%d chars)' % chars
-            right_parts += [b.format.eol_name, b.encoding.upper() + (' BOM' if b.format.bom else ''), '4 spaces']
+            right_parts += [b.format.eol_name, b.encoding.upper() + (' BOM' if b.format.bom else ''), indent_name(b)]
             if b.conflict:
                 right_parts.insert(0, tr('⚠ changed on disk'))
         lang = (b.lang if b and b.lang else None) or (self.project.config.get('lang') if self.project else None)
@@ -2108,6 +2145,8 @@ class App(ContainersMixin, TestDebugMixin, ServersMixin, VimMixin, RebaseMixin, 
             self.new_project_dialog()
         elif k in ('o', 'O'):
             self.open_project_dialog()
+        elif k in ('c', 'C'):
+            self.clone_dialog()
 
     def welcome_activate(self, i):
         items = getattr(self, 'welcome_items', [])
@@ -2118,6 +2157,8 @@ class App(ContainersMixin, TestDebugMixin, ServersMixin, VimMixin, RebaseMixin, 
             self.new_project_dialog()
         elif v == 'open':
             self.open_project_dialog()
+        elif v == 'clone':
+            self.clone_dialog()
         else:
             self.open_project(v)
 
@@ -2290,6 +2331,9 @@ class App(ContainersMixin, TestDebugMixin, ServersMixin, VimMixin, RebaseMixin, 
                         break
             return
         if not (press or dbl):
+            return
+        ignore, self.ignore_double = self.ignore_double, False
+        if dbl and ignore:
             return
         self.bsel_mouse('press', y, x)
         if getattr(self, 'bsel_anchor', None):

@@ -19,7 +19,7 @@ for name in ('DISPLAY', 'WAYLAND_DISPLAY'):           # no windows, no system cl
 import harness  # noqa: E402
 
 # leaves the IDE, talks to the network or starts an interactive program
-SKIP = re.compile(r'Exit|Claude|OpenCode|✦|Update|Push|Pull|GitHub|Remote|Settings Repository|Maven Central|Open Project|New Project', re.I)
+SKIP = re.compile(r'Exit|Claude|OpenCode|✦|Update|Push|Pull|GitHub|Remote|Settings Repository|Maven Central|Open Project|New Project|Clone', re.I)
 FILES = {
     'src/Main.java': b'public class Main {\n  int f(int a) { return a; }\n  public static void main(String[] args) { System.out.println(new Main().f(1)); }\n}\n',
     'a.py': b'import os\ndef f(a):\n    return a\nprint(f(1))\n', 'j.json': b'{"a": 1}\n', 'empty.txt': b'',

@@ -206,7 +206,7 @@ class Project:
 
     def processor_flags(self):
         """Run Lombok when it is on the classpath (javac 23+ runs no processors unless asked to)."""
-        return ['-processor', lombok.PROCESSOR] if lombok.find_jar(self.compile_classpath()) else []
+        return ['-processor', lombok.PROCESSOR] if self.trusted and lombok.find_jar(self.compile_classpath()) else []
 
     extra_cp = ''      # classpath reported by Maven / Gradle
 
@@ -480,8 +480,16 @@ class Project:
                 break
         return res
 
+    trusted = True
+    held = {}
+
+    def restrict(self, keys):
+        """Not trusted: the settings that name programs stay in the file but are not used."""
+        self.trusted = False
+        self.held = {k: self.config.pop(k) for k in keys if k in self.config}
+
     def save_config(self):
-        save_json(os.path.join(self.cfg_dir, 'project.json'), self.config)
+        save_json(os.path.join(self.cfg_dir, 'project.json'), dict(self.held, **self.config))
 
     def save_workspace(self, data):
         exp = sorted(os.path.relpath(p, self.root) for p in self.expanded if p.startswith(self.root))

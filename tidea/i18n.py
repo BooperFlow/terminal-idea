@@ -111,7 +111,9 @@ RU = {
     # welcome
     'New Project': 'Новый проект', 'Create a new Java project': 'Создать новый проект', 'Open a folder as a project': 'Открыть папку как проект',
     'Recent projects': 'Недавние проекты', 'Java IDE for the terminal': 'IDE для терминала',
-    '↑↓ select · Enter open · N new project · O open folder · Ctrl+Q quit': '↑↓ выбор · Enter открыть · N новый проект · O открыть папку · Ctrl+Q выход',
+    '↑↓ select · Enter open · N new project · O open folder · C clone · Ctrl+Q quit': '↑↓ выбор · Enter открыть · N новый проект · O открыть папку · C клонировать · Ctrl+Q выход',
+    'Clone': 'Клонировать', 'Get a project from a Git repository': 'Получить проект из репозитория Git', 'Trust This Project…': 'Доверять проекту…', 'Clone Repository…': 'Клонировать репозиторий…',
+    'Not cloned. Press Enter to return.': 'Не клонировано. Enter — вернуться.',
     # empty editor hints
     'Search Everywhere / Go to Class': 'Поиск / переход к классу', 'Recent Files': 'Недавние файлы', 'Project View': 'Дерево проекта',
     'New Java Class': 'Новый класс Java', 'Main Menu': 'Главное меню',

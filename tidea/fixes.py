@@ -4,7 +4,7 @@ import re
 import shutil
 import subprocess
 
-from . import codegen, javaparse, textfile
+from . import codegen, editorconfig, javaparse, textfile
 from .codeinsight import backward_expr, class_name
 from .highlight import KEYWORDS, NORMAL, tokenize
 from .languages import OTHER_LANGS
@@ -414,8 +414,8 @@ class FixesMixin:
     def _fix_insert_line(self, row, text):
         b = self.buf
         b.snapshot('edit')
-        from .buffer import indent_of, INDENT
-        ind = indent_of(b.lines[row]) + INDENT
+        from .buffer import indent_of
+        ind = indent_of(b.lines[row]) + b.indent
         b.lines.insert(row, ind + text)
         b.changed(row)
         b.move_to(row, len(ind + text))
@@ -440,8 +440,7 @@ class FixesMixin:
         pkg = self.project.package_of_dir(d)
         path = os.path.join(d, name + '.java')
         if not os.path.exists(path):
-            with open(path, 'w', encoding='utf-8') as f:
-                f.write(codegen.new_class_source(pkg, name, 'Class'))
+            editorconfig.create(path, codegen.new_class_source(pkg, name, 'Class'))
         self.project.invalidate_tree()
         self.open_file(path)
         self.refresh_index(force=True)

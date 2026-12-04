@@ -1,4 +1,5 @@
-"""The debuggers inside a container: their helpers run there too and talk to the IDE through `docker exec`, so no ports are needed."""
+"""The debuggers inside a container or on a server: their helpers run there too and talk to the IDE through `docker exec` or ssh, so no ports
+are needed."""
 import io
 import os
 import re
@@ -42,7 +43,7 @@ def needs_gdb(lang):
 
 
 def copy(app, files):
-    """Put files of this computer into FOLDER of the container, as its user."""
+    """Put files of this computer into FOLDER of the container or server."""
     data = io.BytesIO()
     with tarfile.open(fileobj=data, mode='w') as tar:
         for path in files:
@@ -57,7 +58,7 @@ def copy(app, files):
     except (OSError, subprocess.TimeoutExpired) as e:
         raise DebugError(str(e))
     if r.returncode != 0:
-        raise DebugError('cannot copy the debugger into the container: %s' % r.stderr.decode('utf-8', 'replace').strip()[-200:])
+        raise DebugError('cannot copy the debugger: %s' % r.stderr.decode('utf-8', 'replace').strip()[-200:])
 
 
 def start(app, cmd, **streams):
@@ -70,19 +71,19 @@ def java_helper(app, folder):
 
 
 def python_relay(app, helper):
-    """(process, port in the container, path of the helper there)"""
+    """(process, port there, path of the helper there)"""
     copy(app, [helper])
     proc = start(app, ['python3', '-c', RELAY], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
     try:
         port = int(proc.stdout.readline())
     except ValueError:
         kill_tree(proc, force=True)
-        raise DebugError('there is no python3 in the container')
+        raise DebugError('there is no python3')
     return proc, port, FOLDER + '/' + os.path.basename(helper)
 
 
 def node_socket(app, port):
-    """A socket connected to a port of the container."""
+    """A socket connected to a port there."""
     ours, theirs = socket.socketpair()
     start(app, ['node', '-e', BRIDGE % port], stdin=theirs, stdout=theirs)
     theirs.close()
@@ -90,8 +91,8 @@ def node_socket(app, port):
     return ours
 
 
-class ContainerPty(PtyProgram):
-    """The terminal of a program debugged with gdb: it belongs to the container, `docker exec -t` connects it with the console."""
+class PlacePty(PtyProgram):
+    """The terminal of a program debugged with gdb: it belongs to the container or server, `docker exec -t` or `ssh -t` connects it with the console."""
 
     def __init__(self, app, console, on_exit):
         self.known, self.head = threading.Event(), ''
@@ -102,7 +103,7 @@ class ContainerPty(PtyProgram):
                                        stdin=self.slave, stdout=self.slave, stderr=self.slave, start_new_session=True)
         if not self.known.wait(20):
             self.end()
-            raise DebugError('the container gives no terminal: %s' % self.head.strip()[-200:])
+            raise DebugError('there is no terminal: %s' % self.head.strip()[-200:])
 
     def mark(self):
         self.marks.append('/tmp/.tidea-%s' % uuid.uuid4().hex[:12])

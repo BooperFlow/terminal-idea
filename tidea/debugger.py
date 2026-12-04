@@ -280,8 +280,8 @@ def _unesc(s):
     return ''.join(out)
 
 
-def in_container(app):
-    return bool(getattr(app, 'container', None))
+def elsewhere(app):
+    return app.debug_elsewhere()
 
 
 class JavaBackend:
@@ -303,7 +303,7 @@ class JavaBackend:
                 self.port_found = True
                 threading.Thread(target=self._attach, args=(m.group(1),), daemon=True).start()
         self.program = RunSession(self.app, cmd, cwd, console, on_exit, env=env, on_text=hook)
-        self.program.remote_ok = in_container(self.app)
+        self.program.remote_ok = elsewhere(self.app)
         port = self.rc.get('port')              # the program does not say when it is ready (Maven keeps its output)
         self.port_found = bool(port)
         self.program.start()
@@ -314,7 +314,7 @@ class JavaBackend:
     def _attach(self, port, wait=False):
         try:
             hdir = helper_dir()
-            if in_container(self.app):
+            if elsewhere(self.app):
                 from .debugplace import java_helper
                 helper = java_helper(self.app, hdir)
             else:
@@ -517,7 +517,7 @@ class PythonBackend:
     def launch(self, cmd, cwd, console, env, on_exit):
         # cmd = [python, -u, *opts, script, *args] -> run the helper, which connects back over a local socket
         import socket
-        if in_container(self.app):
+        if elsewhere(self.app):
             from .debugplace import python_relay
             relay, port, helper = python_relay(self.app, self.HELPER)
             self.program = RunSession(self.app, self._with_helper(cmd, helper, port), cwd, console, on_exit, env=env)
@@ -601,22 +601,22 @@ class PythonBackend:
             def boot():
                 try:
                     for (path, row), cond in self.app.all_breakpoints('python'):
-                        self._req('bp', path=path, line=row + 1, cond=cond or '')
+                        self._req('bp', path=self.app.there(path), line=row + 1, cond=cond or '')
                     self._req('excbp', on=self.app.break_on_exceptions, names=list(getattr(self.app, 'exception_classes', [])))
                     self._req('run')
                 except DebugError as ex:
                     s.on_error(str(ex))
             threading.Thread(target=boot, daemon=True).start()
         elif e == 'suspended':
-            s.on_suspended('main', m['path'], m['line'], m['reason'], m.get('desc', ''))
+            s.on_suspended('main', self.app.here(m['path']), m['line'], m['reason'], m.get('desc', ''))
         elif e == 'bpstate':
-            s.on_bp_state(os.path.realpath(m['path']), m['line'] - 1, m['state'])
+            s.on_bp_state(self.app.here(m['path']), m['line'] - 1, m['state'])
 
     def set_breakpoint(self, path, row, cond):
-        self._req('bp', path=path, line=row + 1, cond=cond or '')
+        self._req('bp', path=self.app.there(path), line=row + 1, cond=cond or '')
 
     def remove_breakpoint(self, path, row):
-        self._req('bpdel', path=path, line=row + 1)
+        self._req('bpdel', path=self.app.there(path), line=row + 1)
 
     def resume(self):
         self._req('continue')
@@ -628,7 +628,7 @@ class PythonBackend:
         self._req('pause')
 
     def run_to(self, path, row):
-        self._req('runto', path=path, line=row + 1)
+        self._req('runto', path=self.app.there(path), line=row + 1)
 
     def stop(self):
         try:
@@ -639,7 +639,7 @@ class PythonBackend:
             self.program.stop()
 
     def frames(self, thread):
-        return [Frame(r[0], '%s:%d, %s' % (r[1], r[3], os.path.basename(r[2])), os.path.realpath(r[2]), r[3])
+        return [Frame(r[0], '%s:%d, %s' % (r[1], r[3], os.path.basename(r[2])), self.app.here(r[2]), r[3])
                 for r in self._req('frames')]
 
     def variables(self, thread, frame):
@@ -829,9 +829,9 @@ class GdbBackend:
         self.program = None
 
     def launch(self, cmd, cwd, console, env, on_exit):
-        if in_container(self.app):
-            from .debugplace import ContainerPty
-            self.program = ContainerPty(self.app, console, on_exit)
+        if elsewhere(self.app):
+            from .debugplace import PlacePty
+            self.program = PlacePty(self.app, console, on_exit)
             return self._start(self.app.place_command(['gdb', '--interpreter=mi3', '-q', '-nx', '--args'] + cmd, cwd, env, self.program.mark()), None, None)
         gdb = shutil.which('gdb')
         if not gdb:
@@ -853,7 +853,7 @@ class GdbBackend:
     def _boot(self):
         try:
             tty = ('-gdb-set new-console on',) if WINDOWS else ('-gdb-set disable-randomization off', '-inferior-tty-set %s' % self.program.slave_name) \
-                if in_container(self.app) else ('-inferior-tty-set %s' % self.program.slave_name,)
+                if elsewhere(self.app) else ('-inferior-tty-set %s' % self.program.slave_name,)
             for c in ('-gdb-set confirm off', '-gdb-set pagination off', '-gdb-set print pretty off',
                       '-enable-pretty-printing') + tty:
                 try:
@@ -911,7 +911,7 @@ class GdbBackend:
         desc = ''
         if reason == 'signal-received':
             desc = '%s (%s)' % (res.get('signal-name', ''), res.get('signal-meaning', ''))
-        self.session.on_suspended(thread, os.path.realpath(path) if path else None, line, kind, desc)
+        self.session.on_suspended(thread, self.app.here(path), line, kind, desc)
 
     def _req(self, cmd, timeout=20):
         with self.lock:
@@ -940,7 +940,7 @@ class GdbBackend:
         old = self.bp_numbers.pop((path, row), None)
         if old:
             self._req('-break-delete %s' % old)
-        res = self._req('-break-insert -f %s%s' % ('-c %s ' % self._q(cond) if cond else '', self._q('%s:%d' % (path, row + 1))))
+        res = self._req('-break-insert -f %s%s' % ('-c %s ' % self._q(cond) if cond else '', self._q('%s:%d' % (self.app.there(path), row + 1))))
         bk = res.get('bkpt', {})
         self.bp_numbers[(path, row)] = bk.get('number')
         self.session.on_bp_state(path, row, 'pending' if bk.get('pending') else 'verified')
@@ -978,7 +978,7 @@ class GdbBackend:
 
     def run_to(self, path, row):
         self._clear_varobjs()
-        self._req('-break-insert -t %s' % self._q('%s:%d' % (path, row + 1)))
+        self._req('-break-insert -t %s' % self._q('%s:%d' % (self.app.there(path), row + 1)))
         self._req('-exec-continue')
 
     def stop(self):
@@ -996,7 +996,7 @@ class GdbBackend:
             line = int(fr.get('line', 0) or 0)
             name = '%s:%d, %s' % (fr.get('func', '??'), line, os.path.basename(fr.get('file', fr.get('from', '?'))))
             path = fr.get('fullname')
-            out.append(Frame(int(fr.get('level', len(out))), name, os.path.realpath(path) if path else None, line))
+            out.append(Frame(int(fr.get('level', len(out))), name, self.app.here(path), line))
         return out
 
     def _varobj_rows(self, thread, frame, names):

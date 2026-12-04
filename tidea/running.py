@@ -852,7 +852,7 @@ class RunningMixin:
                 cmd, cwd, env = self.program_command(rc)
                 backend = PythonBackend(self, rc)
             else:
-                if not self.container and not shutil.which('gdb'):
+                if not self.debug_elsewhere() and not shutil.which('gdb'):
                     self.status('%s debugging needs gdb: %s' % ({'rust': 'Rust', 'asm': 'Assembly'}.get(lang, 'C/C++'), INSTALL['gdb']), error=True)
                     return
                 cmd, cwd, env = self.program_command(rc)

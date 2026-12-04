@@ -7,7 +7,8 @@ import tempfile
 import threading
 
 from . import textfile
-from .util import clip, pad, rel, swidth
+from .i18n import tr
+from .util import clip, pad, rel, shorten_home, swidth
 from .widgets import ConfirmDialog, Field, InputDialog, ListItem, ListPopup, Popup, TextViewer, draw_box
 
 
@@ -310,7 +311,56 @@ class HunkPopup(Popup):
         return None
 
 
+def clone_url(text):
+    """What the user typed -> an address for git clone, or None."""
+    text = re.sub(r'^git clone\s+', '', text.strip())
+    if not text or text.startswith('-') or re.search(r'\s', text) and not os.path.exists(os.path.expanduser(text)):
+        return None
+    if os.path.exists(os.path.expanduser(text)):
+        return os.path.expanduser(text)
+    return 'https://github.com/%s' % text if re.fullmatch(r'[\w.-]+/[\w.-]+', text) else text
+
+
 class GitMixin:
+    # ================================================================ cloning
+    def clone_dialog(self):
+        git = shutil.which('git')
+        start = os.path.dirname(self.project.root) if self.project else os.getcwd()
+
+        def ok(vals):
+            url, folder = clone_url(vals[0]), os.path.expanduser(vals[1].strip())
+            if not git:
+                return 'git is not installed'
+            if not url:
+                return 'Type the address of a repository'
+            name = re.sub(r'\.git$', '', re.split(r'[/\\:]', url.rstrip('/\\'))[-1])
+            target = os.path.join(folder, name)
+            if not name or name in ('.', '..'):
+                return 'Type the address of a repository'
+            if os.path.exists(target) and (not os.path.isdir(target) or os.listdir(target)):
+                return '%s already exists and is not empty' % shorten_home(target)
+            self.post(lambda: self.clone(git, url, target))
+        self.popups.append(InputDialog('Clone Repository', [Field('Address, or owner/name on GitHub:', ''), Field('Into the folder:', shorten_home(start), path=True)], ok, width=72))
+
+    def clone(self, git, url, target):
+        """git gets the whole terminal: it shows its progress and may ask for a password."""
+        self.term.suspend()
+        print('\ngit clone %s\n' % url, flush=True)
+        try:
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            rc = subprocess.call([git, 'clone', '--recurse-submodules', '--', url, target])
+            if rc:
+                input('\n%s ' % tr('Not cloned. Press Enter to return.'))
+        except (OSError, EOFError, KeyboardInterrupt) as e:
+            rc = e or 1
+        finally:
+            self.term.resume()
+            self.resync_terminal()
+        if rc:
+            self.status('Not cloned: %s' % url, error=True)
+        else:
+            self.open_project(target)
+
     # ================================================================ commit with hunks and a Claude message
     def git_commit_dialog(self):
         g = self.git_ok()

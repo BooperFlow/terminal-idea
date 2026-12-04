@@ -451,13 +451,21 @@ class MoreMixin:
         if rec is not None and k not in ('M-S-o', 'FocusIn', 'FocusOut') and not hasattr(k, 'bstate'):
             rec.append(k)
 
+    macro_playing = False
+
     def macro_play(self, keys=None):
         keys = keys if keys is not None else getattr(self, 'macro_last', None)
         if not keys:
             self.status('No macro yet: Alt+Shift+O starts recording')
             return
-        for k in keys:
-            self.handle_key(k)
+        if self.macro_playing:                # the macro plays itself
+            return
+        self.macro_playing = True
+        try:
+            for k in keys:
+                self.handle_key(k)
+        finally:
+            self.macro_playing = False
 
     def macros_popup(self):
         saved = load_json(os.path.join(CONFIG_HOME, 'macros.json'), {})
