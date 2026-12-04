@@ -1295,7 +1295,6 @@ def server_tests():
     d.write('main.rs', b'fn main() {}\n')
     d.write('deep.rs', b'struct A;\nimpl A {\n    const fn hidden_one() {}\n}\n')
     a = make_app(d.root, ['main.rs'])
-    b = a.buf
 
     class Client:
         name, dead, lang = 'fake-server', False, 'rust'
@@ -1486,10 +1485,10 @@ def container_tests():
 
         def gone():
             try:
-                os.kill(pid, 0)
+                with open('/proc/%d/stat' % pid) as f:
+                    return f.read().rsplit(')', 1)[1].split()[0] == 'Z'        # ended; nobody collects it in a container without init
             except OSError:
                 return True
-            return False
         check('Stop ends it there too', pump(a, gone, 10))
         if shutil.which('cc'):
             a.open_file(d.path('m.c'))
