@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.12.0
 - **Project tree**: copy, cut, paste and move files (packages, imports and includes are corrected), colours of Git, and it follows the editor.
 - **Clone** a repository from the start screen.
 - **.editorconfig**. Without it the indentation is the one the file already has: tabs in Go and Makefiles, two spaces where the rest has two.

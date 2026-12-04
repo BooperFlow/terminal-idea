@@ -1,2 +1,2 @@
 """Terminal IDEA - an IntelliJ-style Java IDE that runs in the terminal."""
-__version__ = '2.11.0'
+__version__ = '2.12.0'
