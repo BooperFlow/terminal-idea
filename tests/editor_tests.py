@@ -1529,6 +1529,24 @@ def container_tests():
         os.environ.update(old)
 
 
+def snapshot_tests():
+    from tidea import opencode
+    d = Dir()
+    gone = d.write('gone.txt', b'precious')
+    a = make_app(d.root)
+    before = opencode.Snapshot(a.project)
+    before.scan()
+    real = a.project.walk_files
+
+    def walk(*args, **kw):              # the file disappears between listing the folder and reading it
+        found = real(*args, **kw)
+        os.remove(gone)
+        return found
+    a.project.walk_files = walk
+    before.scan(until=time.time() - 0.5)
+    check('a file deleted during the scan can be restored', before.before(gone) == b'precious', before.before(gone))
+
+
 def real_container_test():
     """With the real Docker of the CI machine (downloads an image)."""
     from tidea import containers
@@ -1566,7 +1584,7 @@ def main():
                       ('Project-wide edits', project_edit_tests), ('Git and encodings', git_encoding_tests), ('Undo', undo_tests), ('JSON, YAML, TOML, CSS, HTML', markup_tests), ('Vim mode', vim_tests),
                       ('Interactive rebase', rebase_tests), ('Speed', speed_tests), ('Big projects', index_tests), ('Program output and terminal', output_tests), ('Settings', settings_tests), ('Search everywhere', search_tests),
                       ('Assembly', assembly_editor_tests), ('Debugger connections', connection_tests), ('Compilers', toolchain_tests),
-                      ('AI assistants', assistant_tests), ('Language servers', server_tests), ('Clipboard and terminal', terminal_tests), ('Containers', container_tests), ('Docker', real_container_test),
+                      ('AI assistants', assistant_tests), ('Language servers', server_tests), ('Clipboard and terminal', terminal_tests), ('Containers', container_tests), ('Docker', real_container_test), ('Files before the edits of OpenCode', snapshot_tests),
                       ('Russian', lambda: translation_tests.run(check))):
         print(title)
         fn()

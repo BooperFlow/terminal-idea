@@ -1,12 +1,13 @@
 # Changelog
 
-## 2.10.0
+## 2.10.1
 - **Containers**: File > Run in Container… builds, runs and tests in a dev container, a Dockerfile or any image (Docker or Podman, Linux and macOS).
 - **Language servers**: file structure and Search Everywhere use them; Code > Install Language Server…
 - **Copying over SSH** reaches the clipboard of your computer (terminals with OSC 52, tmux 3.2+).
 - The full guide in English: docs/guide.md.
 - Fixed on macOS: closing the built-in terminal could end the IDE, and Ctrl+C did not work in it.
 - Fixed: navigation, renaming and errors from language servers were shifted in lines with emoji.
+- Fixed: a file deleted by OpenCode could be missing from the review of its changes.
 - Fixed: Alt+Shift+Z is Redo again; the distraction-free mode is Alt+Shift+X.
 
 ## 2.9.0

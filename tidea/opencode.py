@@ -88,15 +88,16 @@ class Snapshot:
                 stamp = (st.st_mtime_ns, st.st_size)
                 if (old and old[0] == stamp) or st.st_mtime >= until:
                     continue
-                self.total -= len(old[1]) if old and old[1] is not UNKNOWN else 0
+                others = self.total - (len(old[1]) if old and old[1] is not UNKNOWN else 0)
                 data = UNKNOWN
-                if os.path.isfile(path) and st.st_size <= self.MAX_FILE and self.total + st.st_size <= self.MAX_TOTAL:
+                if os.path.isfile(path) and st.st_size <= self.MAX_FILE and others + st.st_size <= self.MAX_TOTAL:
                     with open(path, 'rb') as fh:
                         data = fh.read()
-                    self.total += len(data)
+                    others += len(data)
+                self.total = others
                 self.files[path] = (stamp, data)
-            except OSError:
-                self.files[path] = (None, UNKNOWN)
+            except OSError:             # deleted just now, perhaps by OpenCode: what is known about it stays
+                self.files.setdefault(path, (None, UNKNOWN))
 
     def before(self, path):
         """Old bytes of a file, None for a new file, UNKNOWN when it cannot be told."""
