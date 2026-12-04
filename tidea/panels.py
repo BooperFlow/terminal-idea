@@ -3,6 +3,7 @@ import os
 import shutil
 
 from . import codegen
+from .assistant import AI_TABS
 from .highlight import KEYWORDS
 from .util import rel
 from .widgets import ConfirmDialog, Field, InputDialog, ListItem, ListPopup
@@ -284,7 +285,7 @@ class PanelsMixin:
         if tab == 'Run':
             self.console_key(k)
             return
-        if tab == 'Claude':
+        if tab in AI_TABS:
             self.claude_key(k)
             return
         if tab == 'Debug':

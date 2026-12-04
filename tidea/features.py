@@ -1359,7 +1359,7 @@ class FeaturesMixin:
                      ('Run', 'Shift+F10', self.action_run), ('Debug', 'Shift+F9', self.action_debug),
                      ('Run with Coverage', '', self.run_with_coverage), ('Toggle Breakpoint', 'Ctrl+F8', self.toggle_breakpoint),
                      ('Toggle Bookmark', 'F11', self.toggle_bookmark), None,
-                     ('✦ Edit with Claude…', 'Alt+I', self.claude_inline_edit), ('✦ Ask Claude', 'Alt+A', self.ask_claude), None,
+                     (self.ai('✦ Edit with Claude…'), 'Alt+I', self.claude_inline_edit), (self.ai('✦ Ask Claude'), 'Alt+A', self.ask_claude), None,
                      ('Git: Annotate (Blame)', '', self.git_blame), ('Git: Show Diff', '', self.git_diff),
                      ('Local History…', 'Alt+Shift+H', self.local_history)]
         elif self.r_bottom[2] and self.r_bottom[0] <= y:
@@ -1680,11 +1680,10 @@ class FeaturesMixin:
                 return 'Describe the change'
             self._claude_edit(b, r1, r2, req)
         what = 'lines %d–%d' % (r1 + 1, r2 + 1) if r2 > r1 else 'line %d' % (r1 + 1)
-        self.popups.append(InputDialog('✦ Edit with Claude — %s, %s' % (b.name, what), [Field('What should change?', '')], ok, width=80,
-                                       hint='Claude rewrites only this part; you review the diff before it is applied'))
+        self.popups.append(InputDialog(self.ai('✦ Edit with Claude — %s, %s') % (b.name, what), [Field('What should change?', '')], ok, width=80,
+                                       hint=self.ai('Claude rewrites only this part; you review the diff before it is applied')))
 
     def _claude_edit(self, b, r1, r2, request):
-        from .claude import oneshot
         part = '\n'.join(b.lines[r1:r2 + 1])
         before = '\n'.join(b.lines[max(0, r1 - 40):r1])
         after = '\n'.join(b.lines[r2 + 1:r2 + 41])
@@ -1694,17 +1693,18 @@ class FeaturesMixin:
                   '<before>\n%s\n</before>\n<part>\n%s\n</part>\n<after>\n%s\n</after>') % (lang, request, b.name, before, part, after)
         version = b.version
         self.claude_busy = True
-        self.status('✦ Claude is editing %s…' % b.name)
+        ai = self.ai_name()
+        self.status(self.ai('✦ Claude is editing %s…') % b.name)
 
         def done(text, err):
             self.claude_busy = False
             if err:
-                self.status('Claude: %s' % err, error=True)
+                self.status(self.ai('Claude: %s', ai) % err, error=True)
                 return
             m = re.search(r'```[\w+-]*\n(.*?)```', text, re.S)
             code = (m.group(1) if m else text).rstrip('\n')
             if b.version != version:
-                self.status('The file changed while Claude was working — try again', error=True)
+                self.status(self.ai('The file changed while Claude was working — try again', ai), error=True)
                 return
             old_text = b.text()
             new_lines = b.lines[:r1] + code.split('\n') + b.lines[r2 + 1:]
@@ -1712,13 +1712,12 @@ class FeaturesMixin:
 
             def accept():
                 self._apply_lines(b, new_lines, (r1, 0))
-                self.status('Applied Claude\'s edit (Ctrl+Z undoes it)')
-            self.popups.append(DiffPopup('✦ Claude\'s edit — %s' % b.name, old_text, '\n'.join(new_lines), 'current', 'Claude',
+                self.status(self.ai('Applied Claude\'s edit (Ctrl+Z undoes it)', ai))
+            self.popups.append(DiffPopup(self.ai('✦ Claude\'s edit — %s', ai) % b.name, old_text, '\n'.join(new_lines), 'current', ai,
                                          buttons=[('Accept', 'a', accept), ('Reject', 'r', lambda: self.status('Rejected'))]))
-        oneshot(prompt, self.project.root, lambda t, e: self.post(lambda: done(t, e)))
+        self.ai_oneshot(prompt, done)
 
     def claude_commit_message(self, dialog, paths):
-        from .claude import oneshot
         g = getattr(self, 'git', None)
         if not g:
             return
@@ -1736,19 +1735,20 @@ class FeaturesMixin:
                   'then, if useful, a blank line and short bullet points. Match the style of the recent messages. '
                   'Answer with the message only, no quotes, no code fences.\n\nRecent messages:\n%s\n\nFiles:\n%s\n\nDiff:\n%s\n%s') % (
             log, status, diff[:24000], '\n'.join(new_files)[:8000])
-        dialog.error = '✦ Claude is writing the message…'
+        ai = self.ai_name()
+        dialog.error = self.ai('✦ Claude is writing the message…')
 
         def done(text, err):
             if err:
-                dialog.error = 'Claude: %s' % err
+                dialog.error = self.ai('Claude: %s', ai) % err
                 return
             msg = text.strip().strip('`').strip()
             dialog.fields[0].edit.set(msg.split('\n')[0])
             dialog.full_message = msg
             dialog.error = ''
-            dialog.hint = 'Full message from Claude is used (%d lines); edit the first line or press Enter' % len(msg.split('\n'))
+            dialog.hint = self.ai('Full message from Claude is used (%d lines); edit the first line or press Enter', ai) % len(msg.split('\n'))
             self.dirty = True
-        oneshot(prompt, self.project.root, lambda t, e: self.post(lambda: done(t, e)))
+        self.ai_oneshot(prompt, done)
 
     def explain_test_failure(self, target):
         _, cls, name, status, msg, det = target
@@ -1810,7 +1810,7 @@ class FeaturesMixin:
                                            ('Sticky Lines', '', lambda: self.toggle_view_option('sticky')),
                                            ('Markdown Preview', 'Alt+Shift+M', self.toggle_md_preview),
                                            ('Vim Mode', '', self.toggle_vim)])
-        add('View', 'Claude', [('Tests', 'Alt+8', lambda: self.toggle_bottom('Tests')), ('Coverage', '', lambda: self.toggle_bottom('Coverage')),
+        add('View', self.ai_tabs()[-1], [('Tests', 'Alt+8', lambda: self.toggle_bottom('Tests')), ('Coverage', '', lambda: self.toggle_bottom('Coverage')),
                                ('Git', 'Alt+9', lambda: self.toggle_bottom('Git'))])
         add('Navigate', 'Class / File…', [('Search Everywhere…', 'Alt+Shift+N', self.search_everywhere),
                                           ('Find Action…', 'Ctrl+Shift+A', lambda: self.search_everywhere('Actions')),
@@ -1846,9 +1846,9 @@ class FeaturesMixin:
     def menus(self):
         from .i18n import tr, lang
         res = super().menus()
-        if lang() != 'ru':
+        if lang() != 'ru' and self.ai_name() == 'Claude':
             return res
-        return [(tr(title), [(tr(it[0]),) + tuple(it[1:]) if it else it for it in items]) for title, items in res]
+        return [(tr(title), [(self.ai(tr(it[0])),) + tuple(it[1:]) if it else it for it in items]) for title, items in res]
 
     def extra_keys(self):
         return {

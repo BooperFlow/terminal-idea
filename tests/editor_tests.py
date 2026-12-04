@@ -258,7 +258,6 @@ def project_edit_tests():
         {'range': {'start': {'line': 0, 'character': 0}, 'end': {'line': 0, 'character': 2}}, 'newText': '///'}]}}) if os.name != 'nt' else None
     check('language server edits keep the format', os.name == 'nt' or d.read('Use.java').startswith('/// Пока'.encode('cp1251')), d.read('Use.java'))
 
-    a.claude_changes = {}
     before = d.read('Use.java')
     d.write('Use.java', b'rewritten\n')
     a.claude_review_offer({d.path('Use.java'): before})
@@ -1061,11 +1060,229 @@ def toolchain_tests():
     check('the setup program offers the same languages', set(re.findall(r"AddLanguage\(\d, '(\w+)'", setup)) == set(toolchains.LANGUAGES))
 
 
+# ================================================================ AI assistants
+FAKE_OPENCODE = r"""#!%s
+import json, os, sys, time
+args, here = sys.argv[1:], os.getcwd()
+def out(kind, **data):
+    print(json.dumps({'type': kind, 'timestamp': int(time.time() * 1000), 'sessionID': 'ses_1', **data}), flush=True)
+def tool(name, inp, **state):
+    out('tool_use', part={'tool': name, 'state': {'status': 'completed', 'input': inp, **state}})
+def put(name, text):
+    os.makedirs(os.path.dirname(os.path.join(here, name)), exist_ok=True)
+    open(os.path.join(here, name), 'w').write(text)
+if args[:2] == ['session', 'list']:
+    print(json.dumps([{'id': 'ses_9', 'title': 'Old talk', 'updated': 1000, 'directory': here},
+                      {'id': 'ses_8', 'title': 'Elsewhere', 'updated': 1000, 'directory': '/'}]))
+    sys.exit()
+if args[:2] == ['session', 'export']:
+    print(json.dumps({'messages': [{'type': 'user', 'text': 'hi\n\n<ide_instructions>x'}, {'type': 'idle'},
+                                   {'type': 'assistant', 'content': [{'type': 'text', 'text': 'hello'}, {'type': 'tool'}]}]}))
+    sys.exit()
+prompt = sys.stdin.read()
+json.dump({'args': args, 'prompt': prompt, 'config': os.environ.get('OPENCODE_CONFIG_CONTENT', '')}, open(os.environ['FAKE_LOG'], 'w'))
+if prompt.startswith('old version'):
+    sys.exit('Unknown argument: standalone')
+if prompt.startswith('wait'):
+    out('text', part={'text': 'thinking'})
+    time.sleep(60)
+if prompt.startswith('broken'):
+    out('error', error={'type': 'unknown', 'message': 'No model'})
+    sys.exit(1)
+out('step_start', part={})
+if prompt.startswith('edit'):
+    out('text', part={'text': 'Let me look.'})
+    put('a.txt', 'changed\n')
+    tool('edit', {'path': 'a.txt', 'oldString': 'x', 'newString': 'y'})
+    put('new/b.txt', 'b\n')
+    tool('write', {'path': os.path.join(here, 'new', 'b.txt'), 'content': 'b'})
+    if os.path.exists('gone.txt'):
+        os.remove('gone.txt')
+    put('out/c.txt', 'generated\n')
+    tool('patch', {'patchText': '*** Begin Patch\n*** Delete File: gone.txt\n*** Update File: out/c.txt\n*** End Patch'})
+    out('tool_use', part={'tool': 'shell', 'state': {'status': 'error', 'input': {'command': 'rm -rf /'}, 'error': 'Permission denied: shell'}})
+    out('step_finish', part={'cost': 0.5})
+    out('step_start', part={})
+out('text', part={'text': 'Done.'})
+"""
+
+FAKE_CLAUDE = r"""#!%s
+import json, os, sys
+prompt = sys.stdin.read()
+def out(**ev):
+    print(json.dumps(ev), flush=True)
+json.dump({'args': sys.argv[1:], 'prompt': prompt, 'key': os.environ.get('ANTHROPIC_API_KEY')}, open(os.environ['FAKE_LOG'], 'w'))
+out(type='system', subtype='init', session_id='c1')
+out(type='assistant', message={'content': [{'type': 'text', 'text': 'Hello'}]})
+out(type='result', session_id='c1', total_cost_usd=0.1, result='Hello', permission_denials=[{'tool_name': 'Bash', 'tool_input': {'command': 'rm x'}}])
+"""
+
+
+def assistant_tests():
+    from tidea import opencode, updater
+    from tidea.assistant import ai_text
+    old_settings, old_path = dict(updater.settings()), os.environ['PATH']
+
+    def choose(value):
+        updater.save_settings({**updater.settings(), 'assistant': value})
+    d = Dir()
+    d.write('a.txt', 'Привет\r\n'.encode('cp1251'))
+    d.write('gone.txt', b'old\n')
+    d.write('out/c.txt', b'built\n')
+    a = make_app(d.root, ['a.txt'])
+    a.bottom_tab = 'Run'
+    a.resync_terminal = lambda: None
+    labels = lambda: [it[0] for _, items in a.menus() for it in items if it]
+    check('Claude alone is the default', a.ai_tabs() == ('Claude',) and 'Ask Claude…' in labels() and 'OpenCode' not in labels(), a.ai_tabs())
+    a.settings_dialog()
+    dialog = a.popups.pop()
+    field = next(f for f in dialog.fields if f.label.startswith('AI assistant'))
+    next(f for f in dialog.fields if f.label.startswith('Interface language')).choice = 1
+    for i, (value, tabs) in enumerate((('claude', ['Claude']), ('opencode', ['OpenCode']), ('both', ['Claude', 'OpenCode']))):
+        field.choice = i
+        err = dialog.on_ok([f.value for f in dialog.fields])
+        a.popups.clear()
+        check('settings: %s' % value, not err and updater.settings()['assistant'] == value and
+              [t for t in a.visible_bottom_tabs() if t in ('Claude', 'OpenCode')] == tabs, (err, a.visible_bottom_tabs()))
+        if value == 'opencode':
+            check('menus name the chosen assistant', 'Ask OpenCode…' in labels() and not any('Claude' in x for x in labels()), labels())
+    a.show_bottom('OpenCode', focus=True)
+    a.show_bottom('Run')
+    check('the last used assistant answers', a.ai_name() == 'OpenCode')
+    a.show_bottom('OpenCode')
+    choose('claude')
+    a.ai_tab_check()
+    check('the window of a switched off assistant is not left open', a.bottom_tab == 'Claude' and 'Claude' in screen_text(a))
+    check('names of tool windows stay', ai_text('Claude', 'OpenCode') == 'Claude' and ai_text('Claude Code (full screen)', 'OpenCode') == 'OpenCode (full screen)')
+
+    rules = lambda mode: {(r['action'], r['resource']): r['effect'] for r in opencode.mode_config(mode)['agents']['build']['permissions']}
+    check('Ask cannot edit or run commands', rules('ask')[('edit', '*')] == rules('ask')[('shell', '*')] == 'deny' and 'allow' not in rules('ask').values())
+    check('Code runs only development commands', ('edit', '*') not in rules('code') and rules('code')[('shell', '*')] == 'deny' and
+          rules('code')[('shell', 'javac *')] == 'allow' and ('shell', 'rm *') not in rules('code'))
+    check('Full has no limits', opencode.mode_config('full') == {})
+
+    if os.name != 'nt':
+        exe = d.path('../fake-bin/opencode')
+        os.makedirs(os.path.dirname(exe), exist_ok=True)
+        with open(exe, 'w') as f:
+            f.write(FAKE_OPENCODE.replace('%s', sys.executable, 1))
+        os.chmod(exe, 0o755)
+        os.environ['PATH'] = os.path.dirname(exe) + os.pathsep + old_path
+        os.environ['FAKE_LOG'] = log = os.path.join(HOME, 'opencode.json')
+        choose('both')
+        a.show_bottom('OpenCode', focus=True)
+        ch = a.claude_chat()
+
+        def until(test, seconds=15):
+            end = time.time() + seconds
+            while time.time() < end:
+                a.process_queue()
+                if test():
+                    return True
+                time.sleep(0.02)
+            return False
+
+        def sent():
+            with open(log) as f:
+                return json.load(f)
+
+        def ask(text):
+            finished = []
+            real, a.post = a.post, lambda fn: (finished.append(1) if getattr(fn, '__name__', '') == 'done' else None, real(fn))[1]
+            a.claude_send(text)
+            ok = until(lambda: finished and not ch.busy)
+            a.process_queue()
+            a.post = real
+            return ok
+        try:
+            check('OpenCode answers', ask('edit the files'), ch.snapshot())
+            texts = [e[1] for e in ch.snapshot() if e[0] == 'assistant']
+            check('its answer is shown', texts == ['Let me look.', 'Done.'] and ch.session_id == 'ses_1' and ch.cost == 0.5, ch.snapshot())
+            check('a refused command is explained', any('Not allowed in Code mode: shell rm -rf /' in e[1] for e in ch.snapshot()), ch.snapshot())
+            check('the prompt has the context, the run its rules', 'ide_context' in sent()['prompt'] and '--standalone' in sent()['args'] and
+                  '"javac *"' in sent()['config'] and '--auto' not in sent()['args'], sent()['args'])
+            check('changed files are offered for review', a.popups and 'OpenCode changed 3 files' in a.popups[-1].title, [getattr(p, 'title', p) for p in a.popups])
+            review, first = a.claude_pending, a.popups[-1]
+            check('files in build folders cannot be reverted by mistake', d.path('out/c.txt') not in review[2], review[2])
+            d.write('other.txt', b'2\n')
+            a.claude_review_offer({d.path('other.txt'): b'1\n'}, 'Claude')      # the other assistant finishes meanwhile
+            a.popups = [first]
+            press(a, 'Revert All')
+            check('Revert All restores exactly these files', d.read('a.txt') == 'Привет\r\n'.encode('cp1251') and d.read('gone.txt') == b'old\n' and
+                  not os.path.exists(d.path('new/b.txt')) and d.read('other.txt') == b'2\n' and d.read('out/c.txt') == b'generated\n')
+            a.popups.clear()
+            ch.mode = 'full'
+            ask('hello')
+            check('the conversation goes on; Full approves everything', sent()['args'][-3:] == ['--auto', '--session', 'ses_1'] and not sent()['config'], sent())
+            ch.mode = 'code'
+            ask('old version')
+            check('an old OpenCode is explained', any(opencode.UPGRADE_HINT in e[1] for e in ch.snapshot() if e[0] == 'error'), ch.snapshot())
+            ask('broken')
+            check('errors are shown', ch.snapshot()[-1] == ['error', 'No model'], ch.snapshot()[-1])
+            a.claude_send('wait')
+            until(lambda: ch.snapshot()[-1][1] == 'thinking')
+            check('both can work at the same time', ch.busy and not (a.show_bottom('Claude'), a.claude_chat().busy)[1])
+            a.show_bottom('OpenCode')
+            ch.stop()
+            check('Stop', until(lambda: not ch.busy) and ch.snapshot()[-1] == ['info', 'Stopped.'], ch.snapshot()[-1])
+            a.claude_send('wait')
+            until(lambda: ch.snapshot()[-1][1] == 'thinking')
+            ch.new_chat()
+            time.sleep(0.3)
+            check('a new chat starts empty', not ch.busy and ch.session_id is None and ch.snapshot() == [], ch.snapshot())
+            a.claude_sessions_popup()
+            check('conversations of this folder', until(lambda: a.popups) and [i.label for i in a.popups[-1].items] == ['Old talk'])
+            p = a.popups.pop()
+            p.on_select(p.items[0])
+            check('an old conversation is continued', until(lambda: ch.session_id == 'ses_9') and
+                  ch.snapshot()[:2] == [['user', 'hi'], ['assistant', 'hello']], ch.snapshot())
+            ask('hello')
+            check('… in a copy', sent()['args'][-3:] == ['--session', 'ses_9', '--fork'], sent()['args'])
+            got = []
+            a.ai_oneshot('edit', lambda text, err: got.append((text, err)))
+            check('short questions: only the answer, read-only', until(lambda: got) and got == [('Done.', '')] and '"edit"' in sent()['config'], got)
+            got.clear()
+            a.ai_oneshot('broken', lambda text, err: got.append((text, err)))
+            check('short questions: errors', until(lambda: got) and got == [('', 'No model')], got)
+
+            claude = os.path.join(os.path.dirname(exe), 'claude')
+            with open(claude, 'w') as f:
+                f.write(FAKE_CLAUDE.replace('%s', sys.executable, 1))
+            os.chmod(claude, 0o755)
+            a.show_bottom('Claude', focus=True)
+            ch = a.claude_chat()
+            os.environ['ANTHROPIC_API_KEY'] = 'x'
+            ask('hi')
+            del os.environ['ANTHROPIC_API_KEY']
+            check('Claude answers', [e[1] for e in ch.snapshot()][:2] == ['hi', 'Hello'] and 'Not allowed in Code mode: Bash rm x' in ch.snapshot()[2][1] and
+                  sent()['key'] is None and 'acceptEdits' in sent()['args'], (ch.snapshot(), sent()))
+            ask('again')
+            check('Claude continues its conversation', sent()['args'][-2:] == ['--resume', 'c1'], sent()['args'])
+
+            before = opencode.Snapshot(a.project)
+            before.scan()
+            t = time.time()
+            d.write('a.txt', b'typed by the user\n')
+            os.utime(d.path('a.txt'), (t - 5, t - 5))
+            d.write('other.txt', b'changed by the assistant\n')
+            os.utime(d.path('other.txt'), (t + 5, t + 5))
+            before.scan(until=t)
+            check('edits the user makes meanwhile are kept by Revert', before.before(d.path('a.txt')) == b'typed by the user\n' and
+                  before.before(d.path('other.txt')) == b'2\n' and before.before(d.path('x.txt')) is None and
+                  before.before('/etc/hosts') is opencode.UNKNOWN)
+        finally:
+            for c in a.ai_chats.values():
+                c.stop()
+            os.environ['PATH'] = old_path
+    updater.save_settings(old_settings)
+
+
 def main():
     for title, fn in (('Files on disk', format_tests), ('Changes by other programs', conflict_tests), ('Crash recovery', recovery_tests),
                       ('Project-wide edits', project_edit_tests), ('Git and encodings', git_encoding_tests), ('Undo', undo_tests), ('JSON, YAML, TOML, CSS, HTML', markup_tests), ('Vim mode', vim_tests),
                       ('Interactive rebase', rebase_tests), ('Speed', speed_tests), ('Big projects', index_tests), ('Program output and terminal', output_tests), ('Settings', settings_tests), ('Search everywhere', search_tests),
                       ('Assembly', assembly_editor_tests), ('Debugger connections', connection_tests), ('Compilers', toolchain_tests),
+                      ('AI assistants', assistant_tests),
                       ('Russian', lambda: translation_tests.run(check))):
         print(title)
         fn()

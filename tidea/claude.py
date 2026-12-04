@@ -44,11 +44,19 @@ def find_claude():
 
 
 class ClaudeChat:
+    name, product = 'Claude', 'Claude Code'      # OpenCodeChat (opencode.py) is the same chat with another program
+    install_hint = INSTALL_HINT
+    install_short = 'Claude Code was not found: curl -fsSL https://claude.ai/install.sh | bash'
+    about = 'Chat with Claude through your Claude Code login (claude CLI) — no API key needed.'
+    login_hint = 'If you are not logged in, open Claude Code full screen (Alt+Shift+A) and run /login.'
+    find = staticmethod(find_claude)
+
     def __init__(self, app):
         self.app = app
         self.entries = []          # [kind, text]: user / assistant / tool / error / info
         self.lock = threading.Lock()
         self.proc = None
+        self.stopped = False
         self.session_id = None
         self.mode = 'code'
         self.pending_tools = {}    # tool_use id -> (name, file path)
@@ -81,6 +89,7 @@ class ClaudeChat:
 
     def new_chat(self):
         self.stop()
+        self.proc = None           # what the stopped program still says is not part of the new chat
         with self.lock:
             self.entries = []
         self.session_id = None
@@ -88,12 +97,13 @@ class ClaudeChat:
         self.scroll = 0
 
     def attach(self, session):
-        """Continue an existing Claude Code conversation (from the CLI or another window) in this chat."""
+        """Continue an existing conversation (from the CLI or another window) in this chat."""
         self.stop()
+        self.proc = None
         with self.lock:
             self.entries = [[kind, text] for kind, text in session['history'][-16:]]
-            self.entries.append(['info', 'Continuing Claude Code conversation "%s" (%s). Your next message branches it off, '
-                                         'so the original window is not disturbed.' % (session['title'], ago(session['mtime']))])
+            self.entries.append(['info', 'Continuing %s conversation "%s" (%s). Your next message branches it off, '
+                                         'so the original window is not disturbed.' % (self.product, session['title'], ago(session['mtime']))])
         self.session_id = session['id']
         self.fork_next = True
         self.scroll = 0
@@ -103,20 +113,15 @@ class ClaudeChat:
 
     def stop(self):
         if self.busy:
+            self.stopped = True
             kill_tree(self.proc)
+            force = threading.Timer(5, kill_tree, (self.proc, True))
+            force.daemon = True
+            force.start()
             self.add('info', 'Stopped.')
 
-    def send(self, prompt, context, cwd, on_done=None, jdk_home=None):
-        exe = find_claude()
-        if not exe:
-            self.add('error', INSTALL_HINT)
-            return
-        if self.busy:
-            self.add('info', 'Claude is still answering — wait or press Ctrl+C to stop.')
-            return
-        self.add('user', prompt)
-        self.scroll = 0
-        self.preimages = {}
+    # ---------------------------------------------------------------- the program behind the chat
+    def command(self, exe):
         tools = {'ask': READ_TOOLS, 'code': CODE_TOOLS, 'full': FULL_TOOLS}[self.mode]
         cmd = [exe, '-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages',
                '--append-system-prompt', SYSTEM_PROMPT + ' Current mode: %s.' % self.mode.capitalize(),
@@ -127,9 +132,44 @@ class ClaudeChat:
             if self.fork_next:   # never write into a session another Claude Code window may be using
                 cmd.append('--fork-session')
                 self.fork_next = False
-        message = prompt + (('\n\n' + context) if context else '')
+        return cmd
+
+    def environment(self, mode=None):
         env = dict(os.environ)
         env.pop('ANTHROPIC_API_KEY', None)   # use the user's Claude subscription login, not an API key
+        return env
+
+    def fullscreen_args(self, session):
+        return ['--resume', session] if session else []
+
+    def message(self, prompt, context):
+        return prompt + (('\n\n' + context) if context else '')
+
+    def prepare(self, cwd):
+        pass
+
+    def explain(self, errors):
+        return '\n'.join(errors[-6:])
+
+    def load_sessions(self, cwd, show):
+        show(project_sessions(cwd))
+
+    def denied(self, tool, command):
+        self.add('info', 'Not allowed in %s mode: %s %s (Tab switches the mode: Ask → Code → Full)'
+                 % (self.mode.capitalize(), tool, (command or '')[:60]))
+
+    def send(self, prompt, context, cwd, on_done=None, jdk_home=None):
+        exe = self.find()
+        if not exe:
+            self.add('error', self.install_hint)
+            return
+        if self.busy:
+            self.add('info', '%s is still answering — wait or press Ctrl+C to stop.' % self.name)
+            return
+        self.add('user', prompt)
+        self.scroll = 0
+        self.preimages = {}
+        cmd, message, env = self.command(exe), self.message(prompt, context), self.environment()
         if jdk_home:   # `javac` / `java` resolve to the project SDK
             env['JAVA_HOME'] = jdk_home
             env['PATH'] = os.path.join(jdk_home, 'bin') + os.pathsep + env.get('PATH', '')
@@ -137,17 +177,22 @@ class ClaudeChat:
             self.proc = subprocess.Popen(cmd, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                          stderr=subprocess.PIPE, env=env, **popen_group_kwargs())
         except OSError as e:
-            self.add('error', 'Cannot start Claude Code: %s' % e)
+            self.add('error', 'Cannot start %s: %s' % (self.product, e))
             return
-        self.streamed = False
+        self.streamed = self.stopped = False
         proc = self.proc
 
         def feed():
             try:
+                self.prepare(cwd)
                 proc.stdin.write(message.encode('utf-8'))
-                proc.stdin.close()
             except OSError:
                 pass
+            finally:
+                try:
+                    proc.stdin.close()
+                except OSError:
+                    pass
         threading.Thread(target=feed, daemon=True).start()
         threading.Thread(target=self._read, args=(proc, on_done), daemon=True).start()
 
@@ -171,13 +216,14 @@ class ClaudeChat:
             except ValueError:
                 errors.append(line)
                 continue
-            got_result |= self._event(ev)
+            if proc is self.proc:
+                got_result |= self._event(ev)
         proc.wait()
         t.join(timeout=2)
         if not got_result:
-            msg = '\n'.join(errors[-6:]) or 'Claude Code exited with code %s' % proc.returncode
-            if proc.returncode not in (0, -15, 143):
-                self.add('error', msg + '\nIf you are not logged in, open Claude Code full screen (Alt+Shift+A) and run /login.')
+            msg = self.explain(errors) or '%s exited with code %s' % (self.product, proc.returncode)
+            if proc.returncode not in (0, -15, 143) and not self.stopped and proc is self.proc:
+                self.add('error', msg + '\n' + self.login_hint)
         if on_done:
             self.app.post(on_done)
         self.app.wake()
@@ -219,7 +265,7 @@ class ClaudeChat:
                     if block.get('is_error'):
                         continue
                     if name in EDIT_TOOL_NAMES and path:
-                        self.app.post(lambda p=path: self.app.claude_file_changed(p))
+                        self.app.post(lambda p=path: self.app.claude_file_changed(p, self.name))
                     elif name and name.startswith('Bash'):
                         self.app.post(self.app.claude_project_changed)
         elif t == 'result':
@@ -230,9 +276,7 @@ class ClaudeChat:
             elif ev.get('result') and not any(e[0] == 'assistant' for e in self.snapshot()[-3:]):
                 self._append_assistant(ev['result'])
             for d in ev.get('permission_denials') or []:
-                self.add('info', 'Not allowed in %s mode: %s %s (Tab switches the mode: Ask → Code → Full)'
-                         % (self.mode.capitalize(), d.get('tool_name', '?'),
-                            ((d.get('tool_input') or {}).get('command') or '')[:60]))
+                self.denied(d.get('tool_name', '?'), (d.get('tool_input') or {}).get('command'))
             return True
         return False
 

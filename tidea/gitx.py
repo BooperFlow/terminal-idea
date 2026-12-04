@@ -358,7 +358,7 @@ class GitMixin:
                              ok, width=90, buttons=[('✦ Generate message Ctrl+G', 'C-g', lambda d: self.claude_commit_message(d, paths)),
                                                     ('Select changes… Ctrl+T', 'C-t', lambda d: (setattr(d, 'done', True), self.git_select_hunks(paths[0])))],
                              hint=('%d file%s with selected changes only' % (len(partial), '' if len(partial) == 1 else 's')) if partial else
-                             'Ctrl+G: Claude writes the message from the diff')
+                             self.ai('Ctrl+G: Claude writes the message from the diff'))
         self.popups.append(dialog)
 
     def git_identity_dialog(self, then=None):

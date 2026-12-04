@@ -47,7 +47,7 @@ Description: IntelliJ-style IDE for the terminal: Java, Python, C, C++, assembly
  type-aware completion with auto-import, live/postfix templates, quick fixes,
  Generate, Rename, Reformat, run with console input, a debugger (JDI, gdb,
  Python bdb) with breakpoints, stepping, variables and watches, built-in
- terminal, Claude integration, Java 25 compact source files and Karel.
+ terminal, Claude Code and OpenCode, Java 25 compact source files and Karel.
  Uses the system python3 (curses), JDK, gcc/g++ and gdb.
 CONTROL
 

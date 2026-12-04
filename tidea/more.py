@@ -64,7 +64,7 @@ class CommitPopup(Popup):
             self._commit(push=True)
             return True
         if k == 'C-g':
-            self.note = '✦ Claude is writing the message…'
+            self.note = app.ai('✦ Claude is writing the message…')
             app.claude_commit_message(self, [p for _, p in self.items if p in self.checked])
             return True
         if k == 'M-r':
@@ -150,18 +150,18 @@ class CommitPopup(Popup):
             self.done = True
 
     def _review(self):
-        from .claude import oneshot
         g = self.app.git
         paths = [g.rel(p) for _, p in self.items if p in self.checked]
         rc, diff, _ = g.run(['diff', 'HEAD', '--no-color', '--'] + paths)
-        self.note = '✦ Claude is reviewing the changes…'
+        ai = self.app.ai_name()
+        self.note = self.app.ai('✦ Claude is reviewing the changes…')
         prompt = ('Review this diff before it is committed. List real problems only (bugs, missing cases, leftovers like debug '
                   'prints, security issues), each with file and line, then a one-line verdict. Be brief.\n\n' + diff[:40000])
 
         def done(text, err):
             self.note = ''
-            self.app.popups.append(TextViewer('✦ Claude review', (err or text).split('\n'), width=110))
-        oneshot(prompt, self.app.project.root, lambda t, e: self.app.post(lambda: done(t, e)))
+            self.app.popups.append(TextViewer(self.app.ai('✦ Claude review', ai), (err or text).split('\n'), width=110))
+        self.app.ai_oneshot(prompt, done)
 
     def draw(self, app):
         t = app.theme
@@ -339,7 +339,7 @@ class MoreMixin:
         header = ([('Show: ', 'dim', '')] + [(' %s ' % n, 'accent' if m == mode else 'dim', 'b' if m == mode else '')
                                               for m, n in (('all', 'a all'), ('errors', 'e errors'), ('warnings', 'w warnings'),
                                                            ('todo', 't TODO'))] +
-                  [('   Enter go · Alt+Enter fix · c ask Claude · F fix all with Claude', 'dim', '')], None)
+                  [(self.ai('   Enter go · Alt+Enter fix · c ask Claude · F fix all with Claude'), 'dim', '')], None)
         self.lists['Problems'] = [header] + items
 
     def problems_key(self, k):
@@ -1063,8 +1063,8 @@ class MoreMixin:
         att = getattr(ch, 'attachments', [])
         att.append((b.path, r1, r2))
         ch.attachments = att
-        self.show_bottom('Claude', focus=True)
-        self.status('Attached %s:%d-%d to the next Claude message' % (b.name, r1 + 1, r2 + 1))
+        self.show_bottom(ch.name, focus=True)
+        self.status(self.ai('Attached %s:%d-%d to the next Claude message') % (b.name, r1 + 1, r2 + 1))
 
     def claude_context(self):
         ctx = super().claude_context()
@@ -1219,9 +1219,9 @@ class MoreMixin:
             st['tip_index'] = i + 1
             st['tip_day'] = today
             updater.save_settings(st)
-            self.status('💡 ' + TIPS[i])
+            self.status('💡 ' + self.ai(TIPS[i]))
             return
-        items = [ListItem(tip, '', None, 'bulb') for tip in TIPS]
+        items = [ListItem(self.ai(tip), '', None, 'bulb') for tip in TIPS]
         items.append(ListItem('Show a tip in the status bar once a day: %s' % ('on' if st.get('tips', True) else 'off'), '', 'toggle', 'action'))
 
         def pick(it):
@@ -1246,7 +1246,7 @@ class MoreMixin:
                 self.post(lambda: self.status('Tour finished — Help > Tip of the Day shows more tricks'))
                 return
             self.tour_step = step
-            self.post(lambda: self.status('Tour %d/%d: %s' % (step + 1, len(TOUR), TOUR[step][0])))
+            self.post(lambda: self.status('Tour %d/%d: %s' % (step + 1, len(TOUR), self.ai(TOUR[step][0]))))
 
     def terminal_check(self):
         env = os.environ
@@ -1445,7 +1445,7 @@ class MoreWiringMixin:
             return
         h = len(tip.lines) + 2
         x = max(0, min(tip.x, self.W - max(20, tip.w) - 1))
-        label = ' ✦ Why? Ask Claude '
+        label = self.ai(' ✦ Why? Ask Claude ')
         self.put(y + h - 1, x + 2, label, self.theme.attr('accent', 'popup_bg', 'b'))
         msg = tip.lines[0][2:]
         self.click.append((y + h - 1, x + 2, x + 2 + len(label),

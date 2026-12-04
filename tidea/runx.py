@@ -345,7 +345,7 @@ class RunMixin:
         if self.lists.get('Tests'):
             segs = self.lists['Tests'][0][0]
             if segs and segs[-1][1] == 'dim':
-                segs[-1] = (segs[-1][0] + ' · F: rerun failed · H: history · c: ask Claude', 'dim', '')
+                segs[-1] = (segs[-1][0] + self.ai(' · F: rerun failed · H: history · c: ask Claude'), 'dim', '')
 
     def test_history_popup(self):
         path = os.path.join(self.project.cfg_dir, 'test-history.json')

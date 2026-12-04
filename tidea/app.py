@@ -34,6 +34,7 @@ from . import editorx
 from .util import Clipboard, clip, pad, swidth, vcol, col_from_vcol, cw, TAB
 from .widgets import LineEdit, CompletionPopup, ICONS
 from .i18n import tr, trm
+from .assistant import AI_TABS
 
 TOKSTYLE = {
     'keyword': ('keyword', ''), 'string': ('string', ''), 'escape': ('escape', ''), 'number': ('number', ''),
@@ -43,9 +44,9 @@ TOKSTYLE = {
     'self': ('constant', ''), 'builtin': ('builtin', ''),
 }
 BOTTOM_TABS = ['Run', 'Debug', 'Karel', 'Build', 'Tests', 'Coverage', 'Profiler', 'Problems', 'Find', 'TODO', 'Git', 'HTTP', 'Database',
-               'Terminal', 'Claude']
+               'Terminal', 'Claude', 'OpenCode']
 OPTIONAL_TABS = ('Karel', 'Coverage', 'Profiler', 'HTTP', 'Database')
-BOTTOM_ICONS = {'Run': '▶', 'Build': '⚙', 'Problems': '●', 'Find': '⌕', 'TODO': '☑', 'Terminal': '$', 'Claude': '✦', 'Debug': '✱',
+BOTTOM_ICONS = {'Run': '▶', 'Build': '⚙', 'Problems': '●', 'Find': '⌕', 'TODO': '☑', 'Terminal': '$', 'Claude': '✦', 'OpenCode': '◈', 'Debug': '✱',
                 'Git': '⎇', 'Karel': '◆', 'Tests': '✓', 'Coverage': '◔', 'HTTP': '⇄', 'Database': '◇', 'Profiler': '⏱'}
 LINK_RE = re.compile(r'\(([\w$]+\.java):(\d+)\)|^([^\s:]+\.java):(\d+)')
 
@@ -134,7 +135,8 @@ class App(VimMixin, RebaseMixin, OverlayMixin, RemoteMixin, MoreWiringMixin, Mor
         self.list_top = {k: 0 for k in self.lists}
         self.find_title = ''
         self.terminal = None
-        self.claude = None
+        self.ai_chats = {}               # assistant -> its chat
+        self.claude_pending = ('Claude', {}, {})
         self.usage_counts = None
         self.overlay_wait = False       # something drawn is not up to date yet (overlays.py)
         self.completion_due = self.completion_busy = self.jedi_warm = False
@@ -1427,7 +1429,7 @@ class App(VimMixin, RebaseMixin, OverlayMixin, RemoteMixin, MoreWiringMixin, Mor
         elif self.bottom_tab == 'Git':
             btns = [(' ✓ Commit ', self.git_commit_dialog), (' ↑ Push ', self.git_push), (' ↓ Pull ', self.git_pull),
                     (' ⎇ Branches ', self.git_branches), (' ⟳ ', self.git_refresh)]
-        elif self.bottom_tab == 'Claude':
+        elif self.bottom_tab in AI_TABS:
             ch = self.claude_chat()
             from .claude import MODE_LABEL
             btns = [(' Mode: %s ' % MODE_LABEL[ch.mode], self.cycle_claude_mode),
@@ -1435,6 +1437,8 @@ class App(VimMixin, RebaseMixin, OverlayMixin, RemoteMixin, MoreWiringMixin, Mor
                     (' ↗ Full screen ', lambda: self.claude_fullscreen(ch.session_id))]
             if ch.busy:
                 btns.append((' ■ Stop ', ch.stop))
+            if x + sum(swidth(trm(s)) for s, _ in btns) + 5 > x0 + w:      # no room: only the icons
+                btns = [(' %s ' % (MODE_LABEL[ch.mode] if 'Mode' in s else s.split()[0]), cb) for s, cb in btns]
         btns.append((' — ', self.hide_bottom))
         btns = [(trm(s_), cb) for s_, cb in btns]
         bx = x0 + w - sum(swidth(s) for s, _ in btns) - 1
@@ -1449,7 +1453,7 @@ class App(VimMixin, RebaseMixin, OverlayMixin, RemoteMixin, MoreWiringMixin, Mor
             return self.draw_console(body)
         if tab == 'Terminal':
             return self.draw_terminal(body)
-        if tab == 'Claude':
+        if tab in AI_TABS:
             return self.draw_claude(body)
         if tab == 'Debug':
             return self.draw_debug(body)
@@ -1706,7 +1710,7 @@ class App(VimMixin, RebaseMixin, OverlayMixin, RemoteMixin, MoreWiringMixin, Mor
         return None
 
     def draw_claude(self, rect):
-        from .claude import wrap_markdown, find_claude
+        from .claude import wrap_markdown
         t = self.theme
         y0, x0, h, w = rect
         ch = self.claude_chat()
@@ -1718,14 +1722,13 @@ class App(VimMixin, RebaseMixin, OverlayMixin, RemoteMixin, MoreWiringMixin, Mor
         entries = ch.snapshot()
         rows = wrap_markdown(entries, w - 2) if entries else []
         if not entries:
-            exe = find_claude()
-            intro = ['Chat with Claude through your Claude Code login (claude CLI) — no API key needed.',
+            intro = [ch.about,
                      'The open file, caret, selection and compiler errors are sent along with your question.',
                      'Code mode (default): Claude writes and edits project files live, compiles and runs Java.',
                      'Tab switches Ask (read-only) → Code → Full (any shell command, web). Ctrl+Z in a file undoes Claude\'s edit.',
                      'Alt+Enter on an error → "Ask Claude"; Alt+Shift+A opens full-screen Claude Code.',
-                     '' if exe else 'Claude Code was not found: curl -fsSL https://claude.ai/install.sh | bash']
-            rows = [[(' ' + s, 'dim' if i < 5 else 'red')] for i, s in enumerate(intro) if s]
+                     '' if ch.find() else ch.install_short]
+            rows = [[(' ' + (self.ai(s) if 0 < i < 5 else s), 'dim' if i < 5 else 'red')] for i, s in enumerate(intro) if s]
         body_h = h - 2
         maxscroll = max(0, len(rows) - body_h)
         ch.scroll = max(0, min(ch.scroll, maxscroll))
@@ -1748,7 +1751,7 @@ class App(VimMixin, RebaseMixin, OverlayMixin, RemoteMixin, MoreWiringMixin, Mor
         self.put(iy - 1, x0, '─' * w, t.attr('border', 'panel_bg'))
         focused = self.focus == 'bottom'
         if ch.busy:
-            prompt = ' %s Claude is answering…  Ctrl+C stops ' % '⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏'[self.spinner % 10]
+            prompt = ' %s %s is answering…  Ctrl+C stops ' % ('⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏'[self.spinner % 10], ch.name)
             self.put(iy, x0, prompt, t.attr('accent', 'panel_bg'))
             return None
         label = ' ✦ %s › ' % ch.mode.capitalize()
@@ -1766,7 +1769,7 @@ class App(VimMixin, RebaseMixin, OverlayMixin, RemoteMixin, MoreWiringMixin, Mor
             self.put(iy, ix, shown, t.attr('bright', 'panel_bg'))
             return (iy, ix + swidth(before)) if focused else None
         ctx = self.claude_context_label()
-        verb = 'Ask about your code' if ch.mode == 'ask' else 'Tell Claude what to code or change'
+        verb = 'Ask about your code' if ch.mode == 'ask' else 'Tell %s what to code or change' % ch.name
         hint = '%s%s · Enter send · Tab mode · wheel/PgUp/PgDn scroll' % (verb, ' (' + ctx + ')' if ctx else '')
         self.put(iy, ix, clip(hint, avail), t.attr('dim', 'panel_bg', 'i'))
         return (iy, ix) if focused else None
@@ -1900,7 +1903,7 @@ class App(VimMixin, RebaseMixin, OverlayMixin, RemoteMixin, MoreWiringMixin, Mor
         # left: buttons for tool windows + message
         x = 1
         if not self.bottom_visible:
-            for name in ('Run', 'Problems', 'Terminal', 'Claude'):
+            for name in ('Run', 'Problems', 'Terminal') + self.ai_tabs():
                 s = '%s %s' % (BOTTOM_ICONS[name], tr(name))
                 self.put(y, x, s, t.attr('dim', 'status_bg'))
                 self.click.append((y, x, x + swidth(s), lambda n=name: self.show_bottom(n, focus=True)))
@@ -1995,7 +1998,7 @@ class App(VimMixin, RebaseMixin, OverlayMixin, RemoteMixin, MoreWiringMixin, Mor
             'M-F12': lambda: self.toggle_bottom('Terminal'), 'M-t': lambda: self.toggle_bottom('Terminal'),
             'M-0': lambda: self.toggle_bottom('Build'), 'M-3': lambda: self.toggle_bottom('Find'),
             'M-2': lambda: self.toggle_bottom('TODO'),
-            'M-a': lambda: self.toggle_bottom('Claude'), 'M-S-a': self.claude_fullscreen,
+            'M-a': lambda: self.toggle_bottom(self.ai_name()), 'M-S-a': self.claude_fullscreen,
             'M-\\': self.split_swap, 'C-M-\\': self.split_editor,
             'M-S-Left': lambda: self.move_tab(self.cur, self.cur - 1), 'M-S-Right': lambda: self.move_tab(self.cur, self.cur + 1),
             'M-9': lambda: self.toggle_bottom('Git'), 'C-M-k': self.run_karel, 'C-M-r': lambda: self.run_tests(),
@@ -2031,6 +2034,8 @@ class App(VimMixin, RebaseMixin, OverlayMixin, RemoteMixin, MoreWiringMixin, Mor
     def visible_bottom_tabs(self):
         tabs = []
         for name in BOTTOM_TABS:
+            if name in AI_TABS and name not in self.ai_tabs():
+                continue
             if name in OPTIONAL_TABS and name != self.bottom_tab:
                 if name == 'Karel' and not getattr(self, 'karel_frames', None):
                     continue
@@ -2364,7 +2369,7 @@ class App(VimMixin, RebaseMixin, OverlayMixin, RemoteMixin, MoreWiringMixin, Mor
                     self.terminal.write(key * min(abs(d), 3))
                 else:
                     self.terminal.scroll = max(0, self.terminal.scroll - d)
-            elif self.bottom_tab == 'Claude':
+            elif self.bottom_tab in AI_TABS:
                 ch = self.claude_chat()
                 ch.scroll = max(0, ch.scroll - d)     # clamped to the history length when drawn
             elif self.bottom_tab == 'Karel':

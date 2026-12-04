@@ -21,6 +21,8 @@ def literals(n):
         return [n.value] if isinstance(n.value, str) else []
     if isinstance(n, ast.BinOp) and isinstance(n.op, ast.Mod):
         return literals(n.left)
+    if isinstance(n, ast.Call) and getattr(n.func, 'attr', '') == 'ai':      # the text of an assistant
+        return literals(n.args[0])
     if isinstance(n, ast.IfExp):
         return literals(n.body) + literals(n.orelse)
     if isinstance(n, ast.BoolOp):
