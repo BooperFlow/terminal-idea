@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.11.0
 - **Debug one test**: Shift+F9 with the caret in a test, or D in the Tests window (JUnit, Maven, Gradle, pytest, cargo, go test, Node.js).
 - **The debugger works in containers**; gdb is installed there on request. Maven and Gradle libraries are available in them.
 - **Projects over SSH** are built and tested on the server, and Stop ends the program there.
