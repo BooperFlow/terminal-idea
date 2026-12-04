@@ -14,7 +14,7 @@ import threading
 import time
 from urllib.parse import quote, unquote, urlparse
 
-from .debugger import DebugError, Frame, JavaBackend, in_container
+from .debugger import DebugError, Frame, JavaBackend, elsewhere
 from .javatools import RunSession
 from .osdep import WINDOWS, kill_tree, popen_group_kwargs
 
@@ -120,7 +120,7 @@ def url_path(url):
     p = unquote(urlparse(url).path)
     if WINDOWS and len(p) > 2 and p[0] == '/' and p[2] == ':':
         p = p[1:]
-    return os.path.realpath(p)
+    return p
 
 
 def _short(v):
@@ -163,14 +163,14 @@ class NodeBackend:
             if m:
                 threading.Thread(target=self._attach, args=(m.group(1),), daemon=True).start()
         self.program = RunSession(self.app, cmd, cwd, console, on_exit, env=env, on_text=hook)
-        self.program.remote_ok = in_container(self.app)
+        self.program.remote_ok = elsewhere(self.app)
         self.program.start()
         return self.program
 
     def _attach(self, url):
         try:
             sock = None
-            if in_container(self.app):
+            if elsewhere(self.app):
                 from .debugplace import node_socket
                 sock = node_socket(self.app, urlparse(url).port)
             self.ws = WebSocket(url, sock=sock)
@@ -231,7 +231,7 @@ class NodeBackend:
             # the script has finished: Node waits for the debugger to disconnect before it exits
             threading.Thread(target=self.ws.close, daemon=True).start()
         elif method == 'Debugger.scriptParsed':
-            path = url_path(p.get('url', ''))
+            path = self.app.here(url_path(p.get('url', '')))
             if path:
                 self.scripts[p['scriptId']] = path
         elif method == 'Debugger.paused':
@@ -244,7 +244,7 @@ class NodeBackend:
             self.started = True
             top = self.frames_raw[0] if self.frames_raw else {}
             loc = top.get('location', {})
-            path = self.scripts.get(loc.get('scriptId')) or url_path(top.get('url', ''))
+            path = self.scripts.get(loc.get('scriptId')) or self.app.here(url_path(top.get('url', '')))
             kind = 'breakpoint' if p.get('hitBreakpoints') else ('exception' if reason in ('exception', 'promiseRejection') else 'step')
             desc = ''
             if kind == 'exception':
@@ -261,7 +261,8 @@ class NodeBackend:
         self.remove_breakpoint(path, row)
         try:
             # match by folder + file name: the inspector's URL may spell the path differently (Windows short names, case)
-            pattern = '(^|/)' + _js_escape(os.path.basename(os.path.dirname(path))) + '/' + _js_escape(os.path.basename(path)) + '$'
+            folder, name = os.path.split(self.app.there(path))
+            pattern = '(^|/)' + _js_escape(os.path.basename(folder)) + '/' + _js_escape(name) + '$'
             r = self._req('Debugger.setBreakpointByUrl', lineNumber=row, urlRegex=pattern, condition=cond or '')
             self.bp_ids[(path, row)] = r.get('breakpointId')
             self.session.on_bp_state(path, row, 'verified' if r.get('locations') else 'pending')
@@ -296,7 +297,7 @@ class NodeBackend:
         res = []
         for i, f in enumerate(self.frames_raw):
             loc = f.get('location', {})
-            path = self.scripts.get(loc.get('scriptId')) or url_path(f.get('url', ''))
+            path = self.scripts.get(loc.get('scriptId')) or self.app.here(url_path(f.get('url', '')))
             line = loc.get('lineNumber', 0) + 1
             res.append(Frame(i, '%s:%d, %s' % (f.get('functionName') or '(anonymous)', line, os.path.basename(path or '?')), path, line))
         return res
@@ -716,10 +717,10 @@ class DebugMixin:
                                                        kotlin_main_class(src)] + shlex.split(rc.get('args', ''))
                 cwd, env = self.rc_cwd(rc, os.path.dirname(src)), self.rc_env(rc)
                 backend = KotlinBackend(self, rc)
-            elif lang == 'go' and not self.container and delve():
+            elif lang == 'go' and not self.debug_elsewhere() and delve():
                 cmd, cwd, env = self.program_command(rc)
                 backend = DapBackend(self, rc, 'dlv', delve(), ('go',))
-            elif lang in ('c', 'cpp', 'rust', 'go', 'asm') and not self.container and not shutil.which('gdb') and lldb_dap():
+            elif lang in ('c', 'cpp', 'rust', 'go', 'asm') and not self.debug_elsewhere() and not shutil.which('gdb') and lldb_dap():
                 cmd, cwd, env = self.program_command(rc)
                 backend = DapBackend(self, rc, 'lldb', lldb_dap(), ('c', 'cpp', 'rust', 'go', 'asm'))
         except (RuntimeError, ValueError) as e:

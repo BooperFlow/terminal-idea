@@ -879,6 +879,405 @@ def settings_tests():
     check('settings: no file', updater.settings()['update_mode'] == 'ask')
 
 
+def project_panel_tests():
+    from tidea import term
+    d = Dir()
+    for n in 'abcdef':
+        d.write(n + '.txt', b'text\n')
+    a = make_app(d.root, [n + '.txt' for n in 'abcdef'])
+
+    def click(y, x, state=term.BUTTON1_PRESSED):
+        a.handle_mouse(term.Mouse(x, y, state))
+        a.handle_mouse(term.Mouse(x, y, term.BUTTON1_RELEASED))
+    for width in range(16, 40):                       # any of them can put a tab's × under the button
+        a.show_project, a.project_w, a.focus = True, width, 'editor'
+        screen_text(a)
+        y, x, h, w = a.r_project
+        click(y, x + w - 2)
+        screen_text(a)
+        hidden = not a.show_project and not a.r_project[3]
+        click(y, x + w - 2, term.BUTTON1_DOUBLE_CLICKED)
+        if not hidden or len(a.buffers) != 6 or a.focus != 'editor':
+            break
+    check('project panel: the button hides it, a double click closes no file', hidden and len(a.buffers) == 6 and a.focus == 'editor', width)
+    row = screen_text(a).split('\n')[1]
+    check('project panel: a button in the toolbar brings it back', '» Project' in row, row)
+    click(1, row.index('»'))
+    row = screen_text(a).split('\n')[1]
+    check('project panel: shown again', a.r_project[3] and a.focus == 'project' and '»' not in row, row)
+    a.handle_key('M-1')
+    check('project panel: Alt+1 hides it', not a.show_project and a.focus == 'editor')
+    for w in range(30, 141):
+        a.term.w = w
+        screen_text(a)
+
+
+def move_tests():
+    """Files are moved, renamed and copied; afterwards the programs must still compile and say the same."""
+    import ast
+    from tidea import javatools
+
+    def java(a, d, main):
+        out = os.path.join(tempfile.mkdtemp(dir=HOME))
+        files = [os.path.join(p, f) for p, _, fs in os.walk(d.path('src')) for f in fs if f.endswith('.java')]
+        r = subprocess.run(['javac', '-d', out] + files, capture_output=True, text=True)
+        return r.stderr if r.returncode else subprocess.run(['java', '-cp', out, main], capture_output=True, text=True).stdout
+
+    def project():
+        d = Dir()
+        d.write('src/app/Main.java', b'package app;\n\nimport app.model.*;\nimport app.util.Text;\nimport static app.util.Text.up;\n\npublic class Main {\n'
+                b'    public static void main(String[] a) {\n        // Item and Helper\n        System.out.println(up(new Item("x").name) + new Helper().id() + app.util.Text.N + Kind.ONE);\n    }\n}\n')
+        d.write('src/app/Helper.java', b'package app;\n\npublic class Helper {\n    public int id() { return app.util.Text.N; }\n}\n')
+        d.write('src/app/model/Item.java', b'package app.model;\n\npublic class Item {\n    public final String name;\n    public Kind kind = Kind.ONE;\n    public Item(String n) { name = n; }\n}\n')
+        d.write('src/app/model/Kind.java', b'package app.model;\n\npublic enum Kind { ONE, TWO }\n')
+        d.write('src/app/util/Text.java', b'package app.util;\n\npublic class Text {\n    public static final int N = 7;\n    public static String up(String s) { return s.toUpperCase(); }\n}\n')
+        return d
+    steps = [('one class of a package imported with a star', 'src/app/model/Kind.java', 'src/app/util/Kind.java', 'app.Main'),
+             ('a class used without an import', 'src/app/Helper.java', 'src/app/model/Helper.java', 'app.Main'),
+             ('the class with main', 'src/app/Main.java', 'src/Main.java', 'Main'),
+             ('a class with static imports', 'src/app/util/Text.java', 'src/other/deep/Text.java', 'app.Main'),
+             ('into the package that uses it', 'src/app/util/Text.java', 'src/app/Text.java', 'app.Main'),
+             ('a package', 'src/app/model', 'src/lib/model', 'app.Main'),
+             ('a renamed package', 'src/app', 'src/shop', 'shop.Main')]
+    if shutil.which('javac'):
+        for title, src, dst, main in steps:
+            d = project()
+            a = make_app(d.root, ['src/app/Main.java'])
+            error = a.move_file(d.path(src), d.path(dst))
+            out = java(a, d, main)
+            check('moving Java: ' + title, not error and out == 'X77ONE\n', error or out)
+        d = project()
+        a = make_app(d.root)
+        for src, dst in (('src/app/Helper.java', 'src/z/Helper.java'), ('src/z/Helper.java', 'src/app/util/Helper.java'), ('src/app/util', 'src/u'),
+                         ('src/u/Helper.java', 'src/app/Helper.java'), ('src/app/model/Item.java', 'src/u/Item.java')):
+            a.move_file(d.path(src), d.path(dst))
+        out = java(a, d, 'app.Main')
+        check('moving Java: many times', out == 'X77ONE\n', out)
+        d = project()
+        a = make_app(d.root)
+        a.copy_file(d.path('src/app/Helper.java'), d.path('src/app/Helper2.java'))
+        a.copy_file(d.path('src/app/model/Item.java'), d.path('src/app/util/Item.java'))
+        a.copy_file(d.path('src/app'), d.path('src/copy'))
+        out = java(a, d, 'app.Main') + java(a, d, 'copy.Main')
+        check('copying Java: classes and packages', out == 'X77ONE\n' * 2 and 'class Helper2' in d.read('src/app/Helper2.java').decode(), out)
+        check('copying Java: the copy uses its own classes', b'import copy.util.Text;' in d.read('src/copy/Main.java'), d.read('src/copy/Main.java'))
+
+    def python(d, *cmd):
+        r = subprocess.run([sys.executable] + list(cmd), cwd=d.root, capture_output=True, text=True, env=dict(os.environ, PYTHONDONTWRITEBYTECODE='1'))
+        return r.stdout + r.stderr[-300:]
+
+    def py_project():
+        d = Dir()
+        d.write('main.py', 'import tools.text\nimport helper, os\nfrom tools import text as t, \\\n    num\nfrom tools.num import (\n    one,  # the first\n    two,\n)\n'
+                'é = "helper"; print(é, tools.text.up("я"), t.up("b"), num.one(), one(), two(), helper.h())\n'.encode())
+        d.write('helper.py', b'from tools import num\ndef h():\n    from tools.text import up\n    return up("h") + str(num.one())\n')
+        d.write('tools/__init__.py', b'')
+        d.write('tools/text.py', b'from . import num\nfrom .num import one\ndef up(s):\n    return s.upper() + str(one())\n')
+        d.write('tools/num.py', b'def one():\n    return 1\ndef two():\n    return 2\n')
+        return d
+    want = 'helper Я1 B1 1 1 2 H11\n'
+    for title, src, dst in (('a module of a package', 'tools/num.py', 'tools/math/num.py'), ('out of the package', 'tools/text.py', 'text.py'),
+                            ('into a package', 'helper.py', 'tools/helper.py'), ('a package', 'tools', 'lib/tools'), ('a renamed package', 'tools', 'kit'),
+                            ('a renamed module', 'tools/num.py', 'tools/number.py'), ('nothing depends on it', 'main.py', 'main2.py')):
+        d = py_project()
+        a = make_app(d.root, ['main.py'])
+        error = a.move_file(d.path(src), d.path(dst))
+        out = python(d, 'main2.py' if src == 'main.py' else 'main.py')
+        check('moving Python: ' + title, not error and out == want, (error, out, d.read('main2.py' if src == 'main.py' else 'main.py').decode()))
+    d = py_project()
+    a = make_app(d.root)
+    d.write('main.py', d.read('main.py') + b'if __name__ == "__main__":\n    pass\n')
+    a.move_file(d.path('main.py'), d.path('bin/main.py'))
+    check('moving Python: what cannot be imported is reported', a.status_err and 'main.py' in a.status_text, a.status_text)
+
+    node = shutil.which('node')
+    for title, src, dst in (('a module', 'lib/b.mjs', 'x/y/b.mjs'), ('a folder', 'lib', 'x/lib'), ('the program', 'a.mjs', 'x/a.mjs'), ('the index', 'lib/index.js', 'index.js')):
+        d = Dir()
+        d.write('a.mjs', b"import {b} from './lib/b.mjs'\nimport { createRequire } from 'module'\nconst require = createRequire(import.meta.url)\nconsole.log(b, require('./lib'), './lib/b.mjs')\n")
+        d.write('lib/b.mjs', b'import {c} from "./c.mjs"\nexport const b = 1 + c\n')
+        d.write('lib/c.mjs', b'export const c = 2\n')
+        d.write('lib/index.js', b'module.exports = 5\n')
+        a = make_app(d.root)
+        error = a.move_file(d.path(src), d.path(dst))
+        if node:
+            r = subprocess.run([node, dst if src == 'a.mjs' else 'a.mjs'], cwd=d.root, capture_output=True, text=True)
+            check('moving JavaScript: ' + title, not error and r.stdout == '3 5 ./lib/b.mjs\n', r.stdout + r.stderr)
+    d = Dir()
+    d.write('a.ts', b"import {b} from './b.js'\nimport x from './x'\nimport y from 'b'\n")
+    d.write('b.ts', b'')
+    d.write('x/index.ts', b'')
+    make_app(d.root).move_file(d.path('a.ts'), d.path('q/a.ts'))
+    check('moving TypeScript: endings stay as written', d.read('q/a.ts') == b"import {b} from '../b.js'\nimport x from '../x'\nimport y from 'b'\n", d.read('q/a.ts'))
+    d = Dir()
+    d.write('a.c', b'#include <stdio.h>\n#include "inc/b.h"\n')
+    d.write('inc/b.h', b'#include "c.h"\n')
+    d.write('inc/c.h', b'')
+    a = make_app(d.root, ['a.c', 'inc/b.h'])
+    a.breakpoints[d.path('inc/b.h')] = {0: ''}
+    a.buffers[1].insert('// new\n')
+    a.move_file(d.path('inc/b.h'), d.path('b.h'))
+    check('moving C: includes', d.read('a.c') == b'#include <stdio.h>\n#include "b.h"\n' and d.read('b.h').endswith(b'#include "inc/c.h"\n'), d.read('b.h'))
+    check('moving: tabs, unsaved text and breakpoints go with the file', a.buffers[1].path == d.path('b.h') and b'// new' in d.read('b.h') and
+          d.path('b.h') in a.breakpoints and not a.buffers[1].modified)
+
+    # ---------------------------------------------------------------- keys, limits
+    d = Dir()
+    d.write('a/x.txt', b'1\r\n')
+    d.write('b/y.txt', b'2\n')
+    a = make_app(d.root)
+    a.focus = 'project'
+
+    def at(name):
+        a.select_path(d.path(name))
+        a.focus = 'project'
+        screen_text(a)
+    at('a/x.txt')
+    keys(a, 'C-c')
+    at('b')
+    keys(a, 'C-v')
+    check('tree: Ctrl+C and Ctrl+V', d.read('b/x.txt') == b'1\r\n' and d.read('a/x.txt') == b'1\r\n')
+    at('b')
+    keys(a, 'C-v')
+    check('tree: a taken name asks for another', a.popups and a.popups[-1].fields[0].edit.text == 'x2.txt')
+    keys(a, 'Enter')
+    check('tree: the second copy', os.path.exists(d.path('b/x2.txt')))
+    at('b/y.txt')
+    keys(a, 'C-x')
+    at('a')
+    keys(a, 'C-v')
+    check('tree: Ctrl+X moves', os.path.exists(d.path('a/y.txt')) and not os.path.exists(d.path('b/y.txt')))
+    keys(a, 'C-v')
+    check('tree: cut files are pasted once', a.status_text.startswith('Nothing to paste'), a.status_text)
+    check('tree: a folder does not go into itself', a.move_file(d.path('a'), d.path('a/b/a')) and a.copy_file(d.path('a'), d.path('a/a')) and os.path.exists(d.path('a/y.txt')))
+    check('tree: nothing is overwritten', a.move_file(d.path('a/x.txt'), d.path('b/x.txt')) == 'Already exists')
+    a.move_dialog(d.path('a/x.txt'))
+    a.popups[-1].fields[0].edit.text = '../..'
+    keys(a, 'Enter')
+    check('tree: moving out of the project is refused', os.path.exists(d.path('a/x.txt')) and a.popups)
+
+    # ---------------------------------------------------------------- the tree follows the editor
+    from tidea import updater
+    d = Dir()
+    d.write('deep/er/a.txt', b'')
+    d.write('b.txt', b'')
+    a = make_app(d.root, ['b.txt', 'deep/er/a.txt'])
+    screen_text(a)
+    check('tree: follows the editor', a.tree_nodes[a.tree_sel].path == d.path('deep/er/a.txt'))
+    a.tree_sel = 0
+    screen_text(a)
+    check('tree: only when the file changes', a.tree_sel == 0)
+    updater.save_settings(dict(updater.settings(), tree_follow=False))
+    a.switch_tab(0)
+    screen_text(a)
+    check('tree: following can be turned off', a.tree_sel == 0)
+    updater.save_settings({k: v for k, v in updater.settings().items() if k != 'tree_follow'})
+
+    # ---------------------------------------------------------------- colours of Git
+    def git(*args):
+        subprocess.run(['git', '-c', 'user.name=t', '-c', 'user.email=t@t'] + list(args), cwd=d.root, capture_output=True, check=True)
+    d = Dir()
+    for n in ('same.txt', 'sub/changed.txt', 'old name.txt'):
+        d.write(n, b'text of %s\n' % n.encode() * 5)
+    git('init', '-q')
+    git('add', '.')
+    git('commit', '-qm', 'one')
+    d.write('sub/changed.txt', b'2\n')
+    d.write('новый.txt', b'2\n')
+    git('mv', 'old name.txt', 'new name.txt')
+    a = make_app(d.root)
+    a.git.__init__(d.root)
+    a.periodic()
+    pump(a, lambda: a.tree_git, 10)
+    names = {os.path.relpath(p, d.root): c for p, c in a.tree_git.items()}
+    check('tree: colours of Git', names.get('sub') == names.get(os.path.join('sub', 'changed.txt')) == names.get('new name.txt') == 'blue' and names.get('новый.txt') == 'green' and
+          'same.txt' not in names, names)
+
+
+def editorconfig_tests():
+    from tidea import editorconfig as ec
+    import re as _re
+
+    def hit(glob, path):
+        return bool(_re.fullmatch(ec.to_regex(glob), path))
+    cases = [('*.py', 'a.py', 1), ('*.py', 'a/b.py', 0), ('**.py', 'a/b.py', 1), ('a/**/b', 'a/b', 1), ('a/**/b', 'a/x/y/b', 1), ('*.{js,ts}', 'x.ts', 1), ('*.{js,ts}', 'x.py', 0),
+             ('{a,b{c,d}}.x', 'bd.x', 1), ('[!a]b', 'cb', 1), ('[!a]b', 'ab', 0), ('f{1..3}', 'f2', 1), ('f{1..3}', 'f4', 0), ('{single}.x', '{single}.x', 1), ('a?c', 'abc', 1),
+             ('[ab', '[ab', 1), ('a.b', 'axb', 0), ('{Makefile,*.mk}', 'x.mk', 1), ('a\\*b', 'a*b', 1), ('{a,b', '{a,b', 1)]
+    bad = [c for c in cases if hit(c[0], c[1]) != bool(c[2])]
+    check('.editorconfig: patterns', not bad, bad)
+    for glob in ('[', '[]', '[!]', '{', '}', '{{', '{,}', '***', '\\', '[a-', '[z-a]', '{3..1}', '{1..999999999}', '[[:alpha:]]', ']['):
+        ec.parse('[%s]\na=b\n' % glob)
+    d = Dir()
+    d.write('.editorconfig', b'root = true\n[*]\nindent_style = space\nindent_size = 4\ninsert_final_newline = true\ntrim_trailing_whitespace = true\n'
+            b'[*.js]\nindent_size = 2 ; two\n[*.{go,tsv}]\nindent_style = tab\n[sub/**]\nindent_size = 3\n[*.md]\ntrim_trailing_whitespace = false\n[*.bat]\nend_of_line = crlf\n')
+    d.write('sub/.editorconfig', b'[x.js]\nindent_size = 8\n')
+    for name, unit in (('a.js', '  '), ('a.py', '    '), ('a.go', '\t'), ('sub/a.js', '   '), ('sub/x.js', ' ' * 8), ('sub/deep/a.c', '   ')):
+        got = Buffer(d.write(name, b'x\n')).indent
+        check('.editorconfig: indentation of ' + name, got == unit, got)
+    a = make_app(d.root, ['a.js'])
+    b = a.buf
+    b.lines = ['if (x) ', '']
+    b.row, b.col = 0, 7
+    typed(a, '{')
+    keys(a, 'Enter')
+    typed(a, 'a();  ')
+    keys(a, 'Up', 'End', 'C-s')
+    check('.editorconfig: typing and saving', d.read('a.js') == b'if (x) {\n  a();\n}\n', d.read('a.js'))
+    d.write('b.py', b'x = 1   \ny = 2   ')
+    b = a.open_file(d.path('b.py')) or a.buf
+    b.move_to(1, 8)
+    b.snapshot()
+    b.lines[0] = 'x = 3   '
+    b.changed(0)
+    a.save_all()
+    check('.editorconfig: the line with the caret keeps its spaces', d.read('b.py') == b'x = 3\ny = 2   \n', d.read('b.py'))
+    a.edit('undo')
+    check('.editorconfig: undo after that', b.lines[0] == 'x = 1   ' or b.lines[0] == 'x = 1', b.lines)
+    a.edit('redo')
+    check('.editorconfig: and redo', b.text() == 'x = 3\ny = 2   \n', b.lines)
+    ec.create(d.path('n.bat'), 'a\nb\n')
+    ec.create(d.path('n.go'), 'f() {\n    x\n        y\n}\n')
+    check('.editorconfig: new files', d.read('n.bat') == b'a\r\nb\r\n' and d.read('n.go') == b'f() {\n\tx\n\t\ty\n}\n', (d.read('n.bat'), d.read('n.go')))
+
+    # ---------------------------------------------------------------- without the file: like the rest of the text
+    d = Dir()
+    d.write('two.js', b'function f() {\n  if (a) {\n    b()\n  }\n}\n')
+    d.write('Makefile', b'all:\n')
+    d.write('a.go', b'package main\n')
+    d.write('t.java', b'class A {\n\tint x;\n\t/**\n\t * d\n\t */\n\tvoid f() {\n\t}\n}\n')
+    d.write('four.py', b'def f(a,\n      b):\n    if a:\n        return 1\n')
+    d.write('new.py', b'')
+    d.write('k.yml', b'a:\n')
+    got = [Buffer.load(d.path(n)).indent for n in ('two.js', 'Makefile', 'a.go', 't.java', 'four.py', 'new.py', 'k.yml')]
+    check('indentation: found in the text', got == ['  ', '\t', '\t', '\t', '    ', '    ', '  '], got)
+    a = make_app(d.root, ['Makefile'])
+    keys(a, 'Down', 'Tab')
+    check('indentation: Tab in a Makefile', a.buf.lines[1] == '\t', a.buf.lines)
+    b = Buffer.load(d.path('t.java'))
+    b.move_to(5, 0)
+    b.lines.insert(5, '\t\t')
+    b.move_to(5, 2)
+    b.backspace()
+    check('indentation: Backspace takes one tab', b.lines[5] == '\t', b.lines[5])
+    for unit, name in (('  ', 'two.js'), ('    ', 'four.py'), ('\t', 't.java')):
+        b = Buffer.load(d.path(name))
+        old = list(b.lines)
+        b.select_all()
+        b.indent_lines(1)
+        more = all(l == unit + o for l, o in zip(b.lines, old) if o)
+        b.indent_lines(-1)
+        check('indentation: there and back, ' + name, more and b.lines == old, b.lines)
+
+
+def clone_tests():
+    from tidea.gitx import clone_url
+    check('clone: addresses', [clone_url(x) for x in ('a/b', 'git clone https://x.y/z.git', '--upload-pack=x', 'two words', '', 'git@github.com:a/b.git')] ==
+          ['https://github.com/a/b', 'https://x.y/z.git', None, None, None, 'git@github.com:a/b.git'])
+    d = Dir()
+    d.write('origin/a.txt', b'1\n')
+    for args in (['init', '-q'], ['add', '.'], ['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'one']):
+        subprocess.run(['git'] + args, cwd=d.path('origin'), check=True, capture_output=True)
+    a = make_app(d.root)
+    a.term.suspend = a.term.resume = a.resync_terminal = lambda: None
+    a.clone_dialog()
+    a.popups[-1].fields[0].edit.text = d.path('origin')
+    a.popups[-1].fields[1].edit.text = d.path('copies')
+    keys(a, 'Enter')
+    a.process_queue()
+    check('clone: the copy is opened', a.project.root == d.path('copies/origin') and os.path.exists(d.path('copies/origin/a.txt')), a.project.root)
+    a.clone_dialog()
+    a.popups[-1].fields[0].edit.text = d.path('origin')
+    a.popups[-1].fields[1].edit.text = d.path('copies')
+    keys(a, 'Enter')
+    check('clone: a folder with files stays', a.popups and 'already exists' in a.popups[-1].error, a.popups)
+    a.stop_services()
+
+
+def database_tests():
+    """The clients of the servers are stand-ins that answer like the real ones."""
+    from tidea import tools
+    if os.name == 'nt':
+        return
+    bins, d = Dir(), Dir()
+    fake = """#!%s
+import os, sys
+sql = ' '.join(sys.argv)
+open(sys.argv[0] + '.log', 'a').write(os.environ.get('MYSQL_PWD', '') + ' ' + sql + '\\n')
+for key, answer in %r:
+    if key in sql:
+        if key == 'BAD':
+            sys.exit(answer)
+        sys.stdout.write(answer)
+        break
+"""
+    xml = '<?xml version="1.0"?>\n<resultset statement="x" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">%s</resultset>'
+    os.chmod(bins.write('mysql', (fake % (sys.executable, [
+        ('table_name', xml % '<row><field name="n">my`table</field><field name="t">BASE TABLE</field></row>'), ('INSERT', xml % '<row><field name="rows affected">2</field></row>'),
+        ('CREATE', ''), ('EMPTY', xml % ''), ('BAD', 'ERROR 1064 (42000): syntax'), ('', xml % '<row><field name="a">1 &lt; 2\x01</field><field name="b" xsi:nil="true" /></row>')])).encode()), 0o755)
+    os.chmod(bins.write('psql', (fake % (sys.executable, [('INSERT', 'INSERT 0 1\n'), ('EMPTY', 'id\n'), ('-w', 'id,text\n1,"two\nlines, and ""quotes"""\n2,NULL\n')])).encode()), 0o755)
+    real = shutil.which
+    tools.shutil.which = lambda n, *a, **k: {'mariadb': None, 'mysql': bins.path('mysql'), 'psql': bins.path('psql')}[n] if n in ('mariadb', 'mysql', 'psql') else real(n, *a, **k)
+    try:
+        url = 'mysql://me:p%40ss@host:3307/shop'
+        check('MySQL: rows', tools.mysql_query(url, 'SELECT') == (['a', 'b'], [['1 < 2\ufffd', 'NULL']], ''), tools.mysql_query(url, 'SELECT'))
+        line = bins.read('mysql.log').decode().split('\n')[0]
+        check('MySQL: the address', line.startswith('p@ss ') and all(x in line for x in ('--host=host', '--port=3307', '--user=me', '--database=shop')) and 'p@ss' not in line[5:], line)
+        check('MySQL: other answers', tools.mysql_query(url, 'INSERT x;') == (['rows affected'], [['2']], '') and tools.mysql_query(url, 'CREATE')[2] == 'OK' and
+              tools.mysql_query(url, 'EMPTY')[2] == '0 rows')
+        try:
+            tools.mysql_query(url, 'BAD')
+            check('MySQL: errors', False)
+        except RuntimeError as e:
+            check('MySQL: errors', '1064' in str(e))
+        check('PostgreSQL: commas, line ends and NULL', tools.psql_query('db', 'SELECT') == (['id', 'text'], [['1', 'two\nlines, and "quotes"'], ['2', 'NULL']], ''), tools.psql_query('db', 'SELECT'))
+        check('PostgreSQL: no rows, and changes', tools.psql_query('db', 'EMPTY') == (['id'], [], '') and tools.psql_query('db', 'INSERT')[2] == 'INSERT 0 1')
+        a = make_app(d.root)
+        a.db_add()
+        f = a.popups[-1].fields
+        f[1].choice, f[2].edit.text = 2, 'host/db'
+        keys(a, 'Enter')
+        check('MySQL: a wrong address', a.popups and 'mysql://' in a.popups[-1].error)
+        f[2].edit.text = 'mysql://me@host/shop'
+        keys(a, 'Enter')
+        check('MySQL: the tables are listed', pump(a, lambda: len(a.lists['Database']) == 2), a.lists['Database'])
+        a.list_sel['Database'] = 1
+        a.database_key('Enter')
+        check('MySQL: a table opens', pump(a, lambda: 'NULL' in str(a.lists['Database'])) and '`my``table`' in bins.read('mysql.log').decode(), a.lists['Database'])
+    finally:
+        tools.shutil.which = real
+
+
+def trust_tests():
+    d = Dir()
+    import zipfile
+    from tidea import lombok
+    d.write('lib/x', b'')
+    with zipfile.ZipFile(d.path('lib/lombok.jar'), 'w') as z:
+        z.writestr(lombok._ENTRY, '')
+    d.write('A.java', b'class A {}\n')
+    d.write('.tidea/project.json', b'{"lang": "java", "python": "./evil", "cflags": "-fplugin=./evil.so"}')
+    a = make_app(d.root, ['A.java'], trusted=False)
+    a.process_queue()
+    check('trust: asked for a new project', a.popups and 'lombok.jar' in a.popups[-1].message and not a.project.trusted)
+    check('trust: nothing of it runs before', not a.project.processor_flags() and 'python' not in a.project.config and 'cflags' not in a.project.config)
+    a.project.save_config()
+    check('trust: its settings are kept', json.loads(d.read('.tidea/project.json'))['python'] == './evil')
+    a.popups.clear()
+    b = make_app(d.root, ['A.java'], trusted=False)
+    b.process_queue()
+    check('trust: asked once', not b.popups and not b.project.trusted and 'Only view' in b.status_text)
+    check('trust: the menu offers it', any(it and it[0] == 'Trust This Project…' for it in b.menus()[0][1]))
+    b.trust_dialog()
+    press(b, 'Trust')
+    check('trust: everything is on', b.project.trusted and b.project.processor_flags() and b.project.config.get('python') == './evil' and b.buf.name == 'A.java',
+          (b.project.trusted, b.project.processor_flags(), b.project.config, b.buf, b.status_text))
+    b.stop_services()
+    d = Dir()
+    d.write('a.py', b'print(1)\n')
+    a = make_app(d.root, trusted=False)
+    a.process_queue()
+    check('trust: no question about plain files', not a.popups and a.project.trusted)
+
+
 # ================================================================ search everywhere
 def search_tests():
     d = Dir()
@@ -1452,6 +1851,12 @@ case "$1" in
   container) test -e "$FAKE_DOCKER_LOG.made"; exit ;;
   run) touch "$FAKE_DOCKER_LOG.made"; exit ;;
   rm) rm -f "$FAKE_DOCKER_LOG.made"; exit ;;
+  compose) case "$*" in
+      *version) ;;
+      *config*) echo '{"services": {"db": {"image": "x"}, "app": {"ports": [{"target": 80, "published": "80"}]}}}' ;;
+      *ps*) cat "$FAKE_DOCKER_LOG.up" 2>/dev/null ;;
+      *up*) echo abc123 > "$FAKE_DOCKER_LOG.up" ;;
+    esac; exit 0 ;;
   exec) shift ;;
   *) exit 0 ;;
 esac
@@ -1478,7 +1883,7 @@ DEBUGGED = (('python', 'dbg.py', 'x = 1\ny = x + 1\nprint("end", y)\n', 2), ('c'
 def debug_in_container(a, d, text, langs=('python', 'c', 'javascript')):
     for lang, name, source, row in DEBUGGED:
         tool = {'c': 'gdb', 'javascript': 'node'}.get(lang)
-        if lang not in langs or (tool and not shutil.which(tool) and not a.in_container_has(tool)):
+        if lang not in langs or (tool and not shutil.which(tool) and not a.there_is(tool)):
             continue
         d.write(name, source.encode())
         a.refresh_index(force=True)
@@ -1490,9 +1895,9 @@ def debug_in_container(a, d, text, langs=('python', 'c', 'javascript')):
         if a.popups and a.popups[-1].title == 'Debugger':           # gdb is installed on request
             press(a, 'Install It')
         ok = pump(a, lambda: a.debug and a.debug.suspended, 180)
-        check('%s is debugged in the container' % lang, ok and a.debug.location == (d.path(name), row) and
+        check('%s is debugged there' % lang, ok and a.debug.location == (d.path(name), row) and
               {v.name: v.value.strip() for v in a.debug.vars}.get('y') == '2', (a.status_text, a.debug and (a.debug.state, a.debug.location, [(v.name, v.value) for v in a.debug.vars]),
-                                                                            text()[-900:], a.build_console.snapshot()[-6:]))
+                                                                            text()[-900:], a.build_console.snapshot()[-6:] if getattr(a, 'build_console', None) else ''))
         if a.debug:
             a.debug.resume()
             check('%s: it ends there' % lang, pump(a, lambda: a.debug.state == 'terminated' and 'end 2' in text(), 30), (a.debug.state, text()))
@@ -1569,6 +1974,34 @@ def container_tests():
         a.stop_services()
         pump(a, lambda: b'stop -t 1' in bins.read('log'))
         check('it stops with the IDE', a.container is None and not languages.elsewhere and b'stop -t 1' in bins.read('log'))
+
+        # ------------------------------------------------------------ Docker Compose
+        d2 = Dir()
+        d2.write('.devcontainer/devcontainer.json', b'{"dockerComposeFile": ["../compose.yml"], "service": "app", "forwardPorts": [80, 3000, "db:5432"], "containerEnv": {"P": "a$b"},'
+                 b'"postCreateCommand": "echo made >> made.txt"}')
+        d2.write('compose.yml', b'services: {}')
+        d2.write('a.py', b'import os\nprint("in", os.environ.get("IN_CONTAINER"))\n')
+        a = make_app(d2.root, ['a.py'])
+        a.container_dialog()
+        labels = [(i.label, i.detail) for i in a.popups.pop().items]
+        check('Compose: offered', ('Docker Compose', 'compose.yml') in labels, labels)
+        for i in range(2):
+            a.choose_container({'dev': '.devcontainer/devcontainer.json'})
+            check('Compose: the service starts', pump(a, lambda: a.container, 20) and a.container['name'] == 'abc123' and d2.read('made.txt') == b'made\n', a.status_text)
+        line = [x for x in bins.read('log').decode().split('\n') if ' up ' in x][-1]
+        with open([x for x in line.split() if x.endswith('.json')][0]) as f:
+            extra = json.load(f)['services']['app']
+        check('Compose: the project is mounted, ports are opened once', extra['volumes'][0]['target'] == d2.root and extra['ports'] == ['127.0.0.1:3000:3000'] and
+              extra['environment'] == {'P': 'a$$b'} and 'entrypoint' not in extra and line.endswith('--build'), (extra, line))
+        a.action_run()
+        check('Compose: a program runs in it', pump(a, lambda: a.run_session and not a.run_session.alive, 20) and 'in yes' in text(), text())
+        a.choose_service('docker', {'compose': 'compose.yml'})
+        keys(a, 'Down', 'Enter')
+        check('Compose: a service without devcontainer.json', pump(a, lambda: a.container and a.container['label'] == 'db', 20), a.status_text)
+        a.choose_container({'compose': 'compose.yml', 'service': 'no'})
+        check('Compose: an unknown service', a.status_err and 'no service no' in a.status_text, a.status_text)
+        a.stop_services()
+        check('Compose: everything stops', b'stop -t 1' in bins.read('log').split(b' up ')[-1])
 
         a = make_app(d.root, ['a.py'])
         check('opening a project starts nothing', a.container is None)
@@ -1747,11 +2180,15 @@ def snapshot_tests():
 FAKE_SSH = r"""#!/bin/sh
 # the "server" is another folder of this computer; sshfs is replaced by copying before and after
 shift 2
+tty=no
+while :; do case "$1" in -q) shift ;; -tt) tty=yes; shift ;; *) break ;; esac; done
 echo "$*" >> "$FAKE_SSH_LOG"
-cp -a "$FAKE_MOUNT/." "$FAKE_SERVER/"
-IN_SSH=yes setsid -w sh -c "$2"
+cp -au "$FAKE_MOUNT/." "$FAKE_SERVER/" 2>/dev/null
+export IN_SSH=yes
+[ $tty = yes ] && exec script -qec "$2" /dev/null
+setsid -w sh -c "$2"
 rc=$?
-cp -a "$FAKE_SERVER/." "$FAKE_MOUNT/"
+cp -au "$FAKE_SERVER/." "$FAKE_MOUNT/" 2>/dev/null
 exit $rc
 """
 
@@ -1800,14 +2237,24 @@ def ssh_tests():
             except OSError:
                 return True
         check('SSH: Stop ends the program on the server', pump(a, gone, 10))
+        debug_in_container(a, d, text)
+        a.restart_services()
+        debug_in_container(a, d, text, ('java',))
+        place = {os.path.basename(p): a.there(p) for p in (d.path('dbg.py'), '/usr/x')}
+        check('SSH: paths there and here', place == {'dbg.py': server.path('dbg.py'), 'x': '/usr/x'} and a.here(server.path('a/b')) == d.path('a/b') and a.here(None) is None and
+              a.here('/bin/x') == '/bin/x', place)
         if shutil.which('gdb'):
-            before = bins.read('log')
+            real, a.there_is = a.there_is, lambda program: False
             a.open_file(d.path('m.c'))
             a.breakpoints.clear()
             a.toggle_breakpoint(1)
             a.action_debug()
-            check('SSH: programs are debugged on this computer', pump(a, lambda: a.debug and a.debug.suspended, 30) and bins.read('log') == before, a.status_text)
+            check('SSH: a server without gdb', pump(a, lambda: a.popups, 20) and 'no gdb on the server' in a.popups[-1].message)
+            before = bins.read('log')
+            press(a, 'Debug on This Computer')
+            check('SSH: the program is debugged on this computer', pump(a, lambda: a.debug and a.debug.suspended, 30) and bins.read('log') == before, a.status_text)
             a.debug and a.debug.stop()
+            a.there_is, a.debug_here = real, None
         a.stop_services()
     finally:
         languages.elsewhere = False
@@ -1846,6 +2293,18 @@ def real_container_test():
     finally:
         a.stop_services()
         subprocess.run([tool, 'rm', '-f', containers.container_name(d.root, containers.plan(d.root, {'image': 'python:3-alpine'}))], capture_output=True)
+    if containers.compose_tool(tool):
+        d = Dir()
+        d.write('compose.yml', b'services:\n  app:\n    image: python:3-alpine\n    depends_on: [other]\n  other:\n    image: python:3-alpine\n    command: sleep 600\n')
+        d.write('a.py', b'import socket\nprint("found", bool(socket.gethostbyname("other")))\n')
+        a = make_app(d.root, ['a.py'])
+        try:
+            a.choose_container({'compose': 'compose.yml', 'service': 'app'})
+            check('Docker Compose: the service starts', pump(a, lambda: a.container, 180), (a.status_text, getattr(a, 'build_console', None) and a.build_console.snapshot()[-8:]))
+            a.action_run()
+            check('Docker Compose: it sees the other service', pump(a, lambda: 'found True' in text(), 60), text())
+        finally:
+            a.stop_services()
     for image, langs in (('python:3', ('c',)), ('node:22-alpine', ('javascript',)), ('eclipse-temurin:25', ('java',))):
         d = Dir()
         a = make_app(d.root, services=True)
@@ -1864,7 +2323,7 @@ def real_container_test():
 def main():
     for title, fn in (('Files on disk', format_tests), ('Changes by other programs', conflict_tests), ('Crash recovery', recovery_tests),
                       ('Project-wide edits', project_edit_tests), ('Git and encodings', git_encoding_tests), ('Undo', undo_tests), ('JSON, YAML, TOML, CSS, HTML', markup_tests), ('Vim mode', vim_tests),
-                      ('Interactive rebase', rebase_tests), ('Speed', speed_tests), ('Big projects', index_tests), ('Program output and terminal', output_tests), ('Settings', settings_tests), ('Search everywhere', search_tests),
+                      ('Interactive rebase', rebase_tests), ('Speed', speed_tests), ('Big projects', index_tests), ('Program output and terminal', output_tests), ('Settings', settings_tests), ('Project panel', project_panel_tests), ('Moving files', move_tests), ('Indentation and .editorconfig', editorconfig_tests), ('Cloning', clone_tests), ('Trusted projects', trust_tests), ('Databases', database_tests), ('Search everywhere', search_tests),
                       ('Assembly', assembly_editor_tests), ('Debugger connections', connection_tests), ('Compilers', toolchain_tests),
                       ('AI assistants', assistant_tests), ('Language servers', server_tests), ('Clipboard and terminal', terminal_tests), ('Containers', container_tests), ('Projects on a server', ssh_tests), ('Docker', real_container_test), ('Debugging one test', test_debug_tests), ('Files before the edits of OpenCode', snapshot_tests),
                       ('Russian', lambda: translation_tests.run(check))):

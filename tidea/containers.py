@@ -5,7 +5,6 @@ import hashlib
 import json
 import os
 import re
-import shlex
 import shutil
 import subprocess
 import sys
@@ -13,8 +12,10 @@ import uuid
 
 from . import debugplace, languages, textfile
 from .osdep import WINDOWS
+from .project import CACHE_HOME
 from .widgets import ConfirmDialog, Field, InputDialog, ListItem, ListPopup
 
+COMPOSE_FILES = ('compose.yaml', 'compose.yml', 'docker-compose.yml', 'docker-compose.yaml')
 DEV_FILES = ('.devcontainer/devcontainer.json', '.devcontainer.json')
 IMAGES = {'python': 'python:3', 'c': 'gcc', 'cpp': 'gcc', 'rust': 'rust', 'go': 'golang', 'javascript': 'node', 'typescript': 'node',
           'java': 'eclipse-temurin:25', 'asm': 'gcc'}
@@ -44,8 +45,12 @@ def dev_container(root, name):
     folder = os.path.dirname(os.path.join(root, *name.split('/')))
     build = data.get('build') if isinstance(data.get('build'), dict) else {}
     dockerfile = build.get('dockerfile') or data.get('dockerFile')
-    if not data.get('image') and not dockerfile:
-        raise ValueError('it has no image and no Dockerfile (Docker Compose is not supported)')
+    files = data.get('dockerComposeFile') or []
+    files = [files] if isinstance(files, str) else files
+    if files and not data.get('service'):
+        raise ValueError('it does not name the service of Docker Compose')
+    if not data.get('image') and not dockerfile and not files:
+        raise ValueError('it has no image, no Dockerfile and no Docker Compose file')
 
     def value(v):
         for k in ('localWorkspaceFolder', 'containerWorkspaceFolder'):
@@ -54,7 +59,11 @@ def dev_container(root, name):
     env = {k: value(str(v)) for part in ('containerEnv', 'remoteEnv') for k, v in (data.get(part) or {}).items() if v is not None}
     after = data.get('postCreateCommand') or []
     after = list(after.values()) if isinstance(after, dict) else [after] if after else []
-    return {'image': data.get('image') or '', 'dockerfile': os.path.normpath(os.path.join(folder, dockerfile)) if dockerfile else '',
+    compose = None
+    if files:
+        compose = {'files': [os.path.normpath(os.path.join(folder, value(f))) for f in files], 'service': data['service'],
+                   'others': data.get('runServices'), 'wait': bool(data.get('overrideCommand')), 'keep': data.get('shutdownAction') == 'none'}
+    return {'compose': compose, 'image': data.get('image') or '', 'dockerfile': os.path.normpath(os.path.join(folder, dockerfile)) if dockerfile else '',
             'context': os.path.normpath(os.path.join(folder, build.get('context') or data.get('context') or '.')),
             'args': {k: value(str(v)) for k, v in (build.get('args') or {}).items()},
             'env': {k: v for k, v in env.items() if '${' not in v},
@@ -67,6 +76,13 @@ def plan(root, choice):
     """The stored choice {'dev': file} / {'dockerfile': file} / {'image': name} -> what start() needs."""
     if choice.get('dev'):
         return dev_container(root, choice['dev'])
+    if choice.get('compose'):
+        files = [os.path.join(root, choice['compose'])]
+        stem, ext = os.path.splitext(files[0])
+        files += [f for f in (stem + '.override.yml', stem + '.override.yaml') if os.path.isfile(f)]
+        # the service itself would start the program: here it only waits; the services it depends on start too
+        compose = {'files': files, 'service': choice['service'], 'others': [], 'wait': True, 'keep': False}
+        return {'compose': compose, 'image': '', 'dockerfile': '', 'env': {}, 'user': '', 'ports': [], 'after': []}
     p = {'image': choice.get('image', ''), 'dockerfile': '', 'context': root, 'args': {}, 'env': {}, 'user': '', 'ports': [], 'after': []}
     if choice.get('dockerfile'):
         p['dockerfile'] = os.path.join(root, *choice['dockerfile'].split('/'))
@@ -95,6 +111,51 @@ def create_commands(tool, name, root, p):
                 [x for n in p['ports'] for x in ('-p', '127.0.0.1:%d:%d' % (n, n))] + ['--entrypoint', 'sh', '--', image, '-c', WAIT])
     user = ['-u', p['user']] if p['user'] else []
     return cmds + [[tool, 'exec'] + user + ['-w', root, name] + c for c in p['after']]
+
+
+def compose_tool(tool):
+    """The command of Docker Compose, or None."""
+    try:
+        if subprocess.run([tool, 'compose', 'version'], capture_output=True, timeout=20).returncode == 0:
+            return [tool, 'compose']
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    one = shutil.which('docker-compose')
+    return [one] if one else None
+
+
+def compose_config(compose, files):
+    """The services of the files: {name: settings}. ValueError says what is wrong with them."""
+    args = [x for f in files for x in ('-f', f)]
+    try:
+        r = subprocess.run(compose + args + ['config', '--format', 'json'], capture_output=True, text=True, timeout=30)
+        if r.returncode == 0:
+            return json.loads(r.stdout).get('services') or {}
+        raise ValueError((r.stderr.strip().splitlines() or ['Docker Compose cannot read its file'])[-1][-200:])
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise ValueError(str(e))
+
+
+def compose_override(root, p, services):
+    """What the IDE adds to the service, in the format of a compose file (JSON is YAML)."""
+    c = p['compose']
+    now = services.get(c['service'])
+    if now is None:
+        raise ValueError('there is no service %s in %s' % (c['service'], os.path.basename(c['files'][0])))
+
+    def plain(s):
+        return s.replace('$', '$$')
+    service = {'volumes': [{'type': 'bind', 'source': plain(d), 'target': plain(d), 'read_only': d != root} for d in [root] + java_caches(root)],
+               'working_dir': plain(root)}
+    if p['env']:
+        service['environment'] = {k: plain(v) for k, v in p['env'].items()}
+    if c['wait']:
+        service.update(entrypoint=['sh', '-c', plain(WAIT)], command=[])
+    open_now = {str(x.get('target')) for x in now.get('ports') or [] if isinstance(x, dict)}
+    ports = ['127.0.0.1:%d:%d' % (n, n) for n in p['ports'] if str(n) not in open_now]
+    if ports and not now.get('network_mode'):
+        service['ports'] = ports
+    return {'services': {c['service']: service}}
 
 
 def java_caches(root):
@@ -142,9 +203,10 @@ class ContainersMixin:
         items += [ListItem('Dockerfile', f, {'dockerfile': f}, 'package') for f in ('Dockerfile', 'Containerfile') if os.path.isfile(os.path.join(root, f))]
         if now.get('image'):
             items.append(ListItem('Image', now['image'], now, 'package'))
+        items += [ListItem('Docker Compose', f, {'compose': f}, 'package') for f in COMPOSE_FILES if os.path.isfile(os.path.join(root, f))][:1]
         items.append(ListItem('Another image…', '', None, 'action'))
         for it in items:
-            if it.value == now:
+            if it.value == now or (it.value and it.value.get('compose') and it.value['compose'] == now.get('compose')):
                 it.right = '✓'
 
         def image(vals):
@@ -156,9 +218,26 @@ class ContainersMixin:
             if it.value is None:
                 lang = self.buf.lang if self.buf else None
                 self.popups.append(InputDialog('Container Image', [Field('Image:', IMAGES.get(lang, 'debian'))], image, width=60))
+            elif it.value.get('compose'):
+                self.choose_service(tool, it.value)
             else:
                 self.choose_container(it.value)
         self.popups.append(ListPopup('Build and Run in…', items, pick, width=70))
+
+    def choose_service(self, tool, choice):
+        compose = compose_tool(tool)
+        try:
+            if not compose:
+                raise ValueError('it is not installed')
+            names = sorted(compose_config(compose, plan(self.project.root, dict(choice, service=''))['compose']['files']))
+        except ValueError as e:
+            self.status('Docker Compose: %s' % e, error=True)
+            return
+        if len(names) == 1:
+            self.choose_container(dict(choice, service=names[0]))
+            return
+        self.popups.append(ListPopup('Build and Run in the Service…', [ListItem(n, '', n, 'package') for n in names],
+                                     lambda it: self.choose_container(dict(choice, service=it.value)), width=60))
 
     def choose_container(self, choice):
         self.leave_container()
@@ -184,6 +263,9 @@ class ContainersMixin:
         if not tool:
             self.status('Containers need Docker or Podman on Linux or macOS', error=True)
             return
+        if p.get('compose'):
+            self.start_compose(tool, p, then)
+            return
         name = container_name(root, p)
         label = p['image'] or os.path.basename(p['dockerfile'])
         exists = subprocess.run([tool, 'container', 'inspect', name], capture_output=True).returncode == 0
@@ -201,17 +283,69 @@ class ContainersMixin:
             if project is not self.project:
                 subprocess.Popen([tool, 'stop', '-t', '1', name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                 return
-            self.container = {'tool': tool, 'name': name, 'root': os.path.realpath(root), 'options': user_options(tool, p), 'label': label}
-            languages.elsewhere = True
-            self.status('Programs run in the container %s' % label)
-            if then:
-                then()
+            self.container_started(tool, name, p, label, [tool, 'stop', '-t', '1', name], then)
         self.stream_commands('Container %s' % label, cmds, root, done, here=True)
+
+    def container_started(self, tool, name, p, label, stop, then):
+        self.container = {'tool': tool, 'name': name, 'root': os.path.realpath(self.project.root), 'options': user_options(tool, p), 'label': label, 'stop': stop}
+        languages.elsewhere = True
+        self.status('Programs run in the container %s' % label)
+        if then:
+            then()
+
+    def start_compose(self, tool, p, then):
+        """The same with Docker Compose: the other services (databases…) start too."""
+        project, c = self.project, p['compose']
+        root, compose = project.root, compose_tool(tool)
+        try:
+            if not compose:
+                raise ValueError('it is not installed')
+            override = compose_override(root, p, compose_config(compose, c['files']))
+        except ValueError as e:
+            self.status('Docker Compose: %s' % e, error=True)
+            return
+        name = container_name(root, {'dockerfile': '', 'compose': c['files']})
+        extra = os.path.join(CACHE_HOME, 'compose', name + '.json')
+        textfile.write_bytes(extra, json.dumps(override).encode())
+        command = compose + ['-p', name] + [x for f in c['files'] + [extra] for x in ('-f', f)]
+        stop = [] if c['keep'] else command + ['stop', '-t', '1']
+
+        def container():
+            try:
+                return subprocess.run(command + ['ps', '-a', '-q', c['service']], capture_output=True, text=True, timeout=30).stdout.strip().split('\n')[0]
+            except (OSError, subprocess.TimeoutExpired):
+                return ''
+        old = container()
+        self.build_tool_view = True
+        self.show_bottom('Build', focus=False)
+        self.status('Starting the container %s…' % c['service'])
+
+        def up(rc, out, ms):
+            new = container() if rc == 0 else ''
+            if not new:
+                self.status('The container did not start: see the Build window', error=True)
+            elif new != old and p['after']:
+                user = ['-u', p['user']] if p['user'] else []
+                self.stream_commands('Container %s' % c['service'], [[tool, 'exec'] + user + ['-w', root, new] + x for x in p['after']], root,
+                                     lambda rc, out, ms: ready(new, rc), here=True)
+            else:
+                ready(new, 0)
+
+        def ready(new, rc):
+            if rc:
+                subprocess.Popen([tool, 'rm', '-f', new], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)      # the next attempt starts from the beginning
+                self.status('The container did not start: see the Build window', error=True)
+            elif project is self.project:
+                self.container_started(tool, new, p, c['service'], stop, then)
+            elif stop:
+                subprocess.Popen(stop, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        services = [] if c['others'] is None else [c['service']] + c['others']
+        self.stream_commands('Container %s' % c['service'], [command + ['up', '-d', '--build'] + services], root, up, here=True)
 
     def leave_container(self):
         c, self.container, languages.elsewhere = self.container, None, False
-        if c:
-            subprocess.Popen([c['tool'], 'stop', '-t', '1', c['name']], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        if c and c['stop']:
+            subprocess.Popen(c['stop'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
 
     def stop_services(self):
         self.leave_container()
@@ -227,7 +361,9 @@ class ContainersMixin:
         self.container, languages.elsewhere = c, bool(c or self.remote())
 
     # ================================================================ running
-    build_here = False            # a program is debugged on this computer: a project on a server is built here for it
+    build_here = False            # the server has no debugger: the program is built and debugged on this computer
+    debug_here = None             # the project the user has chosen that for
+    remote_paths = {}
 
     def place_command(self, cmd, cwd, env=None, mark=None, tty=False):
         """The command line that does the same in the container or on the server of the project (unchanged when it has none).
@@ -244,7 +380,7 @@ class ContainersMixin:
         cmd = [prog] + cmd[1:]
         env = {k: v for k, v in (env or {}).items() if os.environ.get(k) != v}
         if r:
-            return self.remote_command(r, cmd, cwd, env, mark)
+            return self.remote_command(r, cmd, cwd, env, mark, tty)
         envs = [x for k, v in env.items() for x in ('-e', '%s=%s' % (k, v))]
         marked = ['sh', '-c', 'echo $$ > "$0"; exec "$@"', mark] if mark else []
         return [c['tool'], 'exec', '-it' if tty else '-i', '-w', cwd or c['root']] + c['options'] + envs + [c['name']] + marked + cmd
@@ -279,7 +415,7 @@ class ContainersMixin:
         def here():
             self.container_declined = self.project
             again()
-        what = choice.get('image') or choice.get('dev') or choice.get('dockerfile')
+        what = choice.get('image') or choice.get('dev') or choice.get('dockerfile') or '%s, %s' % (choice.get('compose'), choice.get('service'))
         self.popups.append(ConfirmDialog('Container', 'This project runs in a container: %s' % what,
                                          [('Start It', lambda: self.start_container(again)), ('Run on This Computer', here), ('Cancel', None)]))
         return True
@@ -287,13 +423,13 @@ class ContainersMixin:
     def run_config_now(self, rc, debug=False):
         if self.ask_container(lambda: self.run_config_now(rc, debug)):
             return None
-        self.build_here = debug
+        self.build_here = debug and self.debug_here is self.project
         return super().run_config_now(rc, debug)
 
     def run_tests(self, selector=None, lang=None, debug=False):
         if self.ask_container(lambda: self.run_tests(selector, lang, debug)):
             return None
-        self.build_here = debug
+        self.build_here = debug and self.debug_here is self.project
         return super().run_tests(selector, lang, debug)
 
     def action_build(self, then=None):
@@ -302,19 +438,67 @@ class ContainersMixin:
         return super().action_build(then)
 
     # ================================================================ debugging
+    def debug_elsewhere(self):
+        """Are programs debugged in the container or on the server?"""
+        return bool(self.container or (not self.build_here and self.remote()))
+
+    def there(self, path):
+        """A file of the project as the place where it is debugged knows it."""
+        r = None if self.container or self.build_here else self.remote()
+        if r:
+            for m in {r['mount'], os.path.realpath(r['mount'])}:
+                if path == m or path.startswith(m + os.sep):
+                    return (r['path'].rstrip('/') + path[len(m):]) or '/'
+        return path
+
+    def here(self, path):
+        """The other way round; None stays None."""
+        r = None if self.container or self.build_here else self.remote()
+        if r and path:
+            for p in (r['path'], self.real_remote_path(r)):
+                p = p.rstrip('/')
+                if path == p or path.startswith(p + '/'):
+                    return os.path.realpath(r['mount'] + path[len(p):])
+            return path                     # a file of the system there: no links of this computer
+        return os.path.realpath(path) if path else path
+
+    def real_remote_path(self, r):
+        """The project folder of the server without symbolic links: debuggers report that one."""
+        known = self.remote_paths
+        key = (r['host'], r['path'])
+        if key not in known:
+            try:
+                out = subprocess.run(self.remote_command(r, ['pwd', '-P'], None, {}), capture_output=True, timeout=20).stdout.decode('utf-8', 'replace')
+            except (OSError, subprocess.TimeoutExpired):
+                out = ''
+            last = (out.strip().splitlines() or [''])[-1]
+            known[key] = last if last.startswith('/') else r['path']
+        return known[key]
+
+    def debug_place_ready(self, lang, again):
+        """False when a question is asked first: the place has no gdb. again() is called after that."""
+        if not debugplace.needs_gdb(lang) or not self.debug_elsewhere() or self.there_is('gdb'):
+            return True
+        if self.container:
+            text = 'There is no gdb in the container %s.' % self.container['label']
+            buttons = [('Install It', lambda: self.install_in_container('gdb', again))]
+        else:
+            def local():
+                self.debug_here = self.project
+                again()
+            text = 'There is no gdb on the server %s.' % self.remote()['host']
+            buttons = [('Debug on This Computer', local)]
+        self.popups.append(ConfirmDialog('Debugger', text, buttons + [('Cancel', None)]))
+        return False
+
     def start_debug(self, rc):
-        if not self.container:
-            return super().start_debug(rc)
-        if debugplace.needs_gdb(rc.get('lang', 'java')) and not self.in_container_has('gdb'):
-            self.popups.append(ConfirmDialog('Debugger', 'There is no gdb in the container %s.' % self.container['label'],
-                                             [('Install It', lambda: self.install_in_container('gdb', lambda: self.start_debug(rc))), ('Cancel', None)]))
+        if not self.debug_place_ready(rc.get('lang', 'java'), lambda: self.start_debug(rc) if self.container else self.run_config_now(rc, True)):
             return None
         return super().start_debug(rc)
 
-    def in_container_has(self, program):
-        c = self.container
+    def there_is(self, program):
         try:
-            return subprocess.run([c['tool'], 'exec', c['name'], 'sh', '-c', 'command -v ' + program], capture_output=True, timeout=20).returncode == 0
+            return subprocess.run(self.place_command(['sh', '-c', 'command -v ' + program], None), capture_output=True, timeout=20).returncode == 0
         except (OSError, subprocess.TimeoutExpired):
             return False
 

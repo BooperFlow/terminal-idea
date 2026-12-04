@@ -11,7 +11,7 @@ os.environ.update(XDG_CONFIG_HOME=os.path.join(HOME, 'config'), XDG_CACHE_HOME=o
                   APPDATA=os.path.join(HOME, 'config'), LOCALAPPDATA=os.path.join(HOME, 'cache'))
 
 from tidea import app as app_module  # noqa: E402
-from tidea import i18n  # noqa: E402
+from tidea import i18n, trust  # noqa: E402
 from tidea.actions import ActionsMixin  # noqa: E402
 
 i18n._lang = 'en'
@@ -28,8 +28,10 @@ class FakeTerm:
         return None
 
 
-def make_app(root, files=(), services=False):
+def make_app(root, files=(), services=False, trusted=True):
     """Open the folder root as a project; analysis, indexing and language servers stay off unless services=True."""
+    if trusted:
+        trust.set_trust(root, True)
     real_start = ActionsMixin.start_services
     if not services:
         def start(self):

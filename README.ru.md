@@ -294,11 +294,15 @@ JavaScript и TypeScript (инспектор Node.js).
 
 * **HTTP-клиент**: файлы `.http` — `GET https://…`, заголовки, тело; ▶ у строки запроса или F5, ответ в окне HTTP,
   переменные `{{host}}` из `http-client.env.json`.
-* **Базы данных**: SQLite и PostgreSQL (через `psql`), окно Database со списком таблиц; в `.sql` F5 выполняет запрос под курсором.
+* **Дерево проекта** показывает цвета Git и следует за редактором; Ctrl+C, Ctrl+X, Ctrl+V копируют и перемещают файлы, пакеты и импорты исправляются сами.
+* **Клонирование** репозитория: C на стартовом экране или Файл → Клонировать репозиторий…
+* **`.editorconfig`** поддерживается; без него отступ такой же, как в остальном файле.
+* **Доверие**: чужой проект со сборщиком сначала открывается только для просмотра, IDE спросит, доверяете ли вы ему.
+* **Базы данных**: SQLite, PostgreSQL (через `psql`), MySQL и MariaDB (через `mysql`), окно Database со списком таблиц; в `.sql` F5 выполняет запрос под курсором.
 * **Build → Maven / Gradle Tasks** и **Add Library from Maven Central** (в pom.xml, build.gradle или проверенный jar в lib/).
-* **File → Open Remote Project (SSH)**: папка монтируется через sshfs; сборка, тесты, запуск и терминал — на сервере, отладчик — на компьютере.
+* **File → Open Remote Project (SSH)**: папка монтируется через sshfs; сборка, тесты, запуск и терминал и отладчик — на сервере (нужен вход без пароля).
 * **File → Run in Container…** — сборка, запуск, отладка, тесты и терминал в контейнере Docker или Podman (Linux, macOS): dev-контейнер
-  (`devcontainer.json`: image, Dockerfile, переменные, порты, `postCreateCommand`; без Docker Compose и features), `Dockerfile` проекта
+  (`devcontainer.json`: image, Dockerfile, переменные, порты, `postCreateCommand`, Docker Compose; без features), `Dockerfile` проекта
   или любой образ. Для отладки C, C++, Rust, Go и ассемблера в контейнере нужен gdb: IDE предложит его установить. Java компилирует сама IDE: версия в Project SDK не должна
   быть новее, чем в контейнере.
 * **Git → Pull Requests**: список, описание и комментарии, изменения с комментариями к строкам, checkout, approve (нужен `gh`).
@@ -353,7 +357,7 @@ Claude, с диффом и возвратом к любой версии.
 | Reformat, Optimize imports, Surround with | Ctrl+Alt+L, Ctrl+Alt+O, Ctrl+Alt+T |
 | Комментарий, дублировать, удалить строку, перенести строку | Ctrl+/, Ctrl+D, Ctrl+Y, Alt+Shift+↑/↓ |
 | Undo / Redo | Ctrl+Z / Alt+Shift+Z |
-| Окна: Project, Run, Problems, Terminal | Alt+1, Alt+4, Alt+6, Alt+F12 или Alt+T |
+| Окна: Project (или « в заголовке, » вверху слева), Run, Problems, Terminal | Alt+1, Alt+4, Alt+6, Alt+F12 или Alt+T |
 | Claude: чат / полноэкранный Claude Code | Alt+A / Alt+Shift+A |
 | Меню | F10 или Alt+F/E/V/N/C/B/U/H |
 | Вернуться в редактор / скрыть окно | Esc / Shift+Esc |

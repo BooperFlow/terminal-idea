@@ -29,6 +29,15 @@ def check(name, cond, info=''):
 
 
 class FakeApp:
+    def debug_elsewhere(self):
+        return False
+
+    def there(self, path):
+        return path
+
+    def here(self, path):
+        return os.path.realpath(path) if path else path
+
     def __init__(self, bps, src_root=''):
         self.q = queue.Queue()
         self.bps = bps

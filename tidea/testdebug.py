@@ -86,7 +86,6 @@ class TestDebugMixin:
             self.run_session.stop()
         if self.debug and self.debug.active:
             self.debug.stop()
-        self.build_here = True
         last = cmds[-1]
         name = re.split(r'::|#', sels[0])[-1] if sels else b.name
 
@@ -161,7 +160,8 @@ class TestDebugMixin:
             t0 = time.time()
             try:
                 r = subprocess.run(self.place_command(cmd, cwd), capture_output=True, cwd=cwd, timeout=1800)
-                out, err, ok = r.stdout.decode('utf-8', 'replace'), r.stderr.decode('utf-8', 'replace'), r.returncode == 0
+                out, err = (self.place_output(x.decode('utf-8', 'replace')) for x in (r.stdout, r.stderr))
+                ok = r.returncode == 0
             except (OSError, subprocess.TimeoutExpired) as e:
                 out, err, ok = '', str(e), False
             if lang == 'rust':

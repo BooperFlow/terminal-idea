@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+- **Project tree**: copy, cut, paste and move files (packages, imports and includes are corrected), colours of Git, and it follows the editor.
+- **Clone** a repository from the start screen.
+- **.editorconfig**. Without it the indentation is the one the file already has: tabs in Go and Makefiles, two spaces where the rest has two.
+- **Projects over SSH are debugged on the server.** Dev containers work with **Docker Compose**.
+- **MySQL and MariaDB** in the Database window.
+- **Trusted projects**: build tools and language servers do not start in a project of someone else before you agree.
+- The **Project panel** has a button « that hides it; » Project in the toolbar brings it back (Alt+1 does both).
+- Fixed: git asked for passwords in the middle of the screen; now the terminal opens for it. Warnings no longer spoil the screen.
+- Fixed: results of PostgreSQL with line breaks; GitHub and SSH connections no longer stop the IDE while they wait.
+- Fixed: a macro that plays itself, Backspace deleting several tabs, renaming a folder left its packages and imports as they were.
+
 ## 2.11.0
 - **Debug one test**: Shift+F9 with the caret in a test, or D in the Tests window (JUnit, Maven, Gradle, pytest, cargo, go test, Node.js).
 - **The debugger works in containers**; gdb is installed there on request. Maven and Gradle libraries are available in them.

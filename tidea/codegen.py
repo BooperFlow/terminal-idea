@@ -2,7 +2,8 @@
 import re
 
 from . import javaparse
-from .buffer import INDENT, indent_of
+from .buffer import indent_of
+from .editorconfig import indented
 from .highlight import KEYWORDS, PRIMITIVES, TEXTBLOCK, COMMENT, DOC
 from .javaparse import split_top
 
@@ -10,7 +11,7 @@ from .javaparse import split_top
 def insert_snippet(buf, row, c1, c2, body, snapshot=True):
     """Replace buf[row][c1:c2] with body (multi-line, re-indented). $END$ marks the caret."""
     ind = indent_of(buf.lines[row])
-    parts = body.split('\n')
+    parts = indented(body, buf.indent).split('\n')
     text = parts[0] + ''.join('\n' + (ind + p if p else '') for p in parts[1:])
     pos = text.find('$END$')
     text = text.replace('$END$', '')
@@ -200,6 +201,7 @@ def reformat(buf, r1=0, r2=None):
     prev_code = ''
     changed = False
     out = list(buf.lines)
+    unit = buf.indent
     for i, line in enumerate(buf.lines):
         st = buf.hl.state_at(i)
         cl = cleaned[i] if i < len(cleaned) else ''
@@ -209,7 +211,7 @@ def reformat(buf, r1=0, r2=None):
         if st == TEXTBLOCK:
             pass
         elif st in (COMMENT, DOC):
-            new = (INDENT * len(stack) + (' ' if stripped.startswith('*') else '') + stripped) if stripped else ''
+            new = (unit * len(stack) + (' ' if stripped.startswith('*') else '') + stripped) if stripped else ''
         else:
             closers = len(re.match(r'^[}\s]*', cs).group().replace(' ', '')) if cs.startswith('}') else 0
             eff = stack[:max(0, len(stack) - closers)]
@@ -227,7 +229,7 @@ def reformat(buf, r1=0, r2=None):
                 elif prev_code.endswith(('=', '&&', '||', '+', '->', '?')) and not prev_code.endswith(('==', '!=', '<=', '>=')):
                     cont = True
             if stripped:
-                new = INDENT * (depth + extra) + ('  ' * 4 if cont else '') + stripped
+                new = unit * (depth + extra) + (unit * 2 if cont else '') + stripped
             else:
                 new = ''
         if r1 <= i <= r2 and new != line:
@@ -341,8 +343,8 @@ def insert_member(buf, finfo, t, text, row=None):
     if row is None:
         row = member_insert_row(buf, finfo, t)
     cls_row = t.line
-    ind = indent_of(buf.lines[cls_row]) + INDENT
-    lines = [(ind + l) if l else '' for l in text.split('\n')]
+    ind = indent_of(buf.lines[cls_row]) + buf.indent
+    lines = [(ind + l) if l else '' for l in indented(text, buf.indent).split('\n')]
     replace = 0
     if row < len(buf.lines) and not buf.lines[row].strip():
         replace = 1
@@ -383,7 +385,7 @@ def surround(buf, header, footer):
     block = buf.lines[r1:r2 + 1]
     nonblank = [l for l in block if l.strip()]
     ind = min((indent_of(l) for l in nonblank), key=len) if nonblank else indent_of(block[0])
-    new = [ind + header] + [(INDENT + l) if l.strip() else l for l in block] + [ind + f for f in footer.split('\n')]
+    new = [ind + header] + [(buf.indent + l) if l.strip() else l for l in block] + [ind + f for f in indented(footer, buf.indent).split('\n')]
     caret = None
     for i, l in enumerate(new):
         if '$END$' in l:
@@ -427,8 +429,8 @@ def surround_try_catch(buf, row, exc):
     simple = exc.rsplit('.', 1)[-1]
     line = buf.lines[row]
     ind = indent_of(line)
-    new = [ind + 'try {', INDENT + line, ind + '} catch (%s e) {' % simple,
-           ind + INDENT + 'throw new RuntimeException(e);', ind + '}']
+    new = [ind + 'try {', buf.indent + line, ind + '} catch (%s e) {' % simple,
+           ind + buf.indent + 'throw new RuntimeException(e);', ind + '}']
     buf.snapshot('edit')
     buf.lines[row:row + 1] = new
     buf.row, buf.col = row + 1, len(new[1])

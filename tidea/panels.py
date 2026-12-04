@@ -2,7 +2,7 @@
 import os
 import shutil
 
-from . import codegen
+from . import codegen, editorconfig
 from .assistant import AI_TABS
 from .highlight import KEYWORDS
 from .util import rel
@@ -16,8 +16,8 @@ class PanelsMixin:
         nodes = self.tree_nodes or self.project.tree()
         if not nodes:
             return
-        i = self.tree_sel
-        n = nodes[min(i, len(nodes) - 1)]
+        i = self.tree_sel = max(0, min(self.tree_sel, len(nodes) - 1))
+        n = nodes[i]
         if isinstance(k, str) and len(k) == 1 and k.isprintable() and k != ' ':
             self.tree_search += k
             self.tree_speed_search()
@@ -73,9 +73,10 @@ class PanelsMixin:
             self.delete_path(n.path)
         elif k == 'S-F6' or k == 'F2':
             self.rename_path(n.path)
-        elif k == 'C-c':
-            self.clipboard.set(n.path)
-            self.status('Copied path %s' % n.path)
+        elif k in ('C-c', 'C-x'):
+            self.tree_copy(n.path, cut=k == 'C-x')
+        elif k == 'C-v':
+            self.tree_paste()
         elif k == 'F5':
             self.project.invalidate_tree()
             self.status('Refreshed')
@@ -143,8 +144,7 @@ class PanelsMixin:
             if os.path.exists(path):
                 return '%s already exists' % rel(path, self.project.root)
             os.makedirs(target, exist_ok=True)
-            with open(path, 'w', encoding='utf-8') as f:
-                f.write(codegen.new_class_source(full_pkg, cls, kind))
+            editorconfig.create(path, codegen.new_class_source(full_pkg, cls, kind))
             self.project.invalidate_tree()
             self.project.reveal(path)
             b = self.open_file(path)
@@ -185,8 +185,7 @@ class PanelsMixin:
                        '.h': '#ifndef %s_H\n#define %s_H\n\n\n\n#endif\n' % (stem.upper(), stem.upper())}.get(
                 os.path.splitext(path)[1], '')
             starter = self.file_template(path) or starter if hasattr(self, 'file_template') else starter
-            with open(path, 'w', encoding='utf-8') as f:
-                f.write(starter)
+            editorconfig.create(path, starter)
             self.project.invalidate_tree()
             self.project.reveal(path)
             self.open_file(path)
@@ -256,21 +255,7 @@ class PanelsMixin:
             if path.endswith('.java') and new.endswith('.java') and IDENT_RE.match(old[:-5]) and IDENT_RE.match(new[:-5]):
                 self.rename_class(old[:-5], new[:-5])
                 return None
-            if hasattr(self, 'will_rename_file'):
-                self.will_rename_file(path, dst)
-            try:
-                os.rename(path, dst)
-            except OSError as e:
-                return str(e)
-            for b in self.buffers:
-                if b.path == path:
-                    b.path = dst
-                elif b.path and b.path.startswith(path + os.sep):
-                    b.path = dst + b.path[len(path):]
-            if path in self.project.expanded:
-                self.project.expanded.add(dst)
-            self.project.invalidate_tree()
-            self.refresh_index(force=True)
+            return self.move_file(path, dst)
         self.popups.append(InputDialog('Rename', [Field('New name:', old)], ok, width=56))
 
     # ================================================================ bottom keys

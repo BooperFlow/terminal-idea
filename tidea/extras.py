@@ -375,22 +375,24 @@ class ExtrasMixin:
             self.status('Added: %s' % ' '.join(e[4].strip() for e in edits)[:80])
 
     def will_rename_file(self, old, new):
-        """Let the language server update imports / references (workspace/willRenameFiles)."""
+        """Let the language server update imports / references (workspace/willRenameFiles); True when it did."""
         lsp = getattr(self, 'lsp', None)
         if not lsp:
-            return
+            return False
         from .lsp import path_to_uri
         from .languages import lang_of
         c = lsp.clients.get(lang_of(new))
         if not c or not (c.capabilities.get('workspace', {}).get('fileOperations', {}) or {}).get('willRename'):
-            return
+            return False
         try:
             ed = c.request('workspace/willRenameFiles', {'files': [{'oldUri': path_to_uri(old), 'newUri': path_to_uri(new)}]}, timeout=10)
             if ed:
                 n = self.apply_workspace_edit(ed)
                 self.status('Updated references in %d file%s' % (n, '' if n == 1 else 's'))
+                return n > 0
         except Exception:  # noqa: BLE001
             pass
+        return False
 
     # ================================================================ GitHub pull requests
     def _gh(self, args, timeout=60):
@@ -398,24 +400,41 @@ class ExtrasMixin:
         if not gh:
             return 127, '', 'GitHub CLI not found: sudo apt install gh (then gh auth login)'
         try:
-            r = subprocess.run([gh] + args, capture_output=True, cwd=self.project.root, timeout=timeout)
+            r = subprocess.run([gh] + args, capture_output=True, stdin=subprocess.DEVNULL, cwd=self.project.root, timeout=timeout)
         except (OSError, subprocess.TimeoutExpired) as e:
             return 1, '', str(e)
         return r.returncode, r.stdout.decode('utf-8', 'replace'), r.stderr.decode('utf-8', 'replace')
 
+    def _gh_then(self, args, then, timeout=60):
+        """Ask GitHub in the background; then(out) is called when it has answered, an error is shown."""
+        self.status('GitHub…')
+        project = self.project
+
+        def work():
+            rc, out, err = self._gh(args, timeout)
+
+            def done():
+                if project is not self.project:
+                    return
+                if rc != 0:
+                    self.status('gh: %s' % (err.strip().splitlines() or ['failed'])[-1], error=True)
+                    return
+                self.status('')
+                then(out)
+            self.post(done)
+        threading.Thread(target=work, daemon=True).start()
+
     def pull_requests(self):
-        rc, out, err = self._gh(['pr', 'list', '--state', 'open', '--limit', '50', '--json', 'number,title,author,headRefName,isDraft,reviewDecision'])
-        if rc != 0:
-            self.status('gh: %s' % (err.strip().splitlines() or ['failed'])[-1], error=True)
-            return
-        prs = json.loads(out or '[]')
-        if not prs:
-            self.status('No open pull requests')
-            return
-        items = [ListItem('#%d  %s' % (p['number'], p['title']), '%s · %s%s' % ((p.get('author') or {}).get('login', ''), p['headRefName'],
-                                                                             ' · draft' if p.get('isDraft') else ''),
-                          p['number'], 'file', right=(p.get('reviewDecision') or '').replace('_', ' ').lower()) for p in prs]
-        self.popups.append(ListPopup('Pull Requests', items, lambda it: self.pr_actions(it.value), width=110))
+        def show(out):
+            prs = json.loads(out or '[]')
+            if not prs:
+                self.status('No open pull requests')
+                return
+            items = [ListItem('#%d  %s' % (p['number'], p['title']), '%s · %s%s' % ((p.get('author') or {}).get('login', ''), p['headRefName'],
+                                                                                 ' · draft' if p.get('isDraft') else ''),
+                              p['number'], 'file', right=(p.get('reviewDecision') or '').replace('_', ' ').lower()) for p in prs]
+            self.popups.append(ListPopup('Pull Requests', items, lambda it: self.pr_actions(it.value), width=110))
+        self._gh_then(['pr', 'list', '--state', 'open', '--limit', '50', '--json', 'number,title,author,headRefName,isDraft,reviewDecision'], show)
 
     def pr_actions(self, n):
         acts = [ListItem('View description and comments', '', 'view', 'action'), ListItem('Show changes (diff)', 'Enter on a line comments it', 'diff', 'action'),
@@ -426,21 +445,19 @@ class ExtrasMixin:
         def act(it):
             v = it.value
             if v == 'view':
-                rc, out, err = self._gh(['pr', 'view', str(n), '--comments'])
-                self.popups.append(TextViewer('Pull request #%d' % n, (out or err).split('\n'), width=110))
+                self._gh_then(['pr', 'view', str(n), '--comments'],
+                              lambda out: self.popups.append(TextViewer('Pull request #%d' % n, out.split('\n'), width=110)))
             elif v == 'diff':
-                rc, out, err = self._gh(['pr', 'diff', str(n), '--color=never'])
-                if rc != 0:
-                    self.status('gh: %s' % err.strip()[-200:], error=True)
-                    return
-                self.popups.append(PatchViewer('Pull request #%d — changes' % n, out, on_line=lambda p, line: self.pr_line_comment(n, p, line)))
+                self._gh_then(['pr', 'diff', str(n), '--color=never'], lambda out: self.popups.append(
+                    PatchViewer('Pull request #%d — changes' % n, out, on_line=lambda p, line: self.pr_line_comment(n, p, line))))
             elif v == 'checkout':
                 self.save_all(quiet=True)
-                rc, out, err = self._gh(['pr', 'checkout', str(n)], timeout=180)
-                self.status('Checked out pull request #%d' % n if rc == 0 else err.strip()[-200:], error=rc != 0)
-                self.check_external_changes()
-                if hasattr(self, 'git_refresh'):
+
+                def switched(out):
+                    self.status('Checked out pull request #%d' % n)
+                    self.check_external_changes()
                     self.git_refresh()
+                self._gh_then(['pr', 'checkout', str(n)], switched, timeout=180)
             elif v in ('comment', 'changes'):
                 def ok(vals):
                     body = vals[0].strip()
@@ -453,10 +470,9 @@ class ExtrasMixin:
                     self.status('Posted to #%d' % n)
                 self.popups.append(InputDialog('Pull request #%d' % n, [Field('Comment:' if v == 'comment' else 'What should change?', '')], ok, width=90))
             elif v == 'approve':
-                rc, out, err = self._gh(['pr', 'review', str(n), '--approve'])
-                self.status('Approved #%d' % n if rc == 0 else err.strip()[-200:], error=rc != 0)
+                self._gh_then(['pr', 'review', str(n), '--approve'], lambda out: self.status('Approved #%d' % n))
             elif v == 'web':
-                self._gh(['pr', 'view', str(n), '--web'])
+                self._gh_then(['pr', 'view', str(n), '--web'], lambda out: None)
         self.popups.append(ListPopup('Pull request #%d' % n, acts, act, filterable=False, width=70))
 
     def pr_line_comment(self, n, path, line):

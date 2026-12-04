@@ -236,6 +236,7 @@ class Terminal:
         self.in_fd = sys.stdin.fileno()
         self.out_fd = sys.stdout.fileno()
         self._saved = None
+        self._own = []                  # the real input and error output while the IDE has the screen
         self._last_size = None
         self._utf8 = codecs.getincrementaldecoder('utf-8')('replace')
 
@@ -247,6 +248,7 @@ class Terminal:
             import signal
             import termios
             import tty
+            self._hide()
             self._saved = termios.tcgetattr(self.in_fd)
             tty.setraw(self.in_fd, termios.TCSANOW)
             try:
@@ -263,6 +265,32 @@ class Terminal:
         elif self._saved is not None:
             import termios
             termios.tcsetattr(self.in_fd, termios.TCSADRAIN, self._saved)
+            self._show()
+
+    def _hide(self):
+        """Programs started by the IDE do not read its keys, and no stray message gets onto the screen."""
+        if self._own:
+            return
+        self._own = [os.dup(0), os.dup(2)]
+        from .project import CACHE_HOME
+        null = os.open(os.devnull, os.O_RDWR)
+        os.dup2(null, 0)
+        try:
+            os.makedirs(CACHE_HOME, exist_ok=True)
+            log = os.open(os.path.join(CACHE_HOME, 'messages.log'), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            os.dup2(log, 2)
+            os.close(log)
+        except OSError:
+            os.dup2(null, 2)
+        os.close(null)
+        self.in_fd = self._own[0]
+
+    def _show(self):
+        if self._own:
+            for fd, own in ((0, self._own[0]), (2, self._own[1])):
+                os.dup2(own, fd)
+                os.close(own)
+            self._own, self.in_fd = [], 0
 
     def suspend(self):
         """Give the terminal to another full-screen program (e.g. Claude Code); resume() takes it back."""

@@ -1226,16 +1226,16 @@ class Vim:
         self.block_home = ranges[0][:2]
 
     def block_shift(self, right, n):
-        from .buffer import INDENT
         b, ranges = self.b, self.block_ranges()
+        unit = b.indent
         self.block_top_left(ranges)
         for r, s, e in ranges:
             line = b.lines[r]
             if right and s < len(line):
-                b.lines[r] = line[:s] + INDENT * n + line[s:]
+                b.lines[r] = line[:s] + unit * n + line[s:]
             elif not right:
-                blanks = len(line[s:]) - len(line[s:].lstrip(' '))
-                b.lines[r] = line[:s] + line[s + min(blanks, len(INDENT) * n):]
+                blanks = len(line[s:]) - len(line[s:].lstrip(unit[0]))
+                b.lines[r] = line[:s] + line[s + min(blanks, len(unit) * n):]
         b.changed(ranges[0][0])
 
     def put_block(self, rows, n, after):

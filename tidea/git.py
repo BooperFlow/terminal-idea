@@ -33,10 +33,12 @@ class Git:
         """Like run, but the output stays bytes (contents of files in any encoding)."""
         if not self.exe:
             return 127, b'', 'git is not installed'
-        env = dict(os.environ, GIT_TERMINAL_PROMPT='0', GIT_PAGER='cat', LC_ALL=os.environ.get('LC_ALL', 'C.UTF-8'), **(env or {}))
+        # ssh and gpg must not ask for a password in the middle of the screen: without a terminal they fail or open a window
+        place = {'start_new_session': True} if os.name != 'nt' else {}
+        place.update({'input': input} if input is not None else {'stdin': subprocess.DEVNULL})
+        env = dict({k: v for k, v in os.environ.items() if k != 'GPG_TTY'}, GIT_TERMINAL_PROMPT='0', GIT_PAGER='cat', LC_ALL=os.environ.get('LC_ALL', 'C.UTF-8'), **(env or {}))
         try:
-            r = subprocess.run([self.exe] + args, cwd=cwd or self.root, input=input, capture_output=True,
-                               timeout=timeout, env=env)
+            r = subprocess.run([self.exe] + args, cwd=cwd or self.root, capture_output=True, timeout=timeout, env=env, **place)
         except (OSError, subprocess.TimeoutExpired) as e:
             return 1, b'', str(e)
         return r.returncode, r.stdout, r.stderr.decode('utf-8', 'replace')
@@ -58,7 +60,7 @@ class Git:
     # ------------------------------------------------------------ working tree
     def status(self):
         """[(XY, abs_path)] for changed/untracked files and (branch line) as header."""
-        rc, out, _ = self.run(['status', '--porcelain=v1', '-b', '-uall', '-z'])
+        rc, out, _ = self.run(['--no-optional-locks', 'status', '--porcelain=v1', '-b', '-uall', '-z'])
         if rc != 0:
             return '', []
         parts = out.split('\0')
@@ -75,7 +77,7 @@ class Git:
             xy, path = p[:2], p[3:]
             if xy[0] in 'RC':          # renamed: next entry is the source path
                 i += 1
-            items.append((xy, os.path.join(self.root, path)))
+            items.append((xy, os.path.join(self.root, *path.split('/'))))
         return header, items
 
     def head_text(self, path):

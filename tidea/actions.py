@@ -11,6 +11,7 @@ from .buffer import Buffer, FileChanged
 from .codeinsight import Intel
 from .javatools import Analyzer, Builder, java_bin
 from .project import Project, add_recent_project, create_project, recent_projects
+from .trust import set_trust
 from .util import rel, shorten_home
 from .widgets import ConfirmDialog, Field, FileBrowser, InputDialog, ListItem, ListPopup, MenuPopup, TextViewer
 from .editing import EditingMixin
@@ -55,6 +56,7 @@ class ActionsMixin(EditingMixin, PanelsMixin, FixesMixin, RunningMixin, VcsMixin
             self.save_workspace()
             self.stop_services()
         self.project = Project(path)
+        self.check_trust()
         if lang:
             self.project.config['lang'] = lang
             self.project.save_config()
@@ -158,7 +160,9 @@ class ActionsMixin(EditingMixin, PanelsMixin, FixesMixin, RunningMixin, VcsMixin
                   Field('Interface language:', choices=['auto (system)', 'English', 'Русский']),
                   Field(self.ai('Claude completions while typing (gray text, Tab accepts; uses your Claude plan):'), choices=['off', 'on']),
                   Field('Editor tab limit (older unmodified tabs close):', choices=['20', '10', '30', 'unlimited']),
-                  Field('AI assistant:', choices=['Claude Code', 'OpenCode', 'Claude Code + OpenCode'])]
+                  Field('AI assistant:', choices=['Claude Code', 'OpenCode', 'Claude Code + OpenCode']),
+                  Field('The project tree follows the editor:', choices=['on', 'off'])]
+        fields[12].choice = 0 if st.get('tree_follow', True) else 1
         fields[11].choice = list(AI_CHOICES).index(st['assistant']) if st.get('assistant') in AI_CHOICES else 0
         fields[9].choice = 1 if st.get('claude_completions') else 0
         fields[10].choice = {20: 0, 10: 1, 30: 2, 0: 3}.get(st.get('tab_limit', 20), 0)
@@ -171,7 +175,7 @@ class ActionsMixin(EditingMixin, PanelsMixin, FixesMixin, RunningMixin, VcsMixin
         fields[6].choice = modes.index(st['update_mode'])
 
         def ok(vals):
-            lang, cstd, cxxstd, py, cflags, preview, upd, theme, ui, ghost, tabs, assistant = vals
+            lang, cstd, cxxstd, py, cflags, preview, upd, theme, ui, ghost, tabs, assistant, follow = vals
             if py.strip() and not os.path.isfile(os.path.expanduser(py.strip())):
                 return 'Python interpreter not found: %s' % py
             old = (cfg.get('lang'), cfg.get('preview', True))
@@ -187,6 +191,7 @@ class ActionsMixin(EditingMixin, PanelsMixin, FixesMixin, RunningMixin, VcsMixin
             s2['theme'] = theme
             s2['claude_completions'] = ghost == 'on'
             s2['assistant'] = list(AI_CHOICES)[['Claude Code', 'OpenCode', 'Claude Code + OpenCode'].index(assistant)]
+            s2['tree_follow'] = follow == 'on'
             s2['tab_limit'] = 0 if tabs == 'unlimited' else int(tabs)
             updater.save_settings(s2)
             from .i18n import set_lang
@@ -506,6 +511,7 @@ class ActionsMixin(EditingMixin, PanelsMixin, FixesMixin, RunningMixin, VcsMixin
                     f.write(codegen.new_class_source('', 'MyKarel', 'Karel program').replace(
                         '    public void run() {\n        \n',
                         '    public void run() {\n        move();\n        turnLeft();\n'))
+            set_trust(root, True)
             self.open_project(root)
             if tmpl == 'Java: Karel (Stanford)':
                 self.status('Put karel.jar into %s/lib (and world files into worlds/)' % shorten_home(root))
@@ -820,12 +826,21 @@ class ActionsMixin(EditingMixin, PanelsMixin, FixesMixin, RunningMixin, VcsMixin
 
     def toggle_project(self):
         if self.focus == 'project':
-            self.show_project = False
-            self.focus = 'editor'
+            self.hide_project()
         else:
             self.show_project = True
             self.focus = 'project'
             self.select_in_project(focus=True)
+
+    def hide_project(self):
+        self.show_project = False
+        self.tree_search = ''
+        if self.focus == 'project':
+            self.focus = 'editor'
+
+    def hide_project_click(self):
+        self.hide_project()
+        self.ignore_double = True       # editor tabs take the place of the button: a double click would close one
 
     def toggle_bottom(self, tab):
         if self.bottom_visible and self.bottom_tab == tab and self.focus == 'bottom':
@@ -855,7 +870,7 @@ class ActionsMixin(EditingMixin, PanelsMixin, FixesMixin, RunningMixin, VcsMixin
 
     def hide_active_tool(self):
         if self.focus == 'project':
-            self.show_project = False
+            self.hide_project()
         elif self.bottom_visible:
             self.bottom_visible = False
         self.focus = 'editor'
@@ -863,13 +878,8 @@ class ActionsMixin(EditingMixin, PanelsMixin, FixesMixin, RunningMixin, VcsMixin
     def select_in_project(self, focus=False):
         b = self.buf
         self.show_project = True
-        if b and b.path and b.path.startswith(self.project.root):
-            self.project.reveal(b.path)
-            nodes = self.project.tree()
-            for i, n in enumerate(nodes):
-                if n.path == b.path:
-                    self.tree_sel = i
-                    break
+        if b and b.path:
+            self.select_path(b.path)
         self.focus = 'project'
 
     def toggle_dir(self, path):
@@ -946,7 +956,7 @@ class ActionsMixin(EditingMixin, PanelsMixin, FixesMixin, RunningMixin, VcsMixin
         return [
             ('File', [('New Project…', '', self.new_project_dialog), ('New Java Class…', 'Alt+Insert', self.new_class_dialog),
                       ('New File…', '', self.new_file_dialog), ('New Package / Directory…', '', self.new_dir_dialog), None,
-                      ('Open Project…', '', self.open_project_dialog), ('Recent Projects…', '', self.recent_projects_popup), None,
+                      ('Open Project…', '', self.open_project_dialog), ('Clone Repository…', '', self.clone_dialog), ('Recent Projects…', '', self.recent_projects_popup), None,
                       ('Settings…', 'Ctrl+Alt+S', self.settings_dialog),
                       ('Local History…', 'Alt+Shift+H', self.local_history), ('Keymap…', '', self.keymap_dialog),
                       ('Project SDK (Java version)…', '', self.project_sdk_popup), None,

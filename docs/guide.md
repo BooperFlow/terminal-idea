@@ -41,6 +41,11 @@ automatically and not checking.
 Any folder is a project. **File → Open Project…** accepts a typed path (Tab completes it), the folder dialog of the system, or the built-in browser,
 which also works without graphics. The language is detected from the files; change it in **File → Settings…**.
 
+- **File → Clone Repository…** (C on the start screen) gets a project from Git; `owner/name` means GitHub.
+- A new project with build files, Lombok or settings that name programs is opened for viewing first: the IDE asks whether you trust it, because build
+  tools and language servers run code from it. **File → Trust This Project…** does it later.
+- **The project tree** follows the editor (File → Settings… turns that off) and shows the changes of Git in colour. Ctrl+C, Ctrl+X and Ctrl+V copy
+  and move files; right click → Move… Packages, imports and includes of Java, Python, JavaScript, TypeScript, C and C++ are corrected.
 - Sources are in `src/main/java`, `src/` or the project folder itself. All `*.jar` files in the project folder and in `lib/` are on the classpath.
 - Lombok works when its jar is on the classpath; completion knows the generated methods. Other annotation processors are not run.
 - Maven, Gradle, CMake and Makefile are detected. Ctrl+F9 builds with them.
@@ -92,6 +97,8 @@ Ctrl+Alt+L aligns the code; Ctrl+Alt+M turns the selected lines into a procedure
 - Folding with Alt+- and Alt+=, split editor with Ctrl+Alt+\\, soft wrap with Alt+Shift+W, Markdown preview with Alt+Shift+M.
 - **View → Vim Mode**: motions, operators, text objects, registers, marks, macros and commands; `:help` lists them. Menus and shortcuts with Alt keep working.
 - Files are saved after 15 seconds without typing and when the terminal loses focus. Unsaved text survives a crash.
+- Indentation comes from `.editorconfig`, or is the same as in the rest of the file. `trim_trailing_whitespace`, `insert_final_newline`, and for new
+  files `end_of_line` and `charset` are used too.
 - The encoding, BOM and line endings of a file stay as they were; **File → File Encoding…** changes them.
 - If another program changed a file you are editing, autosave leaves it alone and Ctrl+S asks what to keep.
 - **File → Local History…** (Alt+Shift+H) has every saved version of a file.
@@ -116,14 +123,16 @@ Click left of a line number or press Ctrl+F8 to set a breakpoint, then Shift+F9 
 
 **File → Run in Container…** builds, runs, debugs and tests in Docker or Podman on Linux and macOS. New terminals open there too. Choose:
 
-- a **dev container** (`devcontainer.json`): image or Dockerfile, environment variables, forwarded ports, user and `postCreateCommand` are used;
-  Docker Compose and features are not supported;
+- a **dev container** (`devcontainer.json`): image or Dockerfile, environment variables, forwarded ports, user and `postCreateCommand` are used,
+  also with Docker Compose; features are not supported;
+- a service of a **Docker Compose** file; the services it depends on start too;
 - the **Dockerfile** of the project, or any **image**.
 
 The IDE asks before it starts the container of a project you have just opened, and stops it when you leave. Debugging C, C++, Rust, Go and
 assembly needs gdb in the container; the IDE offers to install it. The checks while you type work on your computer. Java is compiled by the IDE, so the version in **Project SDK** must not be newer than the one in the container.
 
-**File → Open Remote Project (SSH)…** mounts a folder of a server with `sshfs`. Programs are built, tested and run on the server; the terminal opens there too. The debugger works on your computer.
+**File → Open Remote Project (SSH)…** mounts a folder of a server with `sshfs`. Programs are built, tested and run on the server; the terminal opens there too. The debugger works there too;
+C, C++, Rust, Go and assembly need gdb on the server, otherwise the IDE offers to debug on your computer. Log in without a password first (`ssh-copy-id`).
 
 **The IDE itself on a server.** Copied text reaches the clipboard of your computer if the terminal supports OSC 52 (kitty, WezTerm, Windows Terminal;
 iTerm2 after you allow it). tmux has to be 3.2 or newer. Paste with the shortcut of the terminal, usually Ctrl+Shift+V.
@@ -148,7 +157,7 @@ iTerm2 after you allow it). tmux has to be 3.2 or newer. Paste with the shortcut
 
 - **Terminal**: Alt+F12 or Alt+T.
 - **HTTP client**: write `GET https://…` in a `.http` file and press F5. Variables like `{{host}}` come from `http-client.env.json`.
-- **Databases**: SQLite and PostgreSQL (through `psql`). In a `.sql` file F5 runs the statement under the caret.
+- **Databases**: SQLite, PostgreSQL (through `psql`), MySQL and MariaDB (through `mysql`). In a `.sql` file F5 runs the statement under the caret.
 - **Build → Add Library from Maven Central…**, **Build → Maven / Gradle Tasks…**
 - Pictures open in kitty, Ghostty, WezTerm and iTerm2.
 
@@ -173,7 +182,7 @@ iTerm2 after you allow it). tmux has to be 3.2 or newer. Paste with the shortcut
 | Rename / format / optimize imports | Shift+F6 / Ctrl+Alt+L / Ctrl+Alt+O |
 | Comment / duplicate / delete / move a line | Ctrl+/ / Ctrl+D / Ctrl+Y / Alt+Shift+↑↓ |
 | Undo / redo | Ctrl+Z / Alt+Shift+Z |
-| Project / Run / Problems / Terminal | Alt+1 / Alt+4 / Alt+6 / Alt+F12 |
+| Project (or « in its title, » in the toolbar) / Run / Problems / Terminal | Alt+1 / Alt+4 / Alt+6 / Alt+F12 |
 | Distraction-free / presentation | Alt+Shift+X / Alt+Shift+P |
 | Menu / all shortcuts | F10 / F1 |
 | Back to the editor / hide the window | Esc / Shift+Esc |
