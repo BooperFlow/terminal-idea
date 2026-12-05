@@ -113,6 +113,11 @@ class Snapshot:
 
 class OpenCodeChat(ClaudeChat):
     key, name, product, icon = 'opencode', 'OpenCode', 'OpenCode', '◈'
+    efforts = ('minimal', 'low', 'medium', 'high', 'max')        # opencode run --variant (what the model has of them)
+
+    @staticmethod
+    def effort_args(level):
+        return ['--variant', level] if level else []
     install_hint = INSTALL_HINT
     install_short = 'OpenCode was not found: curl -fsSL https://opencode.ai/install | bash'
     about = 'Chat with OpenCode (opencode CLI) and the model you have connected there.'
@@ -124,7 +129,7 @@ class OpenCodeChat(ClaudeChat):
         self.before = None
 
     def command(self, exe):
-        cmd = [exe, 'run', '--standalone', '--format', 'json', '--agent', 'build']
+        cmd = [exe, 'run', '--standalone', '--format', 'json', '--agent', 'build'] + self.chat_effort()
         if self.mode == 'full':
             cmd.append('--auto')
         if self.session_id:
@@ -246,7 +251,7 @@ def session_history(session, cwd):
     return out
 
 
-def oneshot(prompt, cwd, on_done, timeout=240):
+def oneshot(prompt, cwd, on_done, timeout=240, effort=''):
     """Ask OpenCode once (read-only, not kept in the list of conversations) on a worker thread; see claude.oneshot."""
     exe = find_opencode()
     if not exe:
@@ -254,7 +259,7 @@ def oneshot(prompt, cwd, on_done, timeout=240):
         return
 
     def work():
-        cmd = [exe, 'run', '--standalone', '--archived', '--format', 'json', '--agent', 'build']
+        cmd = [exe, 'run', '--standalone', '--archived', '--format', 'json', '--agent', 'build'] + OpenCodeChat.effort_args(effort)
         try:
             r = subprocess.run(cmd, input=prompt.encode('utf-8'), capture_output=True, cwd=cwd, env=mode_env('ask'), timeout=timeout)
         except subprocess.TimeoutExpired:

@@ -246,6 +246,10 @@ and `"env"` adds environment variables. Saved, the assistant is in the Settings 
 - **Alt+A** opens the chat. Tab switches the mode: **Ask** only reads, **Code** changes files of the project, **Full** may run any command once you have confirmed the mode.
 - After changes **Review** shows every difference; keep or revert each file. Earlier versions are in the local history.
 - **Alt+I** rewrites the selected code, Ctrl+G in the commit window writes the message, **Alt+Shift+A** opens the assistant in full screen.
+- **File → AI Effort…** sets how hard the assistant thinks, separately for the chat, code completion, edits, commit messages and reviews:
+  a weaker level answers sooner. `default` leaves it to the assistant. Claude Code gets `--effort`, OpenCode `--variant`; a level an
+  assistant does not have becomes the nearest weaker one. An assistant of `assistants.json` takes it with `"effort": ["-c",
+  "model_reasoning_effort={effort}"]` (and `"efforts"`, the levels it knows).
 
 ## Other tools
 

@@ -216,14 +216,12 @@ class LiveProfileMixin:
         title = 'Python profile (%d samples: share of time on the stack, project code)' % data.get('samples', 0)
         self._profile_show(title, rows, [('Memory allocated while it was measured, by line', mem)] if data.get('memory') else ())
 
-    def menus_base(self):
-        menus = super().menus_base()
+    def add_menus(self, menus):
         for title, items in menus:
             if title == 'Run':
                 at = next((i for i, it in enumerate(items) if it and it[0].startswith('Profile')), None)
                 if at is not None:
                     items.insert(at + 1, ('Profile a Running Program…', '', self.profile_process_dialog))
-        return menus
 
 
 def run_sampler_here(out, secs, memory=True):

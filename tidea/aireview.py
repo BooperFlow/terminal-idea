@@ -78,6 +78,8 @@ class AiReviewMixin:
 
         def done(text, err):
             popup.reviewing = False
+            if popup not in self.popups:
+                return                                                # the dialog was closed meanwhile: no commit
             popup.reviewed = key
             if err:
                 popup.note = self.ai('Claude could not review it (%s); commit again to commit anyway') % err
@@ -94,7 +96,7 @@ class AiReviewMixin:
                 return
             popup.note = self.ai('✦ Claude marked %d possible bugs (▲ in the code, Problems window); commit again to commit anyway') % marked
             popup.findings = found
-        self.ai_oneshot(PROMPT + diff[:60000], done, timeout=300)
+        self.ai_oneshot(PROMPT + diff[:60000], done, timeout=300, place='review')
 
     def ai_review_mark(self, found):
         """Warnings on the lines; -> how many were placed."""
@@ -170,10 +172,8 @@ class AiReviewMixin:
         if self.ai_marks:
             self.ai_marks_apply({os.path.realpath(path)})
 
-    def menus_base(self):
-        menus = super().menus_base()
+    def add_menus(self, menus):
         if self.ai_marks:
             for title, items in menus:
                 if title == 'Git':
                     items.append(('Clear AI Review Marks', '', self.clear_ai_marks))
-        return menus

@@ -9,6 +9,7 @@ from .highlight import KEYWORDS, PRIMITIVES
 from .javaparse import split_top, compact
 from .javatools import Helper
 from .util import fuzzy, strip_packages
+from . import errlog
 
 PKG_ORDER = ['java.lang', 'java.util', 'java.io', 'java.nio.file', 'java.time', 'java.util.function',
              'java.util.stream', 'java.math', 'java.util.concurrent', 'java.net', 'java.text', 'java.nio',
@@ -866,7 +867,6 @@ class Intel:
                 items.append(it)
         # classes
         seen_cls = set()
-        pkg = finfo.package
         if self.app.project:
             for name, q, f, t, info in self.app.project.classes():
                 if prefix and fuzzy(prefix, name) is None:
@@ -913,7 +913,7 @@ class Intel:
                 with self.jedi_lock:
                     self.jedi().Script(code=buf.text(), path=buf.path).complete(1, 0)
             except Exception:  # noqa: BLE001 - nobody waits for the answer
-                pass
+                errlog.note()
 
     def complete_other(self, buf, explicit):
         from .languages import (LIVE_TEMPLATES as LT, C_KEYWORDS, CPP_KEYWORDS, PY_KEYWORDS, PY_BUILTINS,

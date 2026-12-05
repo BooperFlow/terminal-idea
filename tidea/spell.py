@@ -13,6 +13,7 @@ import threading
 import time
 
 from .i18n import trm
+from .util import shorten_home
 from .widgets import ListItem, ListPopup
 
 WORD = re.compile(r"[A-Za-zА-Яа-яЁё]+(?:['’][A-Za-z]+)?")
@@ -367,7 +368,8 @@ class SpellMixin:
         s, e, word = hit
         sugg = self.speller.result(word) or []
         items = [ListItem(x, trm('instead of %s') % word, ('fix', x), 'action') for x in sugg[:8]]
-        items.append(ListItem(trm('Add "%s" to the dictionary') % word, '~/.config/terminal-idea/words.txt', ('add', word), 'action'))
+        from .project import CONFIG_HOME
+        items.append(ListItem(trm('Add "%s" to the dictionary') % word, shorten_home(os.path.join(CONFIG_HOME, 'words.txt')), ('add', word), 'action'))
         items.append(ListItem(trm('Other actions…'), '', ('more', None), 'action'))
 
         def pick(it):
@@ -384,40 +386,69 @@ class SpellMixin:
         self.popups.append(ListPopup(trm('Spelling: %s') % word, items, pick, width=70))
 
     # ---------- commit messages
-    def misspelled_text(self, text):
-        """[(word, [suggestions])] of a text, checked now (a commit message is short)."""
+    def _message_words(self, text):
         mine = self._words()
-        words = [w for line in text.split('\n') if not line.startswith('#') for _, _, w in words_of_line(line) if w.lower() not in mine]
-        if not words or not self.spell_on():
-            return []
-        done = threading.Event()
-        self.speller.ask(words, done.set)
-        end = time.time() + 5
-        while any(self.speller.result(w) == 'unknown' for w in words) and time.time() < end:
-            time.sleep(0.02)
+        return [w for line in text.split('\n') if not line.startswith('#') for _, _, w in words_of_line(line) if w.lower() not in mine]
+
+    def _misspelled(self, words):
         return [(w, self.speller.result(w)) for w in dict.fromkeys(words) if self.speller.result(w) not in (None, 'unknown')]
 
-    def git_commit_with(self, paths, msg, amend=False, push=False):
-        wrong = self.misspelled_text(msg)
-        if wrong and getattr(self, '_spell_accepted', None) != msg:
-            self._spell_accepted = msg
-            return trm('Check the spelling: %s — commit again to keep it') % ', '.join(
-                '%s (%s)' % (w, s[0]) if s else w for w, s in wrong[:5])
-        return super().git_commit_with(paths, msg, amend, push)
+    def _wait_known(self, words, wait):
+        self.speller.ask(words, lambda: None)
+        end = time.time() + wait
+        while any(self.speller.result(w) == 'unknown' for w in words) and time.time() < end:
+            time.sleep(0.02)
 
-    def stop_services(self):
+    def misspelled_text(self, text, wait=5):
+        """[(word, [suggestions])] of a text, checked now; waits for the checker (not in the thread of the screen)."""
+        words = self._message_words(text)
+        if not words or not self.spell_on():
+            return []
+        self._wait_known(words, wait)
+        return self._misspelled(words)
+
+    def spell_before_commit(self, popup, msg, then):
+        """then() when the commit may go on. The words are checked in the background, so the screen does not wait for
+        the checker; a message with mistakes stops the commit once, and committing it again commits it."""
+        words = self._message_words(msg) if self.spell_on() else []
+        if not words or getattr(self, '_spell_accepted', None) == msg:
+            then()
+            return
+
+        def finish():
+            popup.spelling = False
+            if popup not in self.popups:
+                return                                          # the dialog was closed meanwhile: no commit
+            wrong = self._misspelled(words)
+            if not wrong:
+                popup.note = ''
+                then()
+                return
+            self._spell_accepted = msg
+            popup.note = trm('Check the spelling: %s — commit again to keep it') % ', '.join(
+                '%s (%s)' % (w, s[0]) if s else w for w, s in wrong[:5])
+        if not any(self.speller.result(w) == 'unknown' for w in words):
+            popup.spelling = True
+            finish()
+            return
+        popup.spelling = True
+        popup.note = trm('Checking the spelling…')
+
+        def work():
+            self._wait_known(words, 5)
+            self.post(finish)
+        threading.Thread(target=work, daemon=True).start()
+
+    def on_stop_services(self):
         sp = self.__dict__.pop('_speller', None)
         if sp:
             sp.close()
-        return super().stop_services()
 
-    def menus_base(self):
-        menus = super().menus_base()
+    def add_menus(self, menus):
         for title, items in menus:
             if title == 'View':
                 at = next((i for i, it in enumerate(items) if it and it[0] == 'Semantic Highlighting'), len(items) - 1)
                 items.insert(at + 1, ('Spelling: On' if self.spell_on() else 'Spelling: Off', '', self.toggle_spell))
-        return menus
 
 
 def available():

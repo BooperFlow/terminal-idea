@@ -19,7 +19,8 @@ import urllib.request
 from . import languages, textfile
 from .project import CACHE_HOME, load_json, load_json_often, save_json
 from .util import clip, rel, swidth
-from .widgets import ConfirmDialog, Field, InputDialog, ListItem, ListPopup, TextViewer
+from .widgets import Field, InputDialog, ListItem, ListPopup
+from . import errlog
 
 HTTP_METHODS = ('GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS')
 HTTP_LINE = re.compile(r'^\s*(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+(\S+)(?:\s+HTTP/[\d.]+)?\s*$')
@@ -545,7 +546,7 @@ class ToolsMixin:
                 from . import buildsys
                 self.load_tool_classpath(buildsys.detect(self.project.root))
             except Exception:  # noqa: BLE001
-                pass
+                errlog.note()
 
     # ================================================================ remote projects over SSH
     def open_remote_dialog(self):

@@ -842,8 +842,7 @@ class SessionMixin:
         self.term.write(DETACH.decode('ascii'))
         self.status('Detached: `tidea` shows it again')
 
-    def menus_base(self):
-        menus = super().menus_base()
+    def add_menus(self, menus):
         if os.environ.get('TIDEA_SESSION'):
             st = self.guests_state() or {}
             for title, items in menus:
@@ -852,4 +851,3 @@ class SessionMixin:
                     items[at:at] = [('Detach (Keep Running)', '', self.detach_session)] + \
                         ([] if WINDOWS else [('Share Session…', '', self.share_session_dialog)]) + \
                         [('Guests Only Watch' if st.get('typing') else 'Guests May Type', '', self.toggle_guests_type)]
-        return menus

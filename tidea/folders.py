@@ -185,13 +185,11 @@ class FoldersMixin:
             return []
         return [('Make It the Main Folder', '', lambda: self.make_main(n.path)), ('Remove from the Window', '', lambda: self.remove_folder(n.path)), None]
 
-    def menus_base(self):
-        menus = super().menus_base()
+    def add_menus(self, menus):
         for title, items in menus:
             if title == 'File':
                 at = next(i for i, it in enumerate(items) if it and it[0] == 'Open Project…')
                 items.insert(at + 1, ('Add Folder to the Window…', '', self.add_folder_dialog))
-        return menus
 
 
 def colours_of(g, folder):

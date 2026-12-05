@@ -117,14 +117,12 @@ class JavaMonitorMixin:
                 self.status('The heap of %d' % pid)
         threading.Thread(target=work, daemon=True).start()
 
-    def menus_base(self):
-        menus = super().menus_base()
+    def add_menus(self, menus):
         for title, items in menus:
             if title == 'Run':
                 at = next((i for i, it in enumerate(items) if it and it[0] == 'Attach to Process…'), None)
                 if at is not None:
                     items.insert(at + 1, ('Java Threads and Memory…', '', self.java_monitor_dialog))
-        return menus
 
 
 def stamp():

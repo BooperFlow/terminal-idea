@@ -8,6 +8,7 @@ import functools
 import os
 
 from .languages import lang_of
+from . import errlog
 
 FAMILY = {'java': 'java', 'kotlin': 'java', 'python': 'python', 'javascript': 'js', 'typescript': 'js',
           'c': 'native', 'cpp': 'native', 'rust': 'native', 'go': 'native', 'asm': 'native'}
@@ -153,15 +154,14 @@ class MultiDebugMixin:
                 s.remove_breakpoint(b.path, row)
         return res
 
-    def stop_services(self):
+    def on_stop_services(self):
         for s in list(self.debug_sessions):
             if s.active and s is not self.debug:
                 try:
                     s.stop()
                 except Exception:  # noqa: BLE001
-                    pass
+                    errlog.note()
         self.debug_sessions.clear()
-        return super().stop_services()
 
     def draw_debug_tabs(self, y, x0, w):
         """The programs that are debugged, when there are several. -> True when drawn."""
@@ -182,14 +182,12 @@ class MultiDebugMixin:
             x += len(text) + 1
         return True
 
-    def menus_base(self):
-        menus = super().menus_base()
+    def add_menus(self, menus):
         if len(self.live_sessions()) > 1:
             for title, items in menus:
                 if title == 'Run':
                     at = next((i for i, it in enumerate(items) if it and it[0] == 'Stop'), len(items) - 1)
                     items.insert(at + 1, ('Next Debugged Program', '', self.next_debug_session))
-        return menus
 
 
 @functools.lru_cache(maxsize=None)

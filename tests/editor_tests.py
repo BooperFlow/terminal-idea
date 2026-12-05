@@ -919,8 +919,6 @@ def project_panel_tests():
 
 def move_tests():
     """Files are moved, renamed and copied; afterwards the programs must still compile and say the same."""
-    import ast
-    from tidea import javatools
 
     def java(a, d, main):
         out = os.path.join(tempfile.mkdtemp(dir=HOME))
@@ -4149,13 +4147,276 @@ def spelling_tests():
         a.popups[-1].on_select(next(i for i in a.popups[-1].items if i.value[0] == 'add'))
         a.popups.clear()
         check('spelling: a word of yours is kept', marks(b, [0]) == [[]], marks(b, [0]))
-        check('spelling: a commit message with a mistake is stopped once', 'teh' in a.git_commit_with([], 'Fix teh parser') and
+        check('spelling: a commit message with a mistake', [w for w, _ in a.misspelled_text('Fix teh parser')] == ['teh'] and
               a.misspelled_text('Fix the parser') == [])
         a.toggle_spell()
         check('spelling: it can be turned off', marks(b, [1]) == [[]])
         a.toggle_spell()
     finally:
         a.stop_services()
+
+def commit_spelling_tests():
+    """The spelling of a commit message is checked in the background: the screen does not wait for the checker."""
+    import threading
+    d = Dir()
+    repo = d.path('repo')
+    os.makedirs(repo)
+
+    def git(*args):
+        return subprocess.run(['git', '-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false'] + list(args), cwd=repo,
+                              capture_output=True, text=True, check=True).stdout
+    git('init', '-q', '-b', 'main')
+    git('config', 'user.name', 't')
+    git('config', 'user.email', 't@t')
+    git('config', 'commit.gpgsign', 'false')
+    d.write('repo/.gitignore', b'.tidea\n')
+    d.write('repo/a.py', b'x = 1\n')
+    git('add', '.')
+    git('commit', '-q', '-m', 'first')
+    a = make_app(repo, ['a.py'])
+    a.resync_terminal = lambda: None
+
+    class SlowSpeller:
+        """Answers after 0.6 s; 'teh' and 'wrogn' are wrong."""
+        def __init__(self):
+            self.known, self.asked = {}, []
+
+        def result(self, w):
+            return self.known.get(w, 'unknown')
+
+        def ask(self, words, done):
+            self.asked.append(list(words))
+
+            def work():
+                time.sleep(0.6)
+                for w in words:
+                    self.known[w] = {'teh': ['the'], 'wrogn': ['wrong']}.get(w)
+                done()
+            threading.Thread(target=work, daemon=True).start()
+
+        def close(self):
+            pass
+    a.__dict__['_speller'] = sp = SlowSpeller()
+    a.__dict__['_user_words'] = (time.time() + 3600, set())
+
+    def dialog(msg):
+        a.git_refresh()
+        a.git_checked = {p for _, p in a.git_items}
+        a.git_commit_dialog()
+        pop = a.popups[-1]
+        pop.msg.set(msg) if hasattr(pop.msg, 'set') else setattr(pop.msg, 'text', msg)
+        return pop
+    try:
+        d.write('repo/a.py', b'x = 2\n')
+        pop = dialog('Fix teh parser')
+        t0 = time.time()
+        pop._commit(push=False)
+        took = time.time() - t0
+        check('commit spelling: the screen does not wait for the checker', took < 0.3 and pop.spelling and not pop.done, (took, pop.note))
+        check('commit spelling: it says it is checking', 'spelling' in pop.note.lower(), pop.note)
+        pop._commit(push=False)
+        check('commit spelling: Commit again while checking does nothing', not pop.done and git('log', '-1', '--format=%s').strip() == 'first')
+        pump(a, lambda: not pop.spelling, 5)
+        check('commit spelling: the mistake stops the commit once', not pop.done and 'teh (the)' in pop.note and
+              git('log', '-1', '--format=%s').strip() == 'first', pop.note)
+        pop._commit(push=False)
+        pump(a, lambda: pop.done, 3)
+        check('commit spelling: committing again commits it', pop.done and git('log', '-1', '--format=%s').strip() == 'Fix teh parser', pop.note)
+        a.popups.clear()
+
+        d.write('repo/a.py', b'x = 3\n')
+        pop = dialog('A wrogn word')
+        pop._commit(push=False)
+        a.popups.remove(pop)                                    # Esc while the words are checked
+        pump(a, lambda: not pop.spelling, 5)
+        pump(a, lambda: False, 0.3)
+        check('commit spelling: a dialog closed meanwhile commits nothing', not pop.done and git('log', '-1', '--format=%s').strip() == 'Fix teh parser')
+
+        pop = dialog('Change the number')
+        pop._commit(push=False)
+        pump(a, lambda: pop.done, 5)
+        check('commit spelling: a right message is committed when it is checked', pop.done and git('log', '-1', '--format=%s').strip() == 'Change the number', pop.note)
+        a.popups.clear()
+
+        d.write('repo/a.py', b'x = 4\n')
+        n = len(sp.asked)
+        pop = dialog('Change the number')
+        pop._commit(push=False)
+        check('commit spelling: known words commit at once', pop.done and len(sp.asked) == n, pop.note)
+        a.popups.clear()
+
+        from tidea import updater
+        st = updater.settings()
+        st['ai_review_commit'] = True
+        updater.save_settings(st)
+        answers = []
+        a.ai_oneshot = lambda prompt, on_done, timeout=240, place=None: answers.append(on_done)
+        d.write('repo/a.py', b'x = 5\n')
+        pop = dialog('Change the number')                     # words known already: the review starts at once
+        pop._commit(push=False)
+        a.popups.remove(pop)                                    # Esc while the assistant reviews
+        answers and answers[0]('[]', None)
+        pump(a, lambda: False, 0.3)
+        check('AI review: a dialog closed meanwhile commits nothing', answers and not pop.done and
+              git('log', '-1', '--format=%s').strip() == 'Change the number' and 'x = 5' not in git('show', '--stat', 'HEAD'), len(answers))
+    finally:
+        from tidea import updater
+        st = updater.settings()
+        st.pop('ai_review_commit', None)
+        updater.save_settings(st)
+        a.stop_services()
+
+
+def ai_effort_tests():
+    """How hard the assistant thinks, chosen for each place where the IDE asks it."""
+    from tidea import assistants, updater
+    from tidea.claude import ClaudeChat
+    from tidea.opencode import OpenCodeChat
+    from tidea.cliassistant import make
+    st = {'ai_effort': {'chat': 'minimal', 'complete': 'low', 'edit': 'xhigh', 'review': 'max', 'commit_message': 'nonsense'}}
+    got = [assistants.effort(st, p, ClaudeChat) for p in ('chat', 'complete', 'edit', 'review', 'commit_message', 'other')]
+    check('effort: Claude, a level it lacks becomes the nearest weaker one (or its weakest)', got == ['low', 'low', 'xhigh', 'max', '', ''], got)
+    got = [assistants.effort(st, p, OpenCodeChat) for p in ('chat', 'edit', 'review')]
+    check('effort: OpenCode', got == ['minimal', 'high', 'max'], got)
+    check('effort: none chosen, or an assistant without levels: its default', assistants.effort({}, 'chat', ClaudeChat) == '' and
+          assistants.effort(st, 'review', make({'name': 'Plain', 'command': ['plain']})) == '')
+    check('effort: the arguments', ClaudeChat.effort_args('high') == ['--effort', 'high'] and OpenCodeChat.effort_args('max') == ['--variant', 'max'] and
+          ClaudeChat.effort_args('') == [])
+    codex = make({'name': 'Codex', 'command': ['codex', 'exec', '{prompt}'], 'effort': ['-c', 'model_reasoning_effort={effort}']})
+    check('effort: an assistant of assistants.json', codex.efforts == ('low', 'medium', 'high') and
+          codex.effort_args('high') == ['-c', 'model_reasoning_effort=high'] and assistants.effort(st, 'review', codex) == 'high',
+          (codex.efforts, codex.effort_args('high')))
+
+    a = make_app(tempfile.mkdtemp(dir=HOME))
+    saved = updater.settings()
+    try:
+        a.ai_effort_dialog()
+        dlg = a.popups.pop()
+        check('effort dialog: a field for every place, "default" at first', len(dlg.fields) == len(assistants.PLACES) and
+              all(f.value == 'default' for f in dlg.fields), [f.value for f in dlg.fields])
+        check('effort dialog: says which levels the assistant knows', 'xhigh' in dlg.hint and 'Claude Code' in dlg.hint, dlg.hint)
+        vals = ['high', 'low', 'default', 'medium', 'max']
+        dlg.on_ok(vals)
+        check('effort dialog: saved', updater.settings().get('ai_effort') == {'chat': 'high', 'complete': 'low', 'commit_message': 'medium', 'review': 'max'},
+              updater.settings().get('ai_effort'))
+        a.ai_effort_dialog()
+        dlg = a.popups.pop()
+        check('effort dialog: shows what was chosen', [f.value for f in dlg.fields] == vals, [f.value for f in dlg.fields])
+        check('effort: the menu has it', any(it and it[0] == 'AI Effort…' for t, items in a.menus_base() if t == 'File' for it in items))
+
+        chat = ClaudeChat(a)
+        cmd = chat.command('claude')
+        check('effort: the chat of Claude asks with it', cmd[cmd.index('--effort') + 1] == 'high' if '--effort' in cmd else False, cmd)
+        oc = OpenCodeChat(a).command('opencode')
+        check('effort: the chat of OpenCode asks with it', '--variant' in oc and oc[oc.index('--variant') + 1] == 'high', oc)
+
+        asked = []
+        keep = ClaudeChat.ask_once
+        ClaudeChat.ask_once = staticmethod(lambda prompt, cwd, on_done, timeout=240, **kw: asked.append(kw))
+        try:
+            a.ai_oneshot('q', lambda t, e: None, place='review')
+            a.ai_oneshot('q', lambda t, e: None, place='edit')
+            a.ai_oneshot('q', lambda t, e: None, place='complete')
+        finally:
+            ClaudeChat.ask_once = keep
+        check('effort: one question asks with the level of its place (none for a default)', asked == [{'effort': 'max'}, {}, {'effort': 'low'}], asked)
+
+        from harness import ROOT
+        src = {}
+        for n in ('extras.py', 'features.py', 'more.py', 'aireview.py'):
+            with open(os.path.join(ROOT, 'tidea', n), encoding='utf-8') as f:
+                src[n] = f.read()
+        calls = re.findall(r"ai_oneshot\([^\n]*place='(\w+)'", ''.join(src.values()))
+        check('effort: every question of the IDE says its place', sorted(set(calls)) == sorted(p for p, _ in assistants.PLACES if p != 'chat') and
+              not re.search(r"ai_oneshot\((?![^\n]*place=)", ''.join(src.values())), calls)
+    finally:
+        updater.save_settings(saved)
+        a.stop_services()
+
+
+def structure_tests():
+    """The parts of App: none hides a method of another, the hooks run every part, errors go on the log once."""
+    import inspect
+    import re
+    from tidea import app as app_module, errlog, hooks
+    owners = {}
+    for k in app_module.App.__mro__:
+        for n, v in vars(k).items():
+            if inspect.isfunction(v) and not (n.startswith('__') and n.endswith('__')) and n not in hooks.NAMES:
+                owners.setdefault(n, []).append(k)
+    hidden = ['%s.%s hides %s' % (ks[i].__name__, n, ks[i + 1].__name__) for n, ks in owners.items() for i in range(len(ks) - 1)
+              if not re.search(r'super\(\)\s*\.\s*%s\b' % n, inspect.getsource(ks[i]))]
+    check('no part of App hides a method of another (it would never run)', not hidden, hidden)
+    chained = [k.__name__ for n in ('menus_base', 'stop_services') for k in owners.get(n, []) if k.__name__ != 'ActionsMixin']
+    check('parts add menus and stop services through hooks, not by overriding', not chained, chained)
+
+    calls = []
+
+    class Base:
+        def on_x(self):
+            calls.append('base')
+
+    class Broken(Base):
+        def on_x(self):
+            raise RuntimeError('broken part')
+
+    class Top(Broken):
+        def on_x(self):
+            calls.append('top')
+    log = errlog.path()
+    before = os.path.getsize(log) if os.path.exists(log) else 0
+    hooks.call_all(Top(), 'on_x')
+    check('hooks: a part that fails does not stop the others', calls == ['top', 'base'], calls)
+    del calls[:]
+    hooks.call_all(Top(), 'on_x', base_first=True)
+    check('hooks: base first', calls == ['base', 'top'], calls)
+    with open(log, encoding='utf-8') as f:
+        f.seek(before)
+        text = f.read()
+    check('error log: the failed part is noted once', text.count('RuntimeError: broken part') == 1 and 'Ignored while on_x' in text, text)
+
+    for _ in range(3):
+        try:
+            {}['missing']
+        except KeyError:
+            errlog.note()
+    with open(log, encoding='utf-8') as f:
+        f.seek(before)
+        text = f.read()
+    check('error log: the same error at the same place once', text.count("KeyError: 'missing'") == 1, text)
+    try:
+        raise ValueError('other kind')
+    except ValueError:
+        errlog.note()
+    errlog.note()                                   # outside an except block: nothing
+    with open(log, encoding='utf-8') as f:
+        f.seek(before)
+        text = f.read()
+    check('error log: another error is noted', text.count('ValueError: other kind') == 1, text)
+
+    menus = [('File', [('Open', '', None), None, ('Exit', '', None)])]
+    hooks.menu_add(menus, 'File', 'Open', [('A', '', None)])
+    hooks.menu_add(menus, 'File', 'Exit', [('B', '', None)], before=True)
+    hooks.menu_add(menus, 'File', 'Gone', [('C', '', None)])
+    got = [it and it[0] for it in menus[0][1]]
+    check('menu_add: after, before, at the end when the neighbour is gone', got == ['Open', 'A', None, 'B', 'Exit', 'C'], got)
+    check('menu_add: no such menu', hooks.menu_add(menus, 'Nope', 'Open', [('D', '', None)]) is False)
+
+    a = make_app(tempfile.mkdtemp(dir=HOME), services=True)
+    stopped = []
+    from tidea import spell
+    keep = spell.SpellMixin.on_stop_services
+
+    def failing(self):
+        stopped.append('spell')
+        raise OSError('cannot close')
+    spell.SpellMixin.on_stop_services = failing
+    try:
+        a.stop_services()
+    finally:
+        spell.SpellMixin.on_stop_services = keep
+    check('stop_services: a part that fails, the IDE still stops its own services', stopped == ['spell'] and a.lsp is None and a.intel is None, stopped)
+
 
 def assistant_registry_tests():
     """More assistants without code: assistants.json lists a program that answers (and edits files)."""
@@ -4670,7 +4931,6 @@ def notebook_vars_tests():
 def ai_review_tests():
     """The AI review before a commit: off unless it is turned on; when on, the commit waits and the lines are marked."""
     from tidea import updater
-    from tidea.more import CommitPopup
     d = Dir()
     repo = os.path.join(d.root, 'repo')
     os.makedirs(repo)
@@ -4691,7 +4951,7 @@ def ai_review_tests():
     asked = []
     answer = ['[{"file": "calc.py", "line": 3, "message": "divides by zero when xs is empty"}, {"file": "b/new.py", "line": 1, "message": "print left from debugging"}]']
 
-    def oneshot(prompt, on_done, timeout=240):
+    def oneshot(prompt, on_done, timeout=240, place=None):
         asked.append(prompt)
         a.post(lambda: on_done(answer[0], None))
     a.ai_oneshot = oneshot
@@ -4759,10 +5019,26 @@ def ai_review_tests():
         updater.save_settings(s)
 
 
+def show_ignored_errors():
+    """The errors the IDE went on after during the tests (errlog.note): each could be a feature that did nothing."""
+    from tidea import errlog
+    try:
+        with open(errlog.path(), encoding='utf-8') as f:
+            entries = f.read().split('\n\n')
+    except OSError:
+        return
+    ignored = [e.strip() for e in entries if ' Ignored' in e.split('\n', 1)[0] and 'editor_tests.py' not in e]   # not the ones the tests make
+    if ignored:
+        print('Errors the IDE went on after (%s):' % errlog.path())
+        for e in ignored:
+            lines = e.split('\n')
+            print('  %s\n      %s' % (lines[0][20:], lines[-1]))
+
+
 def main():
     for title, fn in (('Files on disk', format_tests), ('Changes by other programs', conflict_tests), ('Crash recovery', recovery_tests),
                       ('Project-wide edits', project_edit_tests), ('Git and encodings', git_encoding_tests), ('Undo', undo_tests), ('JSON, YAML, TOML, CSS, HTML', markup_tests), ('Vim mode', vim_tests),
-                      ('Interactive rebase', rebase_tests), ('Speed', speed_tests), ('Big projects', index_tests), ('Program output and terminal', output_tests), ('Settings', settings_tests), ('Project panel', project_panel_tests), ('Moving files', move_tests), ('Indentation and .editorconfig', editorconfig_tests), ('Cloning', clone_tests), ('Trusted projects', trust_tests), ('Tests on save', tests_on_save_tests), ('Running programs', live_debug_tests), ('SQL', sql_tests), ('Worktrees and bisect', worktree_tests), ('Notebooks', notebook_tests), ('Debugging notebooks', notebook_debug_tests), ('Kernels of Jupyter', jupyter_kernel_tests), ('Several folders', folder_tests), ('Big files and logs', big_file_tests), ('Logs in JSON', json_log_tests), ('Containers window', containers_window_tests), ('Restart Frame, watchpoints, recording', debugger_more_tests), ('Logpoints and Smart Step Into', logpoint_tests), ('Several programs under the debugger', multi_debug_tests), ('Profiling a running program', live_profile_tests), ('Notebook variables and tables', notebook_vars_tests), ('AI review before a commit', ai_review_tests), ('New code in a Python program', python_new_code_tests), ('Java threads and memory', java_monitor_tests), ('Sessions over SSH', session_tests), ('Guests in a session', session_guest_tests), ('Windows: sessions and spelling', windows_session_tests), ('A spell checker that ends', spell_helper_crash_tests), ('Spelling', spelling_tests), ('More AI assistants', assistant_registry_tests), ('Mouse hover', hover_tests), ('Remote projects without sshfs', remote_copy_tests), ('Databases', database_tests), ('Search everywhere', search_tests),
+                      ('Interactive rebase', rebase_tests), ('Speed', speed_tests), ('Big projects', index_tests), ('Program output and terminal', output_tests), ('Settings', settings_tests), ('Project panel', project_panel_tests), ('Moving files', move_tests), ('Indentation and .editorconfig', editorconfig_tests), ('Cloning', clone_tests), ('Trusted projects', trust_tests), ('Tests on save', tests_on_save_tests), ('Running programs', live_debug_tests), ('SQL', sql_tests), ('Worktrees and bisect', worktree_tests), ('Notebooks', notebook_tests), ('Debugging notebooks', notebook_debug_tests), ('Kernels of Jupyter', jupyter_kernel_tests), ('Several folders', folder_tests), ('Big files and logs', big_file_tests), ('Logs in JSON', json_log_tests), ('Containers window', containers_window_tests), ('Restart Frame, watchpoints, recording', debugger_more_tests), ('Logpoints and Smart Step Into', logpoint_tests), ('Several programs under the debugger', multi_debug_tests), ('Profiling a running program', live_profile_tests), ('Notebook variables and tables', notebook_vars_tests), ('AI review before a commit', ai_review_tests), ('New code in a Python program', python_new_code_tests), ('Java threads and memory', java_monitor_tests), ('Sessions over SSH', session_tests), ('Guests in a session', session_guest_tests), ('Windows: sessions and spelling', windows_session_tests), ('A spell checker that ends', spell_helper_crash_tests), ('Spelling', spelling_tests), ('More AI assistants', assistant_registry_tests), ('Parts of the IDE', structure_tests), ('Spelling of commit messages', commit_spelling_tests), ('AI effort', ai_effort_tests), ('Mouse hover', hover_tests), ('Remote projects without sshfs', remote_copy_tests), ('Databases', database_tests), ('Search everywhere', search_tests),
                       ('Assembly', assembly_editor_tests), ('Debugger connections', connection_tests), ('Compilers', toolchain_tests),
                       ('AI assistants', assistant_tests), ('Language servers', server_tests), ('Clipboard and terminal', terminal_tests), ('Containers', container_tests), ('Projects on a server', ssh_tests), ('Docker', real_container_test), ('Containers window with Docker', real_containers_window_test), ('Debugging one test', test_debug_tests), ('Files before the edits of OpenCode', snapshot_tests),
                       ('Russian', lambda: translation_tests.run(check))):
@@ -4772,6 +5048,7 @@ def main():
         except Exception:               # the other tests still say something
             traceback.print_exc(file=sys.stdout)
             check('%s: no exception' % title, False)
+    show_ignored_errors()
     shutil.rmtree(HOME, ignore_errors=True)
     print('\n%s' % ('EDITOR TESTS PASSED' if not FAILS else 'FAILED: %s' % ', '.join(FAILS)))
     return 1 if FAILS else 0

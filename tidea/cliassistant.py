@@ -7,7 +7,9 @@ assistants.json in the settings folder:
 "command" answers in the chat ({prompt} is the question with what the editor shows; without it the question goes to the
 program's input); "ask" the same for one question (the command is used when it is missing); "interactive" is opened full
 screen; "edits": the program changes files, so they are shown and can be reviewed and reverted like Claude's edits;
-"env": more environment variables. The answer is the program's output as it comes.
+"env": more environment variables; "effort": the arguments that ask for a level of effort ({effort} is the level),
+e.g. ["-c", "model_reasoning_effort={effort}"], with "efforts": the levels it knows (low, medium, high by default).
+The answer is the program's output as it comes.
 """
 import json
 import os
@@ -31,10 +33,17 @@ def fill(args, text):
     return [a.replace('{prompt}', text) for a in args]
 
 
+def spec_efforts(spec):
+    if not spec.get('effort'):
+        return ()
+    return tuple(str(e) for e in spec.get('efforts') or ('low', 'medium', 'high'))
+
+
 class CommandChat(ClaudeChat):
     """A chat whose answers come from a program that is started for every question."""
     key, name, product, icon = 'command', 'Assistant', 'Assistant', '◆'
     spec = {}
+    efforts = ()
 
     @property
     def install_hint(self):
@@ -62,8 +71,12 @@ class CommandChat(ClaudeChat):
         finally:
             self._prepared = False
 
+    @classmethod
+    def effort_args(cls, level):
+        return [str(a).replace('{effort}', level) for a in cls.spec.get('effort') or []] if level else []
+
     def command(self, exe):
-        return [exe] + fill(self.spec['command'][1:], getattr(self, '_question', ''))
+        return [exe] + fill(self.spec['command'][1:], getattr(self, '_question', '')) + self.chat_effort()
 
     def message(self, prompt, context):
         uses_args = any('{prompt}' in a for a in self.spec['command'])
@@ -125,7 +138,7 @@ class CommandChat(ClaudeChat):
             self.app.post(lambda p=path: self.app.claude_file_changed(p, self.name))
 
     @classmethod
-    def ask_once(cls, prompt, cwd, on_done, timeout=240):
+    def ask_once(cls, prompt, cwd, on_done, timeout=240, effort=''):
         exe = cls.find(cls)
         if not exe:
             on_done('', cls.install_hint.fget(cls))
@@ -135,7 +148,7 @@ class CommandChat(ClaudeChat):
 
         def work():
             try:
-                r = subprocess.run([exe] + fill(args[1:], prompt), input=None if uses_args else prompt.encode('utf-8'), capture_output=True, cwd=cwd,
+                r = subprocess.run([exe] + fill(args[1:], prompt) + cls.effort_args(effort), input=None if uses_args else prompt.encode('utf-8'), capture_output=True, cwd=cwd,
                                    env=cls.environment(cls), timeout=timeout, stdin=subprocess.DEVNULL if uses_args else None)
             except subprocess.TimeoutExpired:
                 on_done('', 'no answer within %d s' % timeout)
@@ -162,7 +175,7 @@ def make(spec):
         key = 'user-' + key
     return type(re.sub(r'\W', '', name) + 'Chat', (CommandChat,), {
         'key': key, 'name': name, 'product': str(spec.get('product') or name), 'icon': str(spec.get('icon') or '◆')[:1],
-        'spec': dict(spec, command=[str(a) for a in spec['command']]),
+        'spec': dict(spec, command=[str(a) for a in spec['command']]), 'efforts': spec_efforts(spec),
         'about': 'Chat with %s (%s)' % (spec.get('product') or name, spec['command'][0])})
 
 

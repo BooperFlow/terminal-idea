@@ -172,7 +172,16 @@ class LspClient:
             self.proc.stdin.flush()
         except (OSError, ValueError):
             self.dead = True
+            self._close_input()
             raise LspError('%s is not running' % self.name)
+
+    def _close_input(self):
+        """The input of a server that has ended: closed now, or what is left in its buffer would be written when it is
+        collected, and Python would print the broken pipe."""
+        try:
+            self.proc.stdin.close()
+        except (OSError, ValueError):
+            pass
 
     def _reader(self):
         f = self.proc.stdout
@@ -182,6 +191,7 @@ class LspClient:
                 line = f.readline()
                 if not line:
                     self.dead = True
+                    self._close_input()
                     for q in list(self.pending.values()):
                         q.put({'error': {'message': 'server exited'}})
                     if self.ready.is_set() and not self.stopped:

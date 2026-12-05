@@ -21,6 +21,8 @@ from .running import RunningMixin
 from .vcs import VcsMixin
 from .assistant import AI_TABS, AssistantMixin
 from . import assistants
+from . import errlog
+from . import hooks
 
 MAX_FILE = 8 * 1024 * 1024
 
@@ -281,6 +283,7 @@ class ActionsMixin(EditingMixin, PanelsMixin, FixesMixin, RunningMixin, VcsMixin
             self.status('Java not found: install a JDK (%s) or pick one in File > Project SDK…' % INSTALL['java'], error=True)
 
     def stop_services(self):
+        hooks.call_all(self, 'on_stop_services')                 # the parts first, then the IDE's own services
         if getattr(self, 'lsp', None):
             self.lsp.stop()
             self.lsp = None
@@ -289,7 +292,7 @@ class ActionsMixin(EditingMixin, PanelsMixin, FixesMixin, RunningMixin, VcsMixin
                 self.debug.stop()
                 self.debug.backend.close()
             except Exception:  # noqa: BLE001
-                pass
+                errlog.note()
         self.debug = None
         if self.run_session and self.run_session.alive:
             self.run_session.stop()
@@ -957,11 +960,11 @@ class ActionsMixin(EditingMixin, PanelsMixin, FixesMixin, RunningMixin, VcsMixin
         return res
 
     def menus_base(self):
-        return [
+        menus = [
             ('File', [('New Project…', '', self.new_project_dialog), ('New Java Class…', 'Alt+Insert', self.new_class_dialog),
                       ('New File…', '', self.new_file_dialog), ('New Package / Directory…', '', self.new_dir_dialog), None,
                       ('Open Project…', '', self.open_project_dialog), ('Clone Repository…', '', self.clone_dialog), ('Recent Projects…', '', self.recent_projects_popup), None,
-                      ('Settings…', 'Ctrl+Alt+S', self.settings_dialog), ('AI Assistants…', '', self.edit_assistants),
+                      ('Settings…', 'Ctrl+Alt+S', self.settings_dialog), ('AI Assistants…', '', self.edit_assistants), ('AI Effort…', '', self.ai_effort_dialog),
                       ('Local History…', 'Alt+Shift+H', self.local_history), ('Keymap…', '', self.keymap_dialog),
                       ('Project SDK (Java version)…', '', self.project_sdk_popup), None,
                       ('Save All', 'Ctrl+S', self.save_all), ('Reload from Disk', '', self.reload_from_disk),
@@ -1048,6 +1051,8 @@ class ActionsMixin(EditingMixin, PanelsMixin, FixesMixin, RunningMixin, VcsMixin
                                         'off': 'do not check'}[updater.settings()['update_mode']], '', self.cycle_update_mode),
                       None, ('About', '', self.show_about)]),
         ]
+        hooks.call_all(self, 'add_menus', menus, base_first=True)     # every part of the IDE adds its items
+        return menus
 
     def open_menu(self, i):
         if not self.project:

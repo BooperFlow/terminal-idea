@@ -154,10 +154,8 @@ class GitMoreMixin:
         self.popups.append(ConfirmDialog('Find the Commit with the Mistake', 'The files are now as in this commit:\n%s%s\nIs the mistake there? Later: try it, then open this menu item again.' % (now, left),
                                          [('It Works', step('good')), ('Mistake', step('bad')), ('Cannot Tell', step('skip')), ('Later', None), ('Stop', lambda: self.bisect_reset(g))], default=3))
 
-    def menus_base(self):
-        menus = super().menus_base()
+    def add_menus(self, menus):
         for title, items in menus:
             if title == 'Git':
                 at = next(i for i, it in enumerate(items) if it and it[0] == 'Interactive Rebase…')
                 items[at + 1:at + 1] = [('Find the Commit with the Mistake (Bisect)…', '', self.git_bisect), ('Worktrees…', '', self.git_worktrees)]
-        return menus

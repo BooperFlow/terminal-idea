@@ -8,7 +8,7 @@ import threading
 
 from . import textfile
 from .i18n import tr
-from .util import clip, pad, rel, shorten_home, swidth
+from .util import clip, pad, rel, shorten_home
 from .widgets import ConfirmDialog, Field, InputDialog, ListItem, ListPopup, Popup, TextViewer, draw_box
 
 
@@ -361,56 +361,7 @@ class GitMixin:
         else:
             self.open_project(target)
 
-    # ================================================================ commit with hunks and a Claude message
-    def git_commit_dialog(self):
-        g = self.git_ok()
-        if not g:
-            return
-        self.save_all(quiet=True)
-        self.git_refresh()
-        conflicted = [p for xy, p in getattr(self, 'git_items', []) if 'U' in xy or xy in ('AA', 'DD')]
-        if conflicted:
-            self.status('Resolve the merge conflicts first (Git > Resolve Conflicts…)', error=True)
-            self.resolve_conflicts()
-            return
-        paths = [p for _, p in getattr(self, 'git_items', []) if p in self.git_checked]
-        if not paths:
-            self.status('Nothing to commit')
-            return
-        partial = {p: s for p, s in getattr(self, 'git_partial', {}).items() if p in paths}
-
-        def ok(vals):
-            msg, how = vals[0].strip(), vals[1]
-            full = getattr(dialog, 'full_message', '')
-            if full and full.split('\n')[0].strip() == msg:
-                msg = full
-            if not msg:
-                return 'Enter a commit message'
-            amend = how == 'Amend last commit'
-            if partial:
-                rc, out, err = self._commit_partial(g, paths, partial, msg, amend)
-            else:
-                rc, out, err = g.commit(paths, msg, amend=amend)
-            if rc != 0:
-                text = (err or out)
-                if 'tell me who you are' in text.lower() or 'auto-detect email' in text.lower() or 'autodetect email' in text.lower():
-                    self.post(lambda: self.git_identity_dialog(then=lambda: self.git_commit_dialog()))
-                    return 'git does not know your name and e-mail yet — set them in the next window'
-                return text.strip().splitlines()[-1][:200] if text.strip() else 'git commit failed'
-            self.git_partial = {}
-            self.status('Committed %d file%s%s' % (len(paths), '' if len(paths) == 1 else 's', ' (selected changes)' if partial else ''))
-            self.git_refresh()
-            if how == 'Commit and Push':
-                self.git_push()
-        names = ', '.join(rel(p, self.project.root) for p in paths[:4]) + ('…' if len(paths) > 4 else '')
-        dialog = InputDialog('Commit %d file%s: %s' % (len(paths), '' if len(paths) == 1 else 's', names),
-                             [Field('Commit message:', ''), Field('Action:', choices=['Commit', 'Commit and Push', 'Amend last commit'])],
-                             ok, width=90, buttons=[('✦ Generate message Ctrl+G', 'C-g', lambda d: self.claude_commit_message(d, paths)),
-                                                    ('Select changes… Ctrl+T', 'C-t', lambda d: (setattr(d, 'done', True), self.git_select_hunks(paths[0])))],
-                             hint=('%d file%s with selected changes only' % (len(partial), '' if len(partial) == 1 else 's')) if partial else
-                             self.ai('Ctrl+G: Claude writes the message from the diff'))
-        self.popups.append(dialog)
-
+    # ================================================================ identity
     def git_identity_dialog(self, then=None):
         """Set git user.name / user.email (global), suggesting the private GitHub no-reply address."""
         g = self.git_ok(quiet=True)

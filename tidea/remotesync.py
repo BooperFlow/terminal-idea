@@ -362,7 +362,7 @@ class RemoteSyncMixin:
             self._sync_soon = True                  # it goes to the server at the next tick
         return ok
 
-    def stop_services(self):
+    def on_stop_services(self):
         m = self.mirror() if self.project else None
         if m is not None:
             try:
@@ -371,4 +371,3 @@ class RemoteSyncMixin:
             except SyncError:
                 pass
         self.__dict__.pop('_mirror', None)
-        return super().stop_services()

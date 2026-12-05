@@ -11,7 +11,6 @@ from .osdep import kill_tree, popen_group_kwargs
 import re
 import shutil
 import time
-import signal
 import subprocess
 import threading
 
@@ -46,6 +45,16 @@ def find_claude():
 class ClaudeChat:
     """The chat of an assistant (see assistants.py): OpenCodeChat and the assistants of assistants.json are the same chat with other programs."""
     key, name, product, icon = 'claude', 'Claude', 'Claude Code', '✦'
+    efforts = ('low', 'medium', 'high', 'xhigh', 'max')          # claude --effort
+
+    @staticmethod
+    def effort_args(level):
+        return ['--effort', level] if level else []
+
+    def chat_effort(self):
+        """The arguments for the effort chosen for the chat (File > AI Effort…)."""
+        from . import assistants, updater
+        return self.effort_args(assistants.effort(updater.settings(), 'chat', type(self)))
     install_hint = INSTALL_HINT
     install_short = 'Claude Code was not found: curl -fsSL https://claude.ai/install.sh | bash'
     about = 'Chat with Claude through your Claude Code login (claude CLI) — no API key needed.'
@@ -127,7 +136,7 @@ class ClaudeChat:
         cmd = [exe, '-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages',
                '--append-system-prompt', SYSTEM_PROMPT + ' Current mode: %s.' % self.mode.capitalize(),
                '--allowedTools', ','.join(tools),
-               '--permission-mode', 'default' if self.mode == 'ask' else 'acceptEdits']
+               '--permission-mode', 'default' if self.mode == 'ask' else 'acceptEdits'] + self.chat_effort()
         if self.session_id:
             cmd += ['--resume', self.session_id]
             if self.fork_next:   # never write into a session another Claude Code window may be using
@@ -421,7 +430,7 @@ def project_sessions(cwd, limit=20):
     return out
 
 
-def oneshot(prompt, cwd, on_done, timeout=240):
+def oneshot(prompt, cwd, on_done, timeout=240, effort=''):
     """Ask Claude once (no session, read-only tools) on a worker thread; on_done(text, error) runs there."""
     exe = find_claude()
     if not exe:
@@ -431,7 +440,7 @@ def oneshot(prompt, cwd, on_done, timeout=240):
     def work():
         env = dict(os.environ)
         env.pop('ANTHROPIC_API_KEY', None)   # the user's Claude subscription login, not an API key
-        cmd = [exe, '-p', '--output-format', 'text', '--allowedTools', 'Read,Grep,Glob', '--permission-mode', 'default']
+        cmd = [exe, '-p', '--output-format', 'text', '--allowedTools', 'Read,Grep,Glob', '--permission-mode', 'default'] + ClaudeChat.effort_args(effort)
         try:
             r = subprocess.run(cmd, input=prompt.encode('utf-8'), capture_output=True, cwd=cwd, env=env, timeout=timeout)
         except subprocess.TimeoutExpired:

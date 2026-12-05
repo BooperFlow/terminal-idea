@@ -239,10 +239,8 @@ class NotebookVarsMixin:
         if self.bottom_visible and self.bottom_tab == 'Variables':
             kernel.send(inspect='vars', q=0)
 
-    def menus_base(self):
-        menus = super().menus_base()
+    def add_menus(self, menus):
         for title, items in menus:
             if title == 'View':
                 at = next((i for i, it in enumerate(items) if it and it[0] == 'Containers'), len(items) - 1)
                 items.insert(at + 1, ('Notebook Variables', '', self.notebook_variables))
-        return menus

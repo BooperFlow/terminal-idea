@@ -9,8 +9,8 @@ import threading
 import time
 
 from . import coverage as cov
-from .util import clip, rel
-from .widgets import ConfirmDialog, Field, InputDialog, ListItem, ListPopup, TextViewer
+from .util import rel
+from .widgets import Field, InputDialog, ListItem, ListPopup, TextViewer
 
 
 def parse_env(text):

@@ -12,6 +12,7 @@ from .lsp import from_units, line_at
 from .util import rel, strip_packages, word_bounds
 from .widgets import ChecklistPopup, Field, InputDialog, ListItem, ListPopup, TextViewer
 from .actutil import IDENT_RE, read_lines
+from . import errlog
 
 
 class FixesMixin:
@@ -77,6 +78,7 @@ class FixesMixin:
             try:
                 c.sync(b.path, b.text())
             except Exception:  # noqa: BLE001
+                errlog.note()
                 return None
         return c
 
@@ -842,6 +844,7 @@ class FixesMixin:
         try:
             locs = c.references(b.path, b.row, s)
         except Exception:  # noqa: BLE001
+            errlog.note()
             return False
         if not locs:
             return False
@@ -860,51 +863,6 @@ class FixesMixin:
         self.find_title = "Usages of '%s' — %d found (%s)" % (word, len(items), c.name)
         self.show_bottom('Find', focus=True)
         return True
-
-    def find_in_files(self):
-        b = self.buf
-        init = b.sel_text() if b and b.sel() and '\n' not in b.sel_text() else ''
-
-        def ok(vals):
-            q, mask = vals[0], vals[1].strip()
-            if not q:
-                return 'Enter text to find'
-            ql = q.lower()
-            items = []
-            bufs = {x.path: x for x in self.buffers}
-            root = self.project.root
-            pats = [m.strip() for m in mask.split(',') if m.strip()]
-            import fnmatch
-            for f in self.project.all_files():
-                base = os.path.basename(f)
-                if pats and not any(fnmatch.fnmatch(base, p) for p in pats):
-                    continue
-                if f in bufs:
-                    lines = bufs[f].lines
-                else:
-                    try:
-                        if os.path.getsize(f) > 2 * 1024 * 1024:
-                            continue
-                        with open(f, 'rb') as fh:
-                            data = fh.read()
-                        if b'\0' in data[:4096]:
-                            continue
-                        lines = notebook.file_text(f, data).split('\n')
-                    except OSError:
-                        continue
-                for i, line in enumerate(lines):
-                    j = line.lower().find(ql)
-                    if j >= 0:
-                        items.append(([('%s:%d  ' % (rel(f, root), i + 1), 'link', ''), (line[:j].lstrip()[-60:], 'fg', ''),
-                                       (line[j:j + len(q)], 'match', 'b'), (line[j + len(q):][:200], 'fg', '')], (f, i, j)))
-                        if len(items) > 5000:
-                            break
-            self.lists['Find'] = items
-            self.list_sel['Find'] = 0
-            self.find_title = "'%s' in %s — %d match%s" % (q, mask or 'all files', len(items), '' if len(items) == 1 else 'es')
-            self.show_bottom('Find', focus=True)
-        self.popups.append(InputDialog('Find in Files', [Field('Text to find (case-insensitive):', init),
-                                                         Field('File mask (e.g. *.java, empty = all):', '')], ok, width=64))
 
 
 def split_args(s):

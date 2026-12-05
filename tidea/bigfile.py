@@ -1056,8 +1056,7 @@ class BigFileMixin:
             self.follow_caret = True
             self.status('All lines are shown')
 
-    def menus_base(self):
-        menus = super().menus_base()
+    def add_menus(self, menus):
         b = self.buf
         big = b is not None and getattr(b, 'big', False)
         entries = [('Follow the End of File (tail -f)' if not (big and b.follow) else 'Stop Following the End of File', '', self.toggle_follow),
@@ -1070,4 +1069,3 @@ class BigFileMixin:
             if title == 'View':
                 at = next(i for i, it in enumerate(items) if it and it[0] == 'Switch Editor Pane')
                 items[at + 1:at + 1] = [None] + entries
-        return menus

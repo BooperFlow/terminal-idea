@@ -1,12 +1,11 @@
 """Go, JavaScript, TypeScript and Kotlin: building, running, checking and formatting with the system toolchains."""
 import os
-import shlex
 import subprocess
 import threading
 
 from . import asm, languages
 from .languages import (INSTALL, go_exe, go_module_root, kotlin_main_class, kotlinc_exe, node_exe, node_version,
-                        parse_tool_output, tsc_exe, SOURCE_EXTS, has_main)
+                        parse_tool_output, tsc_exe, has_main)
 
 NEW_LANGS = ('go', 'javascript', 'typescript', 'kotlin', 'asm')
 

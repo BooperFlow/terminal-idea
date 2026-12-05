@@ -6,14 +6,13 @@ import os
 import queue
 import re
 import shutil
-import signal
 import subprocess
 import sys
 import threading
 import time
 
 from . import javaparse
-from .javatools import RunSession, java_bin, helper_dir, Console
+from .javatools import RunSession, java_bin, helper_dir
 from .osdep import WINDOWS, kill_tree, popen_group_kwargs
 
 
