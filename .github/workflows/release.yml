@@ -101,7 +101,7 @@ jobs:
       - name: Tools
         run: |
           apt-get update
-          apt-get install -y --no-install-recommends git openjdk-17-jdk-headless gcc g++ gdb libc6-dbg
+          apt-get install -y --no-install-recommends git openjdk-17-jdk-headless gcc g++     # JDK 17: the oldest the IDE supports
           pip install pyflakes
           python3 --version
       - uses: actions/checkout@v7

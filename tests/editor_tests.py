@@ -3029,7 +3029,10 @@ def ssh_tests():
         debug_in_container(a, d, text, ('java',))
         with open(cls, 'rb') as f:
             there = f.read(8)[7]
-        check('SSH: compiled for the Java of the server', (here, there) == (a.project.jdk_major + 44, 61) and '--enable-preview' not in text(), (here, there))
+        if a.project.jdk_major > 17:
+            check('SSH: compiled for the Java of the server', (here, there) == (a.project.jdk_major + 44, 61) and '--enable-preview' not in text(), (here, there))
+        else:
+            print('  skip  compiled for an older Java of the server: this computer has the oldest Java the debugger takes')
         java('11.0.1')
         a.restart_services()
         a.action_debug()
@@ -3943,7 +3946,15 @@ def session_guest_tests():
         owner.pump(0.5)
         check('guests: the owner\'s menu offers it', 'Guests May Type' in owner.text())
         owner.send(b'\r')
-        owner.pump(1)
+
+        def typing():
+            owner.pump(0.2)
+            try:
+                with open(sock[:-5] + '.guests', encoding='utf-8') as f:
+                    return json.load(f).get('typing')
+            except (OSError, ValueError):
+                return False
+        check('guests: the session lets them type', pump_until(typing, 15))
         guest.clear()
         guest.send(b'WWW')
         check('guests: when the owner lets him, he types', guest.wait_for('WWW', 10) and owner.wait_for('WWW', 10), owner.text()[-300:])
@@ -4965,6 +4976,11 @@ def ai_review_tests():
         d.write('repo/new.py', b'print("here")\nx = 1\n')
         a.buf.reload() if hasattr(a.buf, 'reload') else None
 
+        def settle(pop):
+            """The spelling of the message is checked in the background first (slow with hunspell on macOS), then the review."""
+            pump(a, lambda: not getattr(pop, 'spelling', False) and not getattr(pop, 'reviewing', False), 20)
+            pump(a, lambda: False, 0.2)
+
         def commit(msg):
             a.git_refresh()
             a.git_checked = {p for _, p in a.git_items}
@@ -4972,7 +4988,7 @@ def ai_review_tests():
             pop = a.popups[-1]
             pop.msg.set(msg) if hasattr(pop.msg, 'set') else setattr(pop.msg, 'text', msg)
             pop._commit(push=False)
-            pump(a, lambda: False, 0.2)
+            settle(pop)
             return pop
         pop = commit('off: no review')
         check('off: it commits without asking', pop.done and not asked and 'off: no review' in git('log', '-1', '--format=%s'), (asked, pop.note))
@@ -4993,7 +5009,7 @@ def ai_review_tests():
         a.set_diagnostics([], 1)
         check('the marks stay after an analysis', any(x.code == 'ai-review' for x in a.diagnostics.get(calc, [])))
         pop._commit(push=False)
-        pump(a, lambda: False, 0.2)
+        settle(pop)
         check('committing again commits anyway', pop.done and git('log', '-1', '--format=%s').strip() == 'second' and len(asked) == 1, pop.note)
         a.open_file(calc)
         a.buf.move_to(0, 0)

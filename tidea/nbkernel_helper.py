@@ -26,6 +26,16 @@ now = {'id': None, 'n': 0}
 SEND_LOCK = threading.Lock()
 
 
+def _clear_bdb_breakpoints():
+    """bdb.Breakpoint.clearBreakpoints(), which Python 3.9 and older do not have."""
+    import bdb
+    clear = getattr(bdb.Breakpoint, 'clearBreakpoints', None)
+    if clear is not None:
+        clear()
+    else:
+        bdb.Breakpoint.next, bdb.Breakpoint.bplist, bdb.Breakpoint.bpbynumber = 1, {}, [None]
+
+
 def send(event, **kw):
     line = json.dumps(dict(kw, event=event, id=now['id']), default=str) + '\n'
     with SEND_LOCK:                     # the reader thread answers questions about variables too
@@ -328,8 +338,7 @@ def run_debug(code, m):
     spec = importlib.util.spec_from_file_location('tidea_pydebug', m['helper'])
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
-    import bdb
-    bdb.Breakpoint.clearBreakpoints()               # bdb keeps them for every debugger of the process
+    _clear_bdb_breakpoints()                        # bdb keeps them for every debugger of the process
     sock = socket.create_connection(('127.0.0.1', int(m['debug'])), timeout=30)
     sock.settimeout(None)
     dbg = mod.Debugger(sock.makefile('r', encoding='utf-8'), sock.makefile('w', encoding='utf-8'))
@@ -351,7 +360,7 @@ def run_debug(code, m):
             sys.stdout.write('(stopped in the debugger)\n')
     finally:
         dbg.clear_all_breaks()
-        bdb.Breakpoint.clearBreakpoints()
+        _clear_bdb_breakpoints()
         sys.settrace(None)
         threading.settrace(None)
         try:

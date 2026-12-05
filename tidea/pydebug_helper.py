@@ -23,14 +23,16 @@ SCALARS = (int, float, complex, bool, str, bytes, type(None))
 
 
 # ---------------------------------------------------------------- new code in the running program
-def _codes(code, out):
-    """Every function in a compiled module by its qualified name (lambdas and comprehensions have no name to match)."""
+def _codes(code, out, prefix=''):
+    """Every function in a compiled module by its qualified name (lambdas and comprehensions have no name to match).
+    Python 3.10 and older have no co_qualname: the name is made as Python makes it, from what the code is in."""
     for c in code.co_consts:
         if hasattr(c, 'co_code'):
-            name = getattr(c, 'co_qualname', c.co_name)
+            name = getattr(c, 'co_qualname', None) or prefix + c.co_name
             if not name.endswith(('<lambda>', '>')) and '<' not in name.rsplit('.', 1)[-1]:
                 out[name] = c
-            _codes(c, out)
+            function = c.co_flags & 0x1                 # CO_OPTIMIZED: a function; a class body has no such flag
+            _codes(c, out, name + ('.<locals>.' if function else '.'))
     return out
 
 
@@ -553,7 +555,7 @@ def attach_child(port):
         threading.settrace(None)
     if hasattr(os, 'register_at_fork'):
         os.register_at_fork(after_in_child=forked)
-    argv = getattr(sys, 'orig_argv', sys.argv)
+    argv = getattr(sys, 'orig_argv', None) or [sys.executable] + sys.argv     # orig_argv: Python 3.10 and newer
     dbg.send({'event': 'started', 'pid': os.getpid(), 'argv': argv})
     dbg.started.wait(30)
 

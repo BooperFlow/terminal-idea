@@ -136,7 +136,8 @@ public class IdeaHelper {
         if (units.isEmpty()) { emit("OK", "true", "0"); return; }
         List<String> opts = new ArrayList<>(List.of(
                 "-encoding", "UTF-8", "-g",
-                "-Xlint:all,-serial,-processing,-classfile,-path,-options,-this-escape",
+                "-Xlint:all,-serial,-processing,-classfile,-path,-options"
+                        + (Runtime.version().feature() >= 21 ? ",-this-escape" : ""),   // javac 17 does not know it
                 "-Xmaxerrs", "1000", "-Xmaxwarns", "1000"));
         if (!p[1].isEmpty()) { opts.add("-cp"); opts.add(p[1]); }
         // p[3]: extra javac flags, e.g. "--release 25 --enable-preview"

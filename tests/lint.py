@@ -17,7 +17,8 @@ NEWER = {
     ('datetime', 'UTC'): '3.11', ('itertools', 'pairwise'): '3.10', ('itertools', 'batched'): '3.12',
     ('contextlib', 'chdir'): '3.11',
 }
-METHODS = {'removeprefix': '3.9', 'removesuffix': '3.9', 'is_relative_to': '3.9', 'with_stem': '3.9', 'bit_count': '3.10'}
+METHODS = {'removeprefix': '3.9', 'removesuffix': '3.9', 'is_relative_to': '3.9', 'with_stem': '3.9', 'bit_count': '3.10',
+           'clearBreakpoints': '3.10', 'orig_argv': '3.10', 'co_qualname': '3.11'}     # getattr(…, name, default) is fine
 MODULES = {'zoneinfo': '3.9', 'graphlib': '3.9', 'tomllib': '3.11'}
 KEYWORDS = {('subprocess', 'process_group'): '3.11'}
 GENERIC = {'list', 'dict', 'tuple', 'set', 'frozenset', 'type'}
