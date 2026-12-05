@@ -33,6 +33,12 @@ def check(name, cond, info=''):
         FAILS.append(name)
 
 
+def build_text(a):
+    """What the Build window shows."""
+    c = getattr(a, 'build_console', None)
+    return ''.join(t for line in c.snapshot() for _, t in line) if c else ''
+
+
 class Dir:
     """A temporary project folder."""
 
@@ -2742,7 +2748,8 @@ def container_tests():
         check('Compose: offered', ('Docker Compose', 'compose.yml') in labels, labels)
         for i in range(2):
             a.choose_container({'dev': '.devcontainer/devcontainer.json'})
-            check('Compose: the service starts', pump(a, lambda: a.container, 20) and a.container['name'] == 'abc123' and d2.read('made.txt') == b'made\n', a.status_text)
+            check('Compose: the service starts', pump(a, lambda: a.container, 20) and a.container['name'] == 'abc123' and d2.read('made.txt') == b'made\n',
+                  (a.status_text, build_text(a)[-800:], bins.read('log')[-600:]))
         line = [x for x in bins.read('log').decode().split('\n') if ' up ' in x][-1]
         with open([x for x in line.split() if x.endswith('.json')][0]) as f:
             extra = json.load(f)['services']['app']
@@ -2752,7 +2759,7 @@ def container_tests():
         check('Compose: a program runs in it', pump(a, lambda: a.run_session and not a.run_session.alive, 20) and 'in yes' in text(), text())
         a.choose_service('docker', {'compose': 'compose.yml'})
         keys(a, 'Down', 'Enter')
-        check('Compose: a service without devcontainer.json', pump(a, lambda: a.container and a.container['label'] == 'db', 20), a.status_text)
+        check('Compose: a service without devcontainer.json', pump(a, lambda: a.container and a.container['label'] == 'db', 20), (a.status_text, build_text(a)[-800:]))
         a.choose_container({'compose': 'compose.yml', 'service': 'no'})
         check('Compose: an unknown service', a.status_err and 'no service no' in a.status_text, a.status_text)
         a.stop_services()
