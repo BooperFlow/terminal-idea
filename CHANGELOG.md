@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.13.0
 - **Java in containers and on servers**: programs are compiled for the Java version there.
 - **Jupyter notebooks**: cells are edited like Python and run with F5; results, tables and pictures are beside them.
 - **Several folders in one window**: File > Add Folder to the Window…
