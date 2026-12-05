@@ -4581,6 +4581,10 @@ def notebook_vars_tests():
         print('  skip  notebook variables: no Python')
         return
     has_pandas = subprocess.run([py, '-c', 'import pandas'], capture_output=True).returncode == 0
+    other = '/usr/bin/python3'
+    if not has_pandas and os.path.exists(other) and subprocess.run([other, '-c', 'import pandas'], capture_output=True).returncode == 0:
+        languages.set_python(other)                     # the Python of the system has pandas (CI installs python3-pandas)
+        py, has_pandas = other, True
     cells = ['rows = [{"city": "c%d" % i, "people": (i * 37) % 1000, "big": i % 7 == 0} for i in range(1000)]\n',
              'name = "Ada"\nnumbers = list(range(12))\nimport math\ndef f(): pass\n']
     if has_pandas:
@@ -4647,6 +4651,7 @@ def notebook_vars_tests():
             print('  skip  the DataFrame viewer: no pandas for %s' % py)
     finally:
         a.stop_services()
+        languages.set_python('')
 
 
 def ai_review_tests():
