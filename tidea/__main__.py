@@ -51,6 +51,9 @@ def selftest():
 
 
 def main():
+    if len(sys.argv) > 2 and sys.argv[1] == '--winspell':          # the spell checker of Windows, in a process of its own
+        from . import winspell_helper
+        return winspell_helper.main(sys.argv[2:])
     if os.name == 'nt' and not sys.flags.utf8_mode and not getattr(sys, 'frozen', False):
         # Windows: files and child processes must use UTF-8 (Cyrillic sources, javac/gcc output)
         import subprocess

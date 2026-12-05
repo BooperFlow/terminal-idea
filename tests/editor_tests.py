@@ -3972,6 +3972,31 @@ def session_guest_tests():
         for sock, _, _ in session.sessions():
             subprocess.run(['pkill', '-f', sock], capture_output=True)
 
+def spell_helper_crash_tests():
+    """A spell checker that ends (a crash of the one of Windows, for example) turns spelling off for its language; the IDE goes on."""
+    from tidea import spell
+    real = spell.checker_command
+    spell.checker_command = lambda lang: [sys.executable, '-c', 'import sys; print("@(#) banner", flush=True); sys.stdin.readline(); sys.exit(3)']
+    try:
+        c = spell.Checker('en')
+        try:
+            c.check('word')
+            ended = False
+        except OSError:
+            ended = True
+        check('a spell checker that ends says so', ended)
+        sp = spell.Speller()
+        done = []
+        sp.ask(['first', 'second'], lambda: done.append(1))
+        end = time.time() + 10
+        while 'en' not in sp.missing and time.time() < end:
+            time.sleep(0.05)
+        check('and its language is left unchecked', 'en' in sp.missing and sp.result('second') in (None, 'unknown'), (sp.missing, sp.result('second')))
+        sp.close() if hasattr(sp, 'close') else None
+    finally:
+        spell.checker_command = real
+
+
 def windows_session_tests():
     """Windows: a session in ConPTY that survives its console, shown again by tidea --session; spelling with Windows itself."""
     if os.name != 'nt':
@@ -3983,7 +4008,8 @@ def windows_session_tests():
             got = spell.Checker(lang).check(word)
             check('windows spelling: %s' % lang, got and right in got and spell.Checker(lang).check(right) is None, got)
         else:
-            print('  skip  Windows has no dictionary for %s' % lang)
+            log = spell.winspell_env()['TIDEA_WINSPELL_LOG']
+            print('  skip  Windows has no dictionary for %s %s' % (lang, open(log).read()[-800:] if os.path.exists(log) else ''))
     try:
         from winpty import PtyProcess
     except ImportError:
@@ -4718,7 +4744,7 @@ def ai_review_tests():
 def main():
     for title, fn in (('Files on disk', format_tests), ('Changes by other programs', conflict_tests), ('Crash recovery', recovery_tests),
                       ('Project-wide edits', project_edit_tests), ('Git and encodings', git_encoding_tests), ('Undo', undo_tests), ('JSON, YAML, TOML, CSS, HTML', markup_tests), ('Vim mode', vim_tests),
-                      ('Interactive rebase', rebase_tests), ('Speed', speed_tests), ('Big projects', index_tests), ('Program output and terminal', output_tests), ('Settings', settings_tests), ('Project panel', project_panel_tests), ('Moving files', move_tests), ('Indentation and .editorconfig', editorconfig_tests), ('Cloning', clone_tests), ('Trusted projects', trust_tests), ('Tests on save', tests_on_save_tests), ('Running programs', live_debug_tests), ('SQL', sql_tests), ('Worktrees and bisect', worktree_tests), ('Notebooks', notebook_tests), ('Debugging notebooks', notebook_debug_tests), ('Kernels of Jupyter', jupyter_kernel_tests), ('Several folders', folder_tests), ('Big files and logs', big_file_tests), ('Logs in JSON', json_log_tests), ('Containers window', containers_window_tests), ('Restart Frame, watchpoints, recording', debugger_more_tests), ('Logpoints and Smart Step Into', logpoint_tests), ('Several programs under the debugger', multi_debug_tests), ('Profiling a running program', live_profile_tests), ('Notebook variables and tables', notebook_vars_tests), ('AI review before a commit', ai_review_tests), ('New code in a Python program', python_new_code_tests), ('Java threads and memory', java_monitor_tests), ('Sessions over SSH', session_tests), ('Guests in a session', session_guest_tests), ('Windows: sessions and spelling', windows_session_tests), ('Spelling', spelling_tests), ('More AI assistants', assistant_registry_tests), ('Mouse hover', hover_tests), ('Remote projects without sshfs', remote_copy_tests), ('Databases', database_tests), ('Search everywhere', search_tests),
+                      ('Interactive rebase', rebase_tests), ('Speed', speed_tests), ('Big projects', index_tests), ('Program output and terminal', output_tests), ('Settings', settings_tests), ('Project panel', project_panel_tests), ('Moving files', move_tests), ('Indentation and .editorconfig', editorconfig_tests), ('Cloning', clone_tests), ('Trusted projects', trust_tests), ('Tests on save', tests_on_save_tests), ('Running programs', live_debug_tests), ('SQL', sql_tests), ('Worktrees and bisect', worktree_tests), ('Notebooks', notebook_tests), ('Debugging notebooks', notebook_debug_tests), ('Kernels of Jupyter', jupyter_kernel_tests), ('Several folders', folder_tests), ('Big files and logs', big_file_tests), ('Logs in JSON', json_log_tests), ('Containers window', containers_window_tests), ('Restart Frame, watchpoints, recording', debugger_more_tests), ('Logpoints and Smart Step Into', logpoint_tests), ('Several programs under the debugger', multi_debug_tests), ('Profiling a running program', live_profile_tests), ('Notebook variables and tables', notebook_vars_tests), ('AI review before a commit', ai_review_tests), ('New code in a Python program', python_new_code_tests), ('Java threads and memory', java_monitor_tests), ('Sessions over SSH', session_tests), ('Guests in a session', session_guest_tests), ('Windows: sessions and spelling', windows_session_tests), ('A spell checker that ends', spell_helper_crash_tests), ('Spelling', spelling_tests), ('More AI assistants', assistant_registry_tests), ('Mouse hover', hover_tests), ('Remote projects without sshfs', remote_copy_tests), ('Databases', database_tests), ('Search everywhere', search_tests),
                       ('Assembly', assembly_editor_tests), ('Debugger connections', connection_tests), ('Compilers', toolchain_tests),
                       ('AI assistants', assistant_tests), ('Language servers', server_tests), ('Clipboard and terminal', terminal_tests), ('Containers', container_tests), ('Projects on a server', ssh_tests), ('Docker', real_container_test), ('Containers window with Docker', real_containers_window_test), ('Debugging one test', test_debug_tests), ('Files before the edits of OpenCode', snapshot_tests),
                       ('Russian', lambda: translation_tests.run(check))):
