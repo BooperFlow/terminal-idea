@@ -1,0 +1,102 @@
+"""The AI assistants of the IDE in one list. An assistant is a class of chat (see ClaudeChat in claude.py) with:
+
+    key        'claude' — in the settings
+    name       'Claude' — the title of its tool window and of the menu items ("Ask Claude…")
+    product    'Claude Code' — the program
+    icon       '✦'
+    find()     the path of the program, or None
+    ask_once(prompt, cwd, on_done, timeout)   one question without a chat; on_done(text, error) on a worker thread
+    and the chat itself: command(), environment(), message(), send(), load_sessions(), fullscreen_args()…
+
+Claude Code and OpenCode come with the IDE. More are added
+  - without code: assistants.json in the settings folder lists programs that answer a prompt (see cliassistant.py);
+  - by a plugin: tidea.assistants.register(SomeChat).
+"""
+NAMES = []          # the names of the tool windows of all assistants, in order (a list that stays the same object)
+_BY_KEY = {}
+
+
+def register(chat):
+    """Add an assistant (a class of chat); one with the same key is replaced."""
+    old = _BY_KEY.get(chat.key)
+    _BY_KEY[chat.key] = chat
+    if old is not None and old.name in NAMES:
+        NAMES[NAMES.index(old.name)] = chat.name
+    elif chat.name not in NAMES:
+        NAMES.append(chat.name)
+    return chat
+
+
+def all_assistants():
+    order = {n: i for i, n in enumerate(NAMES)}
+    return sorted(_BY_KEY.values(), key=lambda c: order.get(c.name, 99))
+
+
+def by_name(name):
+    return next((c for c in _BY_KEY.values() if c.name == name), None)
+
+
+def by_key(key):
+    return _BY_KEY.get(key)
+
+
+def chosen(settings):
+    """The names of the assistants chosen in the settings ('assistant': a key, or 'both'/'all' for every one)."""
+    value = settings.get('assistant') or 'claude'
+    if value in ('both', 'all'):
+        return tuple(NAMES)
+    c = by_key(value)
+    return (c.name,) if c else (NAMES[0],)
+
+
+def choices():
+    """[(label, value)] for the settings: each assistant, then all of them."""
+    items = [(c.product, c.key) for c in all_assistants()]
+    if len(items) > 1:
+        items.append((' + '.join(label for label, _ in items), 'both'))
+    return items
+
+
+def icon(name):
+    c = by_name(name)
+    return getattr(c, 'icon', '✦') if c else None
+
+
+_loaded = False
+
+
+def load():
+    """The assistants that come with the IDE, then those of assistants.json."""
+    global _loaded
+    if _loaded:
+        return
+    _loaded = True
+    from .claude import ClaudeChat
+    from .opencode import OpenCodeChat
+    register(ClaudeChat)
+    register(OpenCodeChat)
+    from .cliassistant import load_user_assistants
+    for chat in load_user_assistants():
+        register(chat)
+
+
+def reload():
+    """assistants.json again (after it was edited): its assistants replace the ones it had before."""
+    from .cliassistant import CommandChat, load_user_assistants
+    for key, chat in list(_BY_KEY.items()):
+        if issubclass(chat, CommandChat):
+            del _BY_KEY[key]
+            if chat.name in NAMES:
+                NAMES.remove(chat.name)
+    found = load_user_assistants()
+    for chat in found:
+        register(chat)
+    return found
+
+
+EXAMPLE = """[
+  {"name": "Gemini", "product": "Gemini CLI", "command": ["gemini", "-p", "{prompt}"], "interactive": ["gemini"],
+   "install": "npm install -g @google/gemini-cli", "edits": true, "icon": "◆"},
+  {"name": "Ollama", "command": ["ollama", "run", "llama3.2"], "icon": "◎"}
+]
+"""

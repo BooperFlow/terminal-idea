@@ -112,7 +112,7 @@ class Snapshot:
 
 
 class OpenCodeChat(ClaudeChat):
-    name = product = 'OpenCode'
+    key, name, product, icon = 'opencode', 'OpenCode', 'OpenCode', '◈'
     install_hint = INSTALL_HINT
     install_short = 'OpenCode was not found: curl -fsSL https://opencode.ai/install | bash'
     about = 'Chat with OpenCode (opencode CLI) and the model you have connected there.'
@@ -279,3 +279,6 @@ def oneshot(prompt, cwd, on_done, timeout=240):
             error = explain(r.stderr.decode('utf-8', 'replace').strip().splitlines()) or 'exit code %d' % r.returncode
         on_done('' if error else '\n'.join(answer), error)
     threading.Thread(target=work, daemon=True).start()
+
+
+OpenCodeChat.ask_once = staticmethod(oneshot)

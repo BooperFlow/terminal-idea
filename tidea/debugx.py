@@ -280,6 +280,11 @@ class NodeBackend:
     def step(self, thread, kind):
         self._req({'over': 'Debugger.stepOver', 'into': 'Debugger.stepInto', 'out': 'Debugger.stepOut'}[kind])
 
+    def restart_frame(self, thread, frame):
+        if not 0 <= frame < len(self.frames_raw):
+            raise DebugError('no such frame')
+        self._req('Debugger.restartFrame', callFrameId=self.frames_raw[frame]['callFrameId'], mode='StepInto')
+
     def pause(self):
         self._req('Debugger.pause')
 
@@ -492,8 +497,8 @@ class DapBackend:
 
         def boot():
             try:
-                self._req('initialize', clientID='tidea', clientName='Terminal IDEA', adapterID=self.kind, linesStartAt1=True,
-                          columnsStartAt1=True, pathFormat='path', supportsVariableType=True)
+                self.caps = self._req('initialize', clientID='tidea', clientName='Terminal IDEA', adapterID=self.kind, linesStartAt1=True,
+                                      columnsStartAt1=True, pathFormat='path', supportsVariableType=True) or {}
                 largs = {'program': program, 'args': args, 'cwd': cwd, 'stopOnEntry': False}
                 if self.kind == 'dlv':
                     largs['mode'] = 'exec'
@@ -534,7 +539,8 @@ class DapBackend:
                 self.app.wake()
         elif ev == 'stopped':
             self.thread = b.get('threadId') or self.thread or 1
-            reason = {'breakpoint': 'breakpoint', 'exception': 'exception', 'step': 'step', 'pause': 'pause'}.get(b.get('reason'), 'step')
+            reason = {'breakpoint': 'breakpoint', 'exception': 'exception', 'step': 'step', 'pause': 'pause',
+                      'data breakpoint': 'breakpoint'}.get(b.get('reason'), 'step')
 
             def report():
                 try:
@@ -577,6 +583,51 @@ class DapBackend:
 
     def pause(self):
         self._req('pause', threadId=self.thread or 1)
+
+    # what the adapter can do (lldb-dap: data breakpoints; dlv: neither of them, unless its backend is rr)
+    @property
+    def restart_unsupported(self):
+        return None if getattr(self, 'caps', {}).get('supportsRestartFrame') else '%s cannot start a function again' % os.path.basename(self.exe)
+
+    def restart_frame(self, thread, frame):
+        ids = getattr(self, '_frame_ids', [])
+        if frame >= len(ids):
+            raise DebugError('no such frame')
+        self._req('restartFrame', frameId=ids[frame])
+
+    @property
+    def reversible(self):
+        return bool(getattr(self, 'caps', {}).get('supportsStepBack'))
+
+    def step_back(self, thread, kind):
+        if kind == 'continue':
+            self._req('reverseContinue', threadId=thread or self.thread or 1)
+        else:
+            self._req('stepBack', threadId=thread or self.thread or 1)
+
+    @property
+    def watch_unsupported(self):
+        return None if getattr(self, 'caps', {}).get('supportsDataBreakpoints') else '%s cannot watch memory' % os.path.basename(self.exe)
+
+    def add_watchpoint(self, thread, frame, expr, kind):
+        ids = getattr(self, '_frame_ids', [])
+        info = self._req('dataBreakpointInfo', name=expr, frameId=ids[frame] if frame < len(ids) else None)
+        if not info.get('dataId'):
+            raise DebugError(info.get('description') or 'it cannot be watched')
+        self.data_bps = getattr(self, 'data_bps', [])
+        access = {'write': 'write', 'read': 'read', 'access': 'readWrite'}[kind]
+        if access not in (info.get('accessTypes') or [access]):
+            raise DebugError('only %s can be watched' % ', '.join(info.get('accessTypes')))
+        self.data_bps.append({'dataId': info['dataId'], 'accessType': access, 'expr': expr})
+        self._send_data_bps()
+        return expr
+
+    def remove_watchpoint(self, number):
+        self.data_bps = [b for b in getattr(self, 'data_bps', []) if b['expr'] != number]
+        self._send_data_bps()
+
+    def _send_data_bps(self):
+        self._req('setDataBreakpoints', breakpoints=[{'dataId': b['dataId'], 'accessType': b['accessType']} for b in self.data_bps])
 
     def run_to(self, path, row):
         self.set_breakpoint(path, row, '')
@@ -717,10 +768,10 @@ class DebugMixin:
                                                        kotlin_main_class(src)] + shlex.split(rc.get('args', ''))
                 cwd, env = self.rc_cwd(rc, os.path.dirname(src)), self.rc_env(rc)
                 backend = KotlinBackend(self, rc)
-            elif lang == 'go' and not self.debug_elsewhere() and delve():
+            elif lang == 'go' and not self.debug_elsewhere() and delve() and not getattr(self, 'rr_next', False):
                 cmd, cwd, env = self.program_command(rc)
                 backend = DapBackend(self, rc, 'dlv', delve(), ('go',))
-            elif lang in ('c', 'cpp', 'rust', 'go', 'asm') and not self.debug_elsewhere() and not shutil.which('gdb') and lldb_dap():
+            elif lang in ('c', 'cpp', 'rust', 'go', 'asm') and not self.debug_elsewhere() and not shutil.which('gdb') and lldb_dap() and not getattr(self, 'rr_next', False):
                 cmd, cwd, env = self.program_command(rc)
                 backend = DapBackend(self, rc, 'lldb', lldb_dap(), ('c', 'cpp', 'rust', 'go', 'asm'))
         except (RuntimeError, ValueError) as e:

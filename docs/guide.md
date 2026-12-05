@@ -46,8 +46,9 @@ which also works without graphics. The language is detected from the files; chan
   tools and language servers run code from it. **File → Trust This Project…** does it later.
 - **The project tree** follows the editor (File → Settings… turns that off) and shows the changes of Git in colour. Ctrl+C, Ctrl+X and Ctrl+V copy
   and move files; right click → Move… Packages, imports and includes of Java, Python, JavaScript, TypeScript, C and C++ are corrected.
-- **File → Add Folder to the Window…** shows and searches more folders. Builds, tests and commits belong to the main folder; right click on another
-  folder → **Make It the Main Folder**.
+- **File → Add Folder to the Window…** shows and searches more folders. A file of another folder is built (Ctrl+F9) and tested in its folder,
+  and Git (commits, history, the Git window, the branch) works in the repository of the file that is open. Java and Kotlin programs are built
+  by the IDE in the main folder only: right click on another folder → **Make It the Main Folder**.
 - Sources are in `src/main/java`, `src/` or the project folder itself. All `*.jar` files in the project folder and in `lib/` are on the classpath.
 - Lombok works when its jar is on the classpath; completion knows the generated methods. Other annotation processors are not run.
 - Maven, Gradle, CMake and Makefile are detected. Ctrl+F9 builds with them.
@@ -95,6 +96,8 @@ Ctrl+Alt+L aligns the code; Ctrl+Alt+M turns the selected lines into a procedure
 
 ## Editor
 
+- What the mouse is over (menus, buttons, tabs, rows of the project tree and of the tool windows) is highlighted; in a menu the mouse
+  chooses the item. Terminals that do not report the moves of the mouse show no highlight.
 - Several carets: Alt+J adds the next occurrence, Alt+Shift+click adds a caret. Alt+drag selects a column.
 - Folding with Alt+- and Alt+=, split editor with Ctrl+Alt+\\, soft wrap with Alt+Shift+W, Markdown preview with Alt+Shift+M.
 - **View → Vim Mode**: motions, operators, text objects, registers, marks, macros and commands; `:help` lists them. Menus and shortcuts with Alt keep working.
@@ -104,6 +107,16 @@ Ctrl+Alt+L aligns the code; Ctrl+Alt+M turns the selected lines into a procedure
 - The encoding, BOM and line endings of a file stay as they were; **File → File Encoding…** changes them.
 - If another program changed a file you are editing, autosave leaves it alone and Ctrl+S asks what to keep.
 - **File → Local History…** (Alt+Shift+H) has every saved version of a file.
+- **Spelling** in Russian and English: comments and strings of code, Markdown and text files are checked, words that look like code
+  (names of the code around, `camelCase`, `snake_case`, abbreviations, paths, addresses) are not. Misspelled words are underlined;
+  Alt+Enter offers corrections or keeps the word in your dictionary (`words.txt` in the settings folder; a project can have
+  `.tidea/words.txt`). A commit message with a mistake is stopped once. It uses hunspell or aspell with their dictionaries
+  (`sudo apt install hunspell hunspell-en-us hunspell-ru`, `brew install hunspell`); **View → Spelling** turns it off.
+- **Big files and logs.** A file over 8 MB opens for reading only, whatever its size: the lines are read from disk when they are shown.
+  **View → Follow the End of File (tail -f)** shows what is added to a file (also a small one, and on the server of a remote project);
+  a log that is replaced or cut is read again. **View → Filter Lines…** shows only the lines with a text or a regular expression, or only
+  warnings and errors; the line numbers stay those of the file. Ctrl+F and F3 find text in the whole file. `.log` files have colours for
+  times and levels; colour codes of terminals are hidden.
 
 ## Running and tests
 
@@ -121,9 +134,24 @@ Click left of a line number or press Ctrl+F8 to set a breakpoint, then Shift+F9 
 - The **Debug** window (Alt+5) has the call stack, variables, watches and the console; Tab switches between them, F2 changes a value.
 - **One test**: put the caret into it and press Shift+F9, or press D in the **Tests** window.
 - **Run → Attach to Process…** debugs a program that is running already; Ctrl+F2 disconnects and the program goes on. Java needs
-  `-agentlib:jdwp=transport=dt_socket,server=y,suspend=n,address=5005`, Python needs gdb and Linux.
+  `-agentlib:jdwp=transport=dt_socket,server=y,suspend=n,address=5005`. Python 3.14 and newer is reached on Linux, macOS and Windows
+  (`sys.remote_exec`; macOS allows it only to root, so the IDE asks for the password of sudo in the Terminal); older Pythons need gdb and Linux.
 - **Java**: Ctrl+F9 puts changed methods into the program you are debugging.
+- **Run → Java Threads and Memory…** asks a Java program that runs (here, in the container or on the server) with `jcmd` for its threads,
+  and shows a deadlock first; or for its memory by class, the biggest first.
+- **Python**: Ctrl+F9 gives the changed functions and methods of the saved files their new code in the program you are debugging,
+  also one you attached to; new functions, classes and methods are added. The code at the top of a module does not run again, and
+  calls that have begun end with the old code.
 - Breakpoints can have conditions. The program also stops at unhandled exceptions, and for Java at changes of a field (**Run → Field Watchpoints (Java)…**).
+- **Run → Restart Frame** (`r` in the Frames of the Debug window) starts the selected function again: Java drops the frames and calls
+  the method again with the same arguments, Node.js does the same; Python goes back to the first line of the function that runs
+  (its variables keep their values); C, C++, Rust and Go do it in a recording.
+- **Run → Watch Memory…** (`w` on a variable) stops a C, C++, Rust or Go program when an expression is written or read, and shows the
+  old and new value. Hardware watchpoints are few: four on x86.
+- **Going back** in C, C++, Rust and Go: **Run → Record from Here** records the program from where it stopped (gdb's own recording,
+  Linux, for a short part of a program: it is slow), **Run → Debug with Recording (rr)** records the whole program with rr and replays it.
+  Then **Step Back** (`b`), **Step Back Into**, **Step Back Out** and **Continue Backwards** (`B`) go back to earlier lines, values and
+  breakpoints. rr needs `kernel.perf_event_paranoid` 1 or lower, and does not work in most virtual machines.
 
 ## Containers and servers
 
@@ -138,8 +166,19 @@ The IDE asks before it starts the container of a project you have just opened, a
 assembly needs gdb in the container; the IDE offers to install it. The checks while you type work on your computer. Java is compiled by the IDE
 for the version that the container or server has; preview features need the same version in **Project SDK**.
 
+**View → Containers** lists the containers of Docker or Podman, grouped by their Docker Compose project, and the pods of the current
+Kubernetes context (`n` changes the namespace). Enter shows what can be done with the selected one; the keys are `l` logs (in the log view:
+they are followed and can be filtered), `t` a terminal in it (a new tab of the Terminal window; `+` there opens another shell), `s` start
+or stop, `Del` remove, `d` connect the debugger to a Java or Node.js program in it (a pod is reached through `kubectl port-forward`, a
+container through its published port or, on Linux, its address), `p` forward a port of a pod. In a project on a server the commands run there.
+
 **File → Open Remote Project (SSH)…** mounts a folder of a server with `sshfs`. Programs are built, tested and run on the server; the terminal opens there too. The debugger works there too;
 C, C++, Rust, Go and assembly need gdb on the server, otherwise the IDE offers to debug on your computer. Log in without a password first (`ssh-copy-id`).
+
+**Sessions over SSH.** Started over SSH, the IDE runs in a session of its own: when the connection drops, it goes on with the programs,
+debuggers and terminals it runs, and `tidea` (the same command, after logging in again) shows it as it was. **File → Detach (Keep Running)**
+leaves it on purpose, Ctrl+Q ends it. `tidea --sessions` lists the sessions; `tidea --no-session` (or `"ssh_sessions": false` in the settings)
+starts the IDE the old way, `tidea --session` starts a session also without SSH. Linux and macOS.
 
 **The IDE itself on a server.** Copied text reaches the clipboard of your computer if the terminal supports OSC 52 (kitty, WezTerm, Windows Terminal;
 iTerm2 after you allow it). tmux has to be 3.2 or newer. Paste with the shortcut of the terminal, usually Ctrl+Shift+V.
@@ -153,9 +192,22 @@ iTerm2 after you allow it). tmux has to be 3.2 or newer. Paste with the shortcut
 - Merge conflicts open in three columns: ←/→ take a side, b takes both.
 - **Pull Requests (GitHub)…** needs the program `gh`: read, comment, check out and approve.
 
-## Claude and OpenCode
+## AI assistants
 
-**File → Settings… → AI assistant** chooses Claude Code, OpenCode or both. They use your installation and its login; no API key is needed.
+**File → Settings… → AI assistant** chooses Claude Code, OpenCode, another assistant or all of them. They use your installation and its login;
+no API key is needed.
+
+**More assistants.** **File → AI Assistants…** opens `assistants.json` in the settings folder; every entry is a program that answers a
+question, for example Gemini CLI, Codex, Aider or a model of Ollama:
+
+```json
+[{"name": "Gemini", "product": "Gemini CLI", "command": ["gemini", "-p", "{prompt}"], "interactive": ["gemini"], "edits": true}]
+```
+
+`{prompt}` is the question with what the editor shows (without it the question goes to the program's input); `"edits": true` shows the
+files it changes and offers them for review; `"interactive"` opens it full screen (Alt+Shift+A); `"ask"` is the command for one question
+and `"env"` adds environment variables. Saved, the assistant is in the Settings at once. A plugin can add an assistant with code:
+`tidea.assistants.register(SomeChat)`, a class like `ClaudeChat` in `claude.py` (see `assistants.py`).
 
 - **Alt+A** opens the chat. Tab switches the mode: **Ask** only reads, **Code** changes files of the project, **Full** may run any command once you have confirmed the mode.
 - After changes **Review** shows every difference; keep or revert each file. Earlier versions are in the local history.
@@ -165,8 +217,12 @@ iTerm2 after you allow it). tmux has to be 3.2 or newer. Paste with the shortcut
 
 - **Terminal**: Alt+F12 or Alt+T.
 - **HTTP client**: write `GET https://…` in a `.http` file and press F5. Variables like `{{host}}` come from `http-client.env.json`.
-- **Jupyter notebooks** (Python): every cell begins with `# %%`, text with `# %% [markdown]`. F5 runs the cell, Shift+Enter also goes to the next one, Ctrl+F2 stops it.
-  Click a result to see all of it. Jupyter is not needed; of its commands `!…`, `%pip`, `%cd`, `%time` and `%%bash` work.
+- **Jupyter notebooks**: every cell begins with `# %%` (`// %%` in Kotlin and other languages with `//` comments), text with `# %% [markdown]`.
+  F5 runs the cell, Shift+Enter also goes to the next one, Ctrl+F2 stops it; the variables stay, also on Windows. Click a result to see all of it.
+  Python runs in the IDE's own kernel: Jupyter is not needed; of its commands `!…`, `%pip`, `%cd`, `%time` and `%%bash` work, and **Shift+F9
+  debugs the cell**: breakpoints in the notebook stop it, F8 and F7 step through it.
+  Other languages (R with IRkernel, Julia with IJulia, Kotlin, Scala…) run in the kernels that Jupyter has installed; **Run → Notebook Kernel…**
+  chooses one, also a Python with ipykernel. **Run → Export to HTML** saves the notebook with its results as one page.
 - **Databases**: SQLite, PostgreSQL (through `psql`), MySQL and MariaDB (through `mysql`). In a `.sql` file F5 runs the statement under the caret;
   tables and columns are suggested while you type.
 - **Build → Add Library from Maven Central…**, **Build → Maven / Gradle Tasks…**

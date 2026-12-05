@@ -287,6 +287,8 @@ class PanelsMixin:
             return
         if tab == 'Database' and self.database_key(k):
             return
+        if tab == 'Containers' and self.containers_key(k):
+            return
         if tab == 'Problems' and self.problems_key(k):
             return
         if tab == 'HTTP':

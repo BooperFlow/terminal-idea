@@ -842,7 +842,7 @@ class RunningMixin:
         self.action_run(debug=True)
 
     def start_debug(self, rc):
-        from .debugger import DebugSession, JavaBackend, PythonBackend, GdbBackend, DebugError
+        from .debugger import DebugSession, JavaBackend, PythonBackend, GdbBackend, RrBackend, DebugError
         from .languages import INSTALL
         lang = rc.get('lang', 'java')
         try:
@@ -857,7 +857,8 @@ class RunningMixin:
                     self.status('%s debugging needs gdb: %s' % ({'rust': 'Rust', 'asm': 'Assembly'}.get(lang, 'C/C++'), INSTALL['gdb']), error=True)
                     return
                 cmd, cwd, env = self.program_command(rc)
-                backend = GdbBackend(self, rc)
+                backend = (RrBackend if getattr(self, 'rr_next', False) and not self.debug_elsewhere() else GdbBackend)(self, rc)
+                self.rr_next = False
         except (RuntimeError, ValueError) as e:
             self.status(str(e), error=True)
             return

@@ -167,9 +167,21 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version: 'stable'
+      - name: Python 3.14 for attaching to a running program (sys.remote_exec)
+        id: py314
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.14'
+          update-environment: false
       - name: Tools
         run: |
           sudo apt-get update && sudo apt-get install -y gdb tmux nasm
+          sudo apt-get install -y --no-install-recommends hunspell hunspell-en-us hunspell-ru || echo "no hunspell"
+          sudo apt-get install -y --no-install-recommends libzmq5 python3-ipykernel r-cran-irkernel || \
+            sudo apt-get install -y --no-install-recommends libzmq5 python3-ipykernel || echo "no Jupyter kernels from apt"
+          [ -e /usr/share/jupyter/kernels/python3 ] || python3 -m ipykernel install --user || true
+          ls /usr/share/jupyter/kernels /usr/local/share/jupyter/kernels ~/.local/share/jupyter/kernels 2>/dev/null || true
+          [ -e /usr/share/jupyter/kernels/ir ] || R -e 'IRkernel::installspec(user = TRUE)' 2>/dev/null || true
           rustup component add llvm-tools-preview || true
           go install github.com/go-delve/delve/cmd/dlv@latest && echo "$HOME/go/bin" >> "$GITHUB_PATH"
           which kotlinc || echo "kotlinc not on this runner"
@@ -182,18 +194,33 @@ jobs:
             ~/.gradle/caches/modules-2
           key: libraries-${{ hashFiles('tests/editor_tests.py') }}
           restore-keys: libraries-
-      - name: Debuggers may attach to running programs
-        run: sudo sysctl kernel.yama.ptrace_scope=0
+      - name: Debuggers may attach to running programs; rr may record them
+        run: |
+          sudo sysctl kernel.yama.ptrace_scope=0
+          sudo sysctl kernel.perf_event_paranoid=1
+          sudo apt-get install -y --no-install-recommends rr || echo "no rr package"
+          rr record -o /tmp/rr-check true && echo "rr records here" || echo "rr cannot record on this machine"
+          rm -rf /tmp/rr-check
       - name: Tests (all languages)
+        env:
+          TIDEA_PY314: ${{ steps.py314.outputs.python-path }}
         run: python3 tests/run_tests.py
-      - name: Real servers (OpenSSH with sshfs, PostgreSQL, MySQL)
+      - name: Real servers (OpenSSH with sshfs, PostgreSQL, MySQL, a Kubernetes cluster of kind)
         if: success() || failure()
-        timeout-minutes: 10
+        timeout-minutes: 20
         env:
           TIDEA_NEED_SERVERS: '1'
         run: |
           sudo apt-get install -y --no-install-recommends sshfs openssh-server postgresql postgresql-client default-mysql-client || \
             sudo apt-get install -y --no-install-recommends sshfs openssh-server postgresql postgresql-client
+          if ! command -v kind; then
+            curl -fsSLo /tmp/kind https://kind.sigs.k8s.io/dl/v0.29.0/kind-linux-amd64 && sudo install /tmp/kind /usr/local/bin/kind
+          fi
+          if ! command -v kubectl; then
+            curl -fsSLo /tmp/kubectl "https://dl.k8s.io/release/$(curl -fsSL https://dl.k8s.io/release/stable.txt)/bin/linux/amd64/kubectl" && \
+              sudo install /tmp/kubectl /usr/local/bin/kubectl
+          fi
+          kind version; kubectl version --client
           python3 tests/server_tests.py
       - name: Go and TypeScript run in the IDE (tmux)
         run: |
@@ -218,6 +245,12 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
+      - name: Python 3.14 for attaching to a running program (sys.remote_exec)
+        id: py314
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.14'
+          update-environment: false
       - name: Tools
         run: brew install tmux || true
       - name: Self-test
@@ -225,6 +258,8 @@ jobs:
           python3 -m tidea --version
           python3 -m tidea --selftest
       - name: Tests
+        env:
+          TIDEA_PY314: ${{ steps.py314.outputs.python-path }}
         run: python3 tests/run_tests.py
       - name: Standalone build (the same as the release zip)
         run: |
@@ -259,6 +294,12 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
+      - name: Python 3.14 for attaching to a running program (sys.remote_exec)
+        id: py314
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.14'
+          update-environment: false
       - uses: actions/setup-java@v6
         with:
           distribution: temurin
@@ -268,6 +309,8 @@ jobs:
       - name: Compile the Java helpers
         run: javac --release 17 -nowarn -d tidea/java/classes tidea/java/IdeaHelper.java tidea/java/IdeaDebugger.java
       - name: Tests (languages, Python + Java debugger, C via MinGW gdb when present)
+        env:
+          TIDEA_PY314: ${{ steps.py314.outputs.python-path }}
         run: python tests/run_tests.py
       - name: Build tidea.exe
         run: |

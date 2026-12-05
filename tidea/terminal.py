@@ -10,6 +10,7 @@ import threading
 from itertools import repeat
 
 from .osdep import WINDOWS, shell_command, kill_tree
+from .util import swidth
 
 _ANSI_16 = ['#000000', '#CD3131', '#0DBC79', '#E5E510', '#2472C8', '#BC3FBC', '#11A8CD', '#E5E5E5',
             '#666666', '#F14C4C', '#23D18B', '#F5F543', '#3B8EEA', '#D670D6', '#29B8DB', '#FFFFFF']
@@ -521,8 +522,9 @@ class TermEmu:
 class TerminalSession:
     """A shell for the Terminal tool window: pty on Linux/macOS, ConPTY (pywinpty) or pipes on Windows."""
 
-    def __init__(self, app, cwd):
+    def __init__(self, app, cwd, cmd=None, label=None):
         self.app, self.cwd = app, cwd
+        self.cmd, self.label = cmd, label            # another program than the shell: a shell in a container or a pod
         self.emu = TermEmu()
         self.lock = threading.Lock()
         self.master = None
@@ -544,7 +546,9 @@ class TerminalSession:
         self._winsize(cols, rows)
         cmd = shell_command()
         rem = self.app.remote() if hasattr(self.app, 'remote') else None
-        if rem:          # remote project: the terminal is a shell on the server, in the project folder
+        if self.cmd:
+            cmd = self.cmd
+        elif rem:          # remote project: the terminal is a shell on the server, in the project folder
             cmd = ['ssh', '-t', rem['host'], 'cd %s && exec "${SHELL:-/bin/sh}" -l' % shlex.quote(rem['path'])]
         elif getattr(self.app, 'container', None):
             cmd = self.app.container_shell()
@@ -564,14 +568,14 @@ class TerminalSession:
         env = dict(os.environ, TERMINAL_IDEA='1')
         try:
             from winpty import PtyProcess
-            self.winpty = PtyProcess.spawn(list(shell_command()), cwd=self.cwd,
+            self.winpty = PtyProcess.spawn(list(self.cmd or shell_command()), cwd=self.cwd,
                                            dimensions=(rows, cols), env=env)
             self.alive = True
             threading.Thread(target=self._reader_winpty, daemon=True).start()
             return
         except Exception:  # noqa: BLE001 - pywinpty missing: plain pipes with local line editing
             self.winpty = None
-        self.proc = subprocess.Popen(shell_command(), cwd=self.cwd, env=env, stdin=subprocess.PIPE,
+        self.proc = subprocess.Popen(self.cmd or shell_command(), cwd=self.cwd, env=env, stdin=subprocess.PIPE,
                                      stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                      creationflags=subprocess.CREATE_NEW_PROCESS_GROUP)
         self.pipe_line = ''
@@ -751,3 +755,82 @@ def key_to_bytes(key, emu=None):
     if key.startswith('M-S-') and len(key) == 5:
         return '\x1b' + key[4].upper()
     return None
+
+
+class TerminalTabsMixin:
+    """Several terminals in the Terminal window: the shell, and shells in containers, pods…"""
+
+    def all_terminals(self):
+        tabs = getattr(self, 'terminals', None)
+        if tabs is None:
+            tabs = self.terminals = []
+        if self.terminal is not None and self.terminal not in tabs:
+            tabs.insert(0, self.terminal)
+        return tabs
+
+    def open_terminal(self, cmd, label, cwd=None):
+        """A new terminal tab running cmd; it is shown and gets the keys."""
+        tabs = self.all_terminals()
+        self.show_bottom('Terminal', focus=True)
+        y0, x0, h, w = self.r_bottom
+        term = TerminalSession(self, cwd or (self.project.root if self.project else os.path.expanduser('~')), cmd, label)
+        try:
+            term.start(max(10, (w or self.W) - 2), max(3, (h or 12) - 2))
+        except OSError as e:
+            self.status('Cannot start %s: %s' % (cmd[0], e), error=True)
+            return None
+        tabs.append(term)
+        self.terminal = term
+        return term
+
+    def switch_terminal(self, i):
+        tabs = self.all_terminals()
+        if tabs:
+            self.terminal = tabs[i % len(tabs)]
+            self.show_bottom('Terminal', focus=True)
+
+    def close_terminal(self, term):
+        tabs = self.all_terminals()
+        term.close()
+        if term in tabs:
+            i = tabs.index(term)
+            tabs.remove(term)
+            if self.terminal is term:
+                self.terminal = tabs[min(i, len(tabs) - 1)] if tabs else None      # none left: the window starts a shell again
+
+    def close_all_terminals(self):
+        for term in list(self.all_terminals()):
+            term.close()
+        self.terminals = []
+        self.terminal = None
+
+    def terminal_tab_name(self, term, i):
+        from .i18n import trm
+        name = term.label or (trm('Shell') if i == 0 else trm('Shell %d') % (i + 1))
+        return name if term.alive else '%s (%s)' % (name, trm('ended'))
+
+    def draw_terminal_tabs(self, y, x0, w):
+        """The tabs of the terminals on row y, when there are several. -> True when drawn."""
+        tabs = self.all_terminals()
+        if len(tabs) < 2 and not (tabs and tabs[0].label):
+            return False
+        t = self.theme
+        self.put(y, x0, ' ' * w, t.attr('dim', 'panel_bg'))
+        x = x0 + 1
+        for i, term in enumerate(tabs):
+            cur = term is self.terminal
+            text = ' %s ' % self.terminal_tab_name(term, i)
+            if x + swidth(text) + 2 > x0 + w:
+                break
+            self.put(y, x, text, t.attr('bright' if cur else 'dim', 'tab_active_bg' if cur else 'panel_bg', 'b' if cur else ''))
+            self.click.append((y, x, x + swidth(text), lambda i=i: self.switch_terminal(i)))
+            x += swidth(text)
+            if term.label or i > 0:
+                self.put(y, x, '×', t.attr('dim', 'panel_bg'))
+                self.click.append((y, x, x + 1, lambda term=term: self.close_terminal(term)))
+                x += 1
+            x += 1
+        if x + 3 <= x0 + w:
+            self.put(y, x, ' + ', t.attr('accent', 'panel_bg', 'b'))
+            self.click.append((y, x, x + 3, lambda: self.open_terminal(None, None)))
+        return True

@@ -8,6 +8,7 @@ import re
 import shutil
 import signal
 import subprocess
+import sys
 import threading
 import time
 
@@ -59,6 +60,7 @@ class DebugSession:
         self.sel = {'frames': 0, 'vars': 0}
         self.top = {'frames': 0, 'vars': 0}
         self.bp_state = {}          # (path, row) -> verified | invalid | pending
+        self.watchpoints = []       # [(number, expression, kind)] of memory
 
     @property
     def active(self):
@@ -88,6 +90,11 @@ class DebugSession:
 
     def on_error(self, msg):
         self.app.post(lambda: self.app.status('Debugger: %s' % msg, error=True))
+
+    def on_watchpoint_gone(self, number):
+        def gone():
+            self.watchpoints = [w for w in self.watchpoints if w[0] != number]
+        self.app.post(gone)
 
     # -------- UI thread
     def _suspended(self, thread, path, line, reason, desc):
@@ -222,6 +229,74 @@ class DebugSession:
 
     def stop(self):
         self._call(self.backend.stop)
+
+    def restart_frame(self):
+        """The selected function starts again: its call is made again and the program stops at its start."""
+        if not self.suspended:
+            return False
+        fn = getattr(self.backend, 'restart_frame', None)
+        why = getattr(self.backend, 'restart_unsupported', None)
+        if fn is None or why:
+            self.app.status(why or 'This debugger cannot start a function again', error=True)
+            return False
+        thread, i = self.thread, self.frame_idx
+        try:
+            fn(thread, i)
+        except DebugError as e:
+            self.app.status('The function was not started again: %s' % e, error=True)
+            return False
+        self._running()
+        return True
+
+    @property
+    def reversible(self):
+        return bool(getattr(self.backend, 'reversible', False))
+
+    def step_back(self, kind):
+        """kind: over, into, out or continue — backwards, in a recorded program."""
+        if not self.suspended:
+            return
+        if not self.reversible:
+            self.app.status('Going back needs a recording: Run > Record from Here (C, C++, Rust, Go on Linux) or Debug with Recording (rr)', error=True)
+            return
+        thread = self.thread
+        try:
+            self.backend.step_back(thread, kind)
+        except DebugError as e:
+            self.app.status('Debugger: %s' % e, error=True)
+            return
+        self._running()
+
+    def record(self):
+        fn = getattr(self.backend, 'record', None)
+        why = getattr(self.backend, 'record_unsupported', 'Only programs debugged with gdb are recorded') if fn else 'Only programs debugged with gdb are recorded'
+        if why or not self.suspended:
+            self.app.status(why or 'Stop the program first (a breakpoint, or Pause)', error=True)
+            return False
+        try:
+            fn(self.thread)
+        except DebugError as e:
+            self.app.status('The program is not recorded: %s' % e, error=True)
+            return False
+        return True
+
+    def add_watchpoint(self, expr, kind='write'):
+        fn = getattr(self.backend, 'add_watchpoint', None)
+        why = getattr(self.backend, 'watch_unsupported', None) if fn else 'This debugger cannot watch memory'
+        if why or not self.suspended:
+            self.app.status(why or 'Stop the program first: the expression is read where it stops', error=True)
+            return None
+        try:
+            number = fn(self.thread, self.frame_idx, expr, kind)
+        except DebugError as e:
+            self.app.status('Not watched: %s' % e, error=True)
+            return None
+        self.watchpoints.append((number, expr, kind))
+        return number
+
+    def remove_watchpoint(self, number):
+        self.watchpoints = [w for w in self.watchpoints if w[0] != number]
+        self._call(lambda: self.backend.remove_watchpoint(number))
 
     def set_breakpoint(self, path, row, cond):
         self._call(lambda: self.backend.set_breakpoint(path, row, cond))
@@ -439,6 +514,9 @@ class JavaBackend:
     def step(self, thread, kind):
         self._req('STEP', thread, kind)
 
+    def restart_frame(self, thread, frame):
+        self._req('RESTART', thread, str(frame))
+
     def pause(self):
         self._req('PAUSE')
 
@@ -623,6 +701,9 @@ class PythonBackend:
 
     def step(self, thread, kind):
         self._req('step', kind=kind)
+
+    def restart_frame(self, thread, frame):
+        self._req('restart', frame=frame)
 
     def pause(self):
         self._req('pause')
@@ -817,6 +898,8 @@ class ConsoleProgram(PtyProgram):
 
 class GdbBackend:
     pausing = False
+    recording = False           # gdb's process record, or a replay of rr: the program can go back
+    after_stop = None           # what to do at the next stop instead of showing it (starting a function again)
 
     def __init__(self, app, rc):
         self.app, self.rc = app, rc
@@ -864,8 +947,9 @@ class GdbBackend:
     def _boot(self):
         try:
             # mi-async: gdb listens while the program runs (Pause, new breakpoints)
+            extra = ('-interpreter-exec console "handle SIGURG nostop noprint pass"',) if self.rc.get('lang') == 'go' else ()   # preemption of goroutines
             for c in ('-gdb-set mi-async on', '-gdb-set confirm off', '-gdb-set pagination off', '-gdb-set print pretty off',
-                      '-enable-pretty-printing') + self.terminal_options():
+                      '-enable-pretty-printing') + extra + self.terminal_options():
                 try:
                     self._req(c)
                 except DebugError:
@@ -892,6 +976,8 @@ class GdbBackend:
             if not rec:
                 continue
             token, kind, cls, res = rec
+            if kind == '&' and ('Process record' in cls or 'record' in cls and 'not support' in cls):
+                self.record_error = cls.strip()
             if kind == '^' and token in self.pending:
                 self.pending.pop(token).put((cls, res))
             elif kind == '*' and cls == 'stopped':
@@ -916,15 +1002,110 @@ class GdbBackend:
         path = frame.get('fullname')
         line = int(frame.get('line', 0) or 0)
         thread = res.get('thread-id', '1')
+        after, self.after_stop = self.after_stop, None
+        if after and reason in ('function-finished', 'end-stepping-range', ''):
+            threading.Thread(target=lambda: self._quiet(after + ' --thread %s' % thread), daemon=True).start()
+            return
         kind = {'breakpoint-hit': 'breakpoint', 'end-stepping-range': 'step', 'function-finished': 'step',
-                'signal-received': 'exception', 'location-reached': 'step'}.get(reason, 'pause')
+                'signal-received': 'exception', 'location-reached': 'step', 'watchpoint-trigger': 'breakpoint',
+                'read-watchpoint-trigger': 'breakpoint', 'access-watchpoint-trigger': 'breakpoint', 'watchpoint-scope': 'step',
+                'no-history': 'step'}.get(reason, 'pause')
         desc = ''
-        if reason == 'signal-received' and self.pausing:
+        if reason == 'signal-received' and self.recording and res.get('signal-name') in ('0', 'SIGTRAP') and not self.pausing:
+            # gdb's recording stops the program before it ends (exit_group)
+            kind, desc, self.at_exit = 'pause', 'The program is about to end: Resume ends it (the recording stops), b and B go back', True
+        elif reason == 'signal-received' and self.pausing:
             kind = 'pause'
         elif reason == 'signal-received':
             desc = '%s (%s)' % (res.get('signal-name', ''), res.get('signal-meaning', ''))
+        elif reason.endswith('watchpoint-trigger'):
+            wpt = res.get('wpt') or res.get('hw-rwpt') or res.get('hw-awpt') or {}
+            value = res.get('value') or {}
+            exp = wpt.get('exp') or self.watch_numbers.get(wpt.get('number'), '?')
+            if 'old' in value and 'new' in value:
+                desc = '%s changes: %s → %s' % (exp, value['old'], value['new'])
+            elif 'new' in value:
+                desc = '%s is written: %s' % (exp, value['new'])
+            else:
+                desc = '%s is read: %s' % (exp, value.get('value', '?'))
+        elif reason == 'watchpoint-scope':
+            exp = self.watch_numbers.pop(res.get('wpnum'), '?')
+            self.session.on_watchpoint_gone(res.get('wpnum'))
+            desc = '%s is no longer watched: its function has ended' % exp
+        elif reason == 'no-history':
+            desc = 'The start of the recording' if self.went_back else (
+                'Here the recording ends: Resume ends the program' if getattr(self, 'at_exit', False) else 'Here the recording ends: Resume runs on and records')
+        elif not reason and getattr(self, 'record_error', None):
+            desc = '%s; the recording has stopped' % self.record_error
+            self.recording = False
+        self.record_error = None
         self.pausing = False
         self.session.on_suspended(thread, self.app.here(path), line, kind, desc)
+
+    def _quiet(self, cmd):
+        try:
+            self._req(cmd)
+        except DebugError as e:
+            self.session.on_error(str(e))
+
+    # ---------- recording, going back, watching memory
+    went_back = False
+
+    @property
+    def reversible(self):
+        return self.recording
+
+    @property
+    def restart_unsupported(self):
+        if self.recording:
+            return None
+        return 'In C, C++, Rust and Go a function starts again while the program is recorded: Run > Record from Here'
+
+    @property
+    def record_unsupported(self):
+        if self.recording:
+            return 'The program is recorded already'
+        if not sys.platform.startswith('linux'):
+            return 'gdb records programs on Linux only'
+        return None
+
+    def record(self, thread):
+        for c in ('-interpreter-exec console "record full"', '-gdb-set record full stop-at-limit off', '-gdb-set record full insn-number-max 2000000'):
+            self._req(c)
+        self.recording = True
+
+    def step_back(self, thread, kind):
+        self._clear_varobjs()
+        self.went_back = True
+        cmd = {'into': '-exec-step', 'over': '-exec-next', 'out': '-exec-finish', 'continue': '-exec-continue'}[kind]
+        self._req('%s --thread %s --reverse' % (cmd, thread))          # the options of MI come before those of the command
+
+    def restart_frame(self, thread, frame):
+        """Back to the call of the function (in the recording), then into it again."""
+        self._clear_varobjs()
+        self.went_back = True
+        self.after_stop = '-exec-step'
+        try:
+            self._req('-exec-finish --thread %s --frame %d --reverse' % (thread, frame))
+        except DebugError:
+            self.after_stop = None
+            raise
+
+    watch_numbers = {}
+
+    def add_watchpoint(self, thread, frame, expr, kind):
+        opt = {'write': '', 'read': '-r ', 'access': '-a '}[kind]
+        res = self._req('-break-watch --thread %s --frame %d %s%s' % (thread, frame, opt, self._q(self._expr(expr))))
+        wpt = res.get('wpt') or res.get('hw-rwpt') or res.get('hw-awpt') or {}
+        number = wpt.get('number')
+        if not number:
+            raise DebugError('gdb did not set it')
+        self.watch_numbers = dict(self.watch_numbers, **{number: expr})
+        return number
+
+    def remove_watchpoint(self, number):
+        self.watch_numbers.pop(number, None)
+        self._req('-break-delete %s' % number)
 
     def _req(self, cmd, timeout=20):
         with self.lock:
@@ -973,10 +1154,15 @@ class GdbBackend:
 
     def resume(self):
         self._clear_varobjs()
+        self.went_back = False
+        if self.recording and getattr(self, 'at_exit', False) and not isinstance(self, RrBackend):
+            self._req('-interpreter-exec console "record stop"')
+            self.recording = False
         self._req('-exec-continue')
 
     def step(self, thread, kind):
         self._clear_varobjs()
+        self.went_back = False
         cmd = {'into': '-exec-step', 'out': '-exec-finish'}.get(kind, '-exec-next')
         try:
             self._req('%s --thread %s' % (cmd, thread))
@@ -1082,3 +1268,69 @@ class GdbBackend:
 
     def close(self):
         kill_tree(self.proc, force=True)
+
+
+class RrProgram(PtyProgram):
+    """The program while rr records it, then the replay: Stop ends the one that runs."""
+    recorder = None
+
+    def stop(self):
+        if self.recorder and self.recorder.poll() is None:
+            kill_tree(self.recorder, force=True)
+        if self.gdb:
+            kill_tree(self.gdb, force=True)
+        self.finished(137 if self.exit_code is None else self.exit_code)
+
+
+class RrBackend(GdbBackend):
+    """rr records the whole program (its output and input are in the Debug console), then gdb replays the recording:
+    breakpoints, steps and runs work forwards and backwards, and every replay is the same."""
+    recording = True
+
+    def launch(self, cmd, cwd, console, env, on_exit):
+        import tempfile
+        rr = shutil.which('rr')
+        if not rr:
+            raise DebugError('rr is not installed: sudo apt install rr')
+        self.trace = os.path.join(tempfile.mkdtemp(prefix='tidea-rr-'), 'trace')
+        self.program = RrProgram(self.app, console, on_exit)
+        console.write('Recording with rr; when the program ends, its recording is replayed in the debugger\n', 'sys')
+        slave = self.program.slave
+        self.program.recorder = subprocess.Popen([rr, 'record', '-o', self.trace] + cmd, cwd=cwd, env=env, stdin=slave, stdout=slave, stderr=slave,
+                                                 start_new_session=True)
+
+        def replay():
+            code = self.program.recorder.wait()
+            if self.program.exit_code is not None:      # stopped while it was recorded
+                return
+            if not os.path.isdir(self.trace):
+                console.write('rr did not record the program (exit code %d)\n' % code, 'err')
+                self.program.finished(code)
+                return
+            console.write('\n(recorded; exit code %d) Replaying: breakpoints stop it; b steps back, B continues backwards\n' % code, 'sys')
+            self._start([rr, 'replay', self.trace, '--', '--interpreter=mi3', '-q', '-nx'], cwd, env)
+        threading.Thread(target=replay, daemon=True).start()
+        return self.program
+
+    def terminal_options(self):
+        return ()
+
+    def begin(self):
+        self._req('-exec-continue')
+
+    @property
+    def record_unsupported(self):
+        return 'rr records the whole program already'
+
+    def _stopped(self, res):
+        reason = res.get('reason', '')
+        if reason.startswith('exited') or (reason == 'signal-received' and res.get('signal-name') == 'SIGKILL'):
+            # the end of the recording: the replay stays there, and goes back from there
+            self.session.on_suspended(res.get('thread-id', '1'), None, 0, 'pause', 'The end of the recording: Continue Backwards (B) goes back')
+            return
+        super()._stopped(res)
+
+    def close(self):
+        super().close()
+        import shutil as sh
+        sh.rmtree(os.path.dirname(self.trace), ignore_errors=True)

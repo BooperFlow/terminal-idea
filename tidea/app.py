@@ -21,6 +21,14 @@ from .gitmore import GitMoreMixin
 from .folders import FoldersMixin
 from .livedebug import LiveDebugMixin
 from .notebook import NotebookMixin
+from .bigfile import BigFileMixin, UserMessage
+from .terminal import TerminalTabsMixin
+from .containerwin import ContainersWindowMixin
+from .debugmore import DebugMoreMixin
+from .javamon import JavaMonitorMixin
+from .session import SessionMixin
+from .spell import SpellMixin
+from .assistant import AssistantFileMixin
 from .sqlhelp import SqlMixin
 from .trust import TrustMixin
 from .testdebug import TestDebugMixin, test_rows
@@ -48,6 +56,7 @@ from .util import Clipboard, clip, pad, swidth, vcol, col_from_vcol, cw, TAB, sh
 from .widgets import LineEdit, CompletionPopup, ICONS
 from .i18n import tr, trm
 from .assistant import AI_TABS
+from .assistants import icon as assistant_icon
 
 TOKSTYLE = {
     'keyword': ('keyword', ''), 'string': ('string', ''), 'escape': ('escape', ''), 'number': ('number', ''),
@@ -55,12 +64,13 @@ TOKSTYLE = {
     'method_decl': ('method_decl', ''), 'constant': ('constant', 'i'), 'field': ('constant', ''),
     'punct': ('keyword', ''), 'call': ('fg', ''), 'ident': ('fg', ''), 'op': ('fg', ''),
     'self': ('constant', ''), 'builtin': ('builtin', ''),
+    'log_error': ('error', 'b'), 'log_warn': ('warning', 'b'), 'log_info': ('green', ''), 'log_debug': ('dim', ''), 'log_time': ('comment', ''),
 }
-BOTTOM_TABS = ['Run', 'Debug', 'Karel', 'Build', 'Tests', 'Coverage', 'Profiler', 'Problems', 'Find', 'TODO', 'Git', 'HTTP', 'Database',
-               'Terminal', 'Claude', 'OpenCode']
-OPTIONAL_TABS = ('Karel', 'Coverage', 'Profiler', 'HTTP', 'Database')
+BOTTOM_TABS = ['Run', 'Debug', 'Karel', 'Build', 'Tests', 'Coverage', 'Profiler', 'Problems', 'Find', 'TODO', 'Git', 'HTTP', 'Database', 'Containers',
+               'Terminal']        # then those of the assistants (AI_TABS)
+OPTIONAL_TABS = ('Karel', 'Coverage', 'Profiler', 'HTTP', 'Database', 'Containers')
 BOTTOM_ICONS = {'Run': '▶', 'Build': '⚙', 'Problems': '●', 'Find': '⌕', 'TODO': '☑', 'Terminal': '$', 'Claude': '✦', 'OpenCode': '◈', 'Debug': '✱',
-                'Git': '⎇', 'Karel': '◆', 'Tests': '✓', 'Coverage': '◔', 'HTTP': '⇄', 'Database': '◇', 'Profiler': '⏱'}
+                'Git': '⎇', 'Karel': '◆', 'Tests': '✓', 'Coverage': '◔', 'HTTP': '⇄', 'Database': '◇', 'Profiler': '⏱', 'Containers': '▣'}
 LINK_RE = re.compile(r'\(([\w$]+\.java):(\d+)\)|^([^\s:]+\.java):(\d+)')
 
 
@@ -99,6 +109,11 @@ class FindBar:
         except re.error as e:
             self.error = 'Bad regex: %s' % e
             return self.matches
+        if getattr(buf, 'big', False):
+            self.key_cache = None                # the marks follow the view
+            self.rx = rx
+            self.matches = buf.visible_matches(rx, buf.top, 120)
+            return self.matches
         for r, line in enumerate(buf.lines):
             for m in rx.finditer(line):
                 if m.end() > m.start():
@@ -108,7 +123,7 @@ class FindBar:
         return self.matches
 
 
-class App(NotebookMixin, FoldersMixin, AutoTestMixin, LiveDebugMixin, SqlMixin, GitMoreMixin, TrustMixin, TreeMixin, ContainersMixin, TestDebugMixin, ServersMixin, VimMixin, RebaseMixin, OverlayMixin, RemoteMixin, MoreWiringMixin, MoreMixin, WiringMixin, ExtrasMixin, ToolsMixin, FeaturesMixin, DebugMixin, LangMixin, RunMixin, GitMixin, ActionsMixin):
+class App(AssistantFileMixin, SpellMixin, SessionMixin, JavaMonitorMixin, DebugMoreMixin, ContainersWindowMixin, TerminalTabsMixin, BigFileMixin, NotebookMixin, FoldersMixin, AutoTestMixin, LiveDebugMixin, SqlMixin, GitMoreMixin, TrustMixin, TreeMixin, ContainersMixin, TestDebugMixin, ServersMixin, VimMixin, RebaseMixin, OverlayMixin, RemoteMixin, MoreWiringMixin, MoreMixin, WiringMixin, ExtrasMixin, ToolsMixin, FeaturesMixin, DebugMixin, LangMixin, RunMixin, GitMixin, ActionsMixin):
     def __init__(self, scr, path=None):
         self.term = scr
         threading.excepthook = self.thread_error
@@ -150,7 +165,7 @@ class App(NotebookMixin, FoldersMixin, AutoTestMixin, LiveDebugMixin, SqlMixin, 
         self.run_scroll = 0
         self.run_input = ''
         self.run_history = []
-        self.lists = {'Build': [], 'Problems': [], 'Find': [], 'TODO': [], 'Git': [], 'Tests': [], 'Coverage': [], 'Database': [], 'Profiler': []}
+        self.lists = {'Build': [], 'Problems': [], 'Find': [], 'TODO': [], 'Git': [], 'Tests': [], 'Coverage': [], 'Database': [], 'Profiler': [], 'Containers': []}
         self.list_sel = {k: 0 for k in self.lists}
         self.list_top = {k: 0 for k in self.lists}
         self.find_title = ''
@@ -296,6 +311,8 @@ class App(NotebookMixin, FoldersMixin, AutoTestMixin, LiveDebugMixin, SqlMixin, 
                     self.handle_key(k)
             except KeyboardInterrupt:
                 continue
+            except UserMessage as e:
+                self.status(str(e), error=True)
             except Exception as e:  # noqa: BLE001 - keep the IDE alive, log the error
                 self.log_error()
                 self.status('Internal error: %s (see ~/.cache/terminal-idea/error.log)' % e, error=True)
@@ -309,6 +326,8 @@ class App(NotebookMixin, FoldersMixin, AutoTestMixin, LiveDebugMixin, SqlMixin, 
                 return
             try:
                 fn()
+            except UserMessage as e:
+                self.status(str(e), error=True)
             except Exception as e:  # noqa: BLE001
                 self.log_error()
                 self.status('Internal error: %s' % e, error=True)
@@ -320,6 +339,9 @@ class App(NotebookMixin, FoldersMixin, AutoTestMixin, LiveDebugMixin, SqlMixin, 
         self.tree_git_tick()
         self.hover_tick()
         self.overlay_tick()
+        self.big_tick()
+        self.containers_tick()
+        self.git_follow()
         b = self.buf
         if b and b.lang and self.text_rect[2]:
             self.request_lsp_inlays(b, b.top, b.top + self.text_rect[2])
@@ -370,8 +392,9 @@ class App(NotebookMixin, FoldersMixin, AutoTestMixin, LiveDebugMixin, SqlMixin, 
             p.apply_scan({b.path: b for b in self.buffers if b.is_java and b.path})
 
     def read_git_branch(self):
+        g = getattr(self, 'git', None)
         try:
-            with open(os.path.join(self.project.root, '.git', 'HEAD'), encoding='utf-8') as f:
+            with open(os.path.join(g.root if g and g.root else self.project.root, '.git', 'HEAD'), encoding='utf-8') as f:
                 head = f.read().strip()
             return head.rsplit('/', 1)[-1] if head.startswith('ref:') else head[:8]
         except OSError:
@@ -477,10 +500,42 @@ class App(NotebookMixin, FoldersMixin, AutoTestMixin, LiveDebugMixin, SqlMixin, 
                 cursor = c
         if not self.popups and self.focus in ('project',) or (self.popups and cursor is None):
             cursor = None
+        self.draw_mouse_hover()
         self.screen.block_cursor = bool(self.project) and self.vim_block_cursor()
         self.screen.flush(cursor)
         if self.popups and hasattr(self.popups[-1], 'after_flush'):
             self.popups[-1].after_flush(self)
+
+    SELECTED_BG = ('panel_sel', 'popup_sel', 'selection')
+
+    def draw_mouse_hover(self):
+        """The button, menu item, row or tab under the mouse gets the background of hover; the text of the editor does not."""
+        at = getattr(self, 'mouse_at', None)
+        if not at:
+            return
+        y, x = at
+        region = None
+        if self.popups:
+            hr = getattr(self.popups[-1], 'hover_region', None)
+            region = hr(y, x) if hr else None
+        else:
+            for ry, x1, x2, _ in reversed(self.click):
+                if ry == y and x1 <= x < x2:
+                    region = (ry, x1, x2)
+                    break
+            py, px, ph, pw = self.r_project if self.project else (0, 0, 0, 0)
+            if region is None and pw and py < y < py + ph and px <= x < px + pw and 0 <= self.tree_top + (y - py - 1) < len(self.tree_nodes):
+                region = (y, px, px + pw)                   # a row of the project tree
+        if not region:
+            return
+        ry, x1, x2 = region
+        if not 0 <= ry < self.screen.h:
+            return
+        row = self.screen.cells[ry]
+        for i in range(max(0, x1), min(x2, self.screen.w)):
+            ch, (fg, bg, fl) = row[i]
+            if bg not in self.SELECTED_BG:
+                row[i] = (ch, (fg, 'hover_bg', fl))
 
     def resync_terminal(self):
         """After a resize or an external full-screen program: let curses clear once, then repaint everything."""
@@ -563,7 +618,9 @@ class App(NotebookMixin, FoldersMixin, AutoTestMixin, LiveDebugMixin, SqlMixin, 
         b = self.buf
         if b and b.path:
             rel = os.path.relpath(b.path, self.project.root)
-            if not rel.startswith('..'):
+            if getattr(b, 'stream', None) or getattr(b, 'temp', False):
+                crumbs.append(b.name)
+            elif not rel.startswith('..'):
                 crumbs += rel.split(os.sep)
             else:
                 crumbs.append(b.path)
@@ -766,7 +823,8 @@ class App(NotebookMixin, FoldersMixin, AutoTestMixin, LiveDebugMixin, SqlMixin, 
             self.draw_empty_editor(ty, x0, th, w)
             return cursor
         n = len(b.lines)
-        gw = len(str(n)) + 5      # [breakpoint][run/problem][change mark][line number][space]
+        big = getattr(b, 'big', False)
+        gw = len(str(b.number(n - 1) if big else n)) + 5      # [breakpoint][run/problem][change mark][line number][space]
         self.gutter_w = gw
         tx = x0 + gw
         tw = max(1, w - gw - 1)
@@ -870,7 +928,7 @@ class App(NotebookMixin, FoldersMixin, AutoTestMixin, LiveDebugMixin, SqlMixin, 
                 elif b.lang and b.lines[li].rstrip().endswith(('{', ':')) and editorx.foldable(b, li) is not None:
                     self.put(y, x0 + gw - 1, '▾', t.attr('line_no', 'gutter_bg'))
                     self.click.append((y, x0 + gw - 1, x0 + gw, lambda li=li: self.fold_toggle(li)))
-                num = str(li + 1).rjust(gw - 5)
+                num = str(b.number(li) if big else li + 1).rjust(gw - 5)
                 self.put(y, x0 + 3, num, t.attr('line_no_cur' if is_cur else 'line_no', 'gutter_bg'))
                 cm = self.coverage_mark(b, li)
                 if cm:
@@ -906,7 +964,8 @@ class App(NotebookMixin, FoldersMixin, AutoTestMixin, LiveDebugMixin, SqlMixin, 
             hints = () if wrap else self.inlay_hints(b, li)
             self.draw_text_line(b, li, y, tx, tw, is_cur, sel, match_by_line.get(li), ds, braces, line_bg=line_bg,
                                 fades=fades.get(li), usages=usage_rows.get(li), hints=hints, seg=(c1, c2) if wrap else None,
-                                guide=unit if guides else 0, depth0=depths[li] if depths and li < len(depths) else None)
+                                guide=unit if guides else 0, depth0=depths[li] if depths and li < len(depths) else None,
+                                typos=self.spell_marks(b, li) if c1 == 0 or wrap else ())
             if fe is not None and last_seg:
                 endx = tx + self.disp_col(b, li, len(b.lines[li]), hints) - b.hscroll + 1
                 if wrap:
@@ -1045,8 +1104,11 @@ class App(NotebookMixin, FoldersMixin, AutoTestMixin, LiveDebugMixin, SqlMixin, 
         self.put(y, x0, ' ' * w, t.attr('fg', bgk))
         matches = fb.compute(b)
         cur_idx = self.current_match_index(b, matches)
-        info = fb.error or ('%d/%d' % (cur_idx + 1, len(matches)) if matches and cur_idx >= 0 else
-                            '%d results' % len(matches) if fb.find.text else '')
+        if getattr(b, 'big', False):           # the whole file is not searched at once: Enter finds the next match
+            info = fb.error or ('Enter: next' if fb.find.text else '')
+        else:
+            info = fb.error or ('%d/%d' % (cur_idx + 1, len(matches)) if matches and cur_idx >= 0 else
+                                '%d results' % len(matches) if fb.find.text else '')
         opts = '%s %s %s' % ('[Cc]' if fb.case else ' Cc ', '[W]' if fb.words else ' W ', '[.*]' if fb.regex else ' .* ')
         fw = max(10, min(40, w - 40))
         self.put(y, x0 + 1, '⌕', t.attr('dim', bgk))
@@ -1201,7 +1263,7 @@ class App(NotebookMixin, FoldersMixin, AutoTestMixin, LiveDebugMixin, SqlMixin, 
         return None
 
     def draw_text_line(self, b, li, y, x, w, is_cur, sel, matches, diags, braces, line_bg=None, fades=None, usages=None,
-                       hints=(), seg=None, guide=0, depth0=None, keep_hscroll=True):
+                       hints=(), seg=None, guide=0, depth0=None, keep_hscroll=True, typos=()):
         t = self.theme
         line = b.lines[li]
         n = len(line)
@@ -1242,6 +1304,9 @@ class App(NotebookMixin, FoldersMixin, AutoTestMixin, LiveDebugMixin, SqlMixin, 
             for s0, e0 in usages:
                 for i in range(s0, min(e0, n)):
                     bg[i] = 'usage_bg'
+        for s0, e0 in typos or ():                      # misspelled words: underlined
+            for i in range(max(0, s0), min(e0, n)):
+                fl[i] += 'u'
         if matches:
             for r, c1, c2 in matches:
                 for i in range(c1, min(c2, n)):
@@ -1432,7 +1497,7 @@ class App(NotebookMixin, FoldersMixin, AutoTestMixin, LiveDebugMixin, SqlMixin, 
         self.put(y0, x0, ' ' * w, t.attr('fg', 'header_bg' if focused else bgk))
         x = x0 + 1
         for name in self.visible_bottom_tabs():
-            icon = BOTTOM_ICONS.get(name) or getattr(self, 'plugin_windows', {}).get(name, ('▣',))[0]
+            icon = BOTTOM_ICONS.get(name) or assistant_icon(name) or getattr(self, 'plugin_windows', {}).get(name, ('▣',))[0]
             label = ' %s %s ' % (icon, tr(name))
             cnt = ''
             if name == 'Problems':
@@ -1509,6 +1574,8 @@ class App(NotebookMixin, FoldersMixin, AutoTestMixin, LiveDebugMixin, SqlMixin, 
             return self.draw_console(body, self.http_console, alive=False)
         if tab == 'Database' and not self.lists.get('Database'):
             self.db_refresh()
+        if tab == 'Containers' and not self.lists.get('Containers'):
+            self.cw_refresh()
         if tab in getattr(self, 'plugin_windows', {}):
             try:
                 lines = self.plugin_windows[tab][1]() or []
@@ -1669,7 +1736,9 @@ class App(NotebookMixin, FoldersMixin, AutoTestMixin, LiveDebugMixin, SqlMixin, 
             if s.reason:
                 info += ' (%s)' % s.reason
         if s.desc and s.suspended:
-            info += ' — ' + s.desc
+            info += ' — ' + trm(s.desc)
+        if s.active and s.reversible:
+            info = '⏺ ' + info
         col = 'red' if s.reason == 'exception' and s.suspended else ('yellow' if s.suspended else 'green' if s.state == 'running' else 'dim')
         self.put(y0, x0 + 1, clip(info, w - 30), t.attr(col, bg, 'b'))
         panes = [('frames', 'Frames'), ('vars', 'Variables'), ('console', 'Console')]
@@ -1823,6 +1892,8 @@ class App(NotebookMixin, FoldersMixin, AutoTestMixin, LiveDebugMixin, SqlMixin, 
             except OSError as e:
                 self.put(y0, x0 + 1, 'Cannot start shell: %s' % e, t.attr('red', 'panel_bg'))
                 return None
+        if self.draw_terminal_tabs(y0, x0, w):
+            y0, h = y0 + 1, h - 1
         term = self.terminal
         term.resize(max(10, w - 2), max(3, h))
         with term.lock:
@@ -1919,12 +1990,19 @@ class App(NotebookMixin, FoldersMixin, AutoTestMixin, LiveDebugMixin, SqlMixin, 
         if self.vim_label():
             right_parts.append(self.vim_label())
         if b:
-            right_parts.append('%d:%d' % (b.row + 1, b.col + 1))
+            right_parts.append('%d:%d' % (b.number(b.row) if getattr(b, 'big', False) else b.row + 1, b.col + 1))
             s = b.sel()
-            if s:
+            if getattr(b, 'big', False):
+                if s and s[1][0] - s[0][0] < 1000:
+                    right_parts[-1] += ' (%d chars)' % len(b.get_range(*s))
+                elif s:
+                    right_parts[-1] += ' (%d lines)' % (s[1][0] - s[0][0] + 1)
+                right_parts.append(self.status_right())
+            elif s:
                 chars = len(b.get_range(*s))
                 right_parts[-1] += ' (%d chars)' % chars
-            right_parts += [b.format.eol_name, b.encoding.upper() + (' BOM' if b.format.bom else ''), indent_name(b)]
+            if not getattr(b, 'big', False):
+                right_parts += [b.format.eol_name, b.encoding.upper() + (' BOM' if b.format.bom else ''), indent_name(b)]
             if b.conflict:
                 right_parts.insert(0, tr('⚠ changed on disk'))
         lang = (b.lang if b and b.lang else None) or (self.project.config.get('lang') if self.project else None)
@@ -1942,7 +2020,7 @@ class App(NotebookMixin, FoldersMixin, AutoTestMixin, LiveDebugMixin, SqlMixin, 
         x = 1
         if not self.bottom_visible:
             for name in ('Run', 'Problems', 'Terminal') + self.ai_tabs():
-                s = '%s %s' % (BOTTOM_ICONS[name], tr(name))
+                s = '%s %s' % (BOTTOM_ICONS.get(name) or assistant_icon(name), tr(name))
                 self.put(y, x, s, t.attr('dim', 'status_bg'))
                 self.click.append((y, x, x + swidth(s), lambda n=name: self.show_bottom(n, focus=True)))
                 x += swidth(s) + 2
@@ -2071,7 +2149,7 @@ class App(NotebookMixin, FoldersMixin, AutoTestMixin, LiveDebugMixin, SqlMixin, 
 
     def visible_bottom_tabs(self):
         tabs = []
-        for name in BOTTOM_TABS:
+        for name in BOTTOM_TABS + list(AI_TABS):
             if name in AI_TABS and name not in self.ai_tabs():
                 continue
             if name in OPTIONAL_TABS and name != self.bottom_tab:
@@ -2084,6 +2162,8 @@ class App(NotebookMixin, FoldersMixin, AutoTestMixin, LiveDebugMixin, SqlMixin, 
                 if name == 'HTTP' and self.http_console is None:
                     continue
                 if name == 'Database' and not (self.project and self.databases()):
+                    continue
+                if name == 'Containers' and not (self.project and self.has_containers()):
                     continue
             tabs.append(name)
         return tabs + list(getattr(self, 'plugin_windows', {}))
@@ -2226,6 +2306,10 @@ class App(NotebookMixin, FoldersMixin, AutoTestMixin, LiveDebugMixin, SqlMixin, 
                 return True
         fb.key_cache = None
         matches = fb.compute(b)
+        if getattr(b, 'big', False):
+            if matches or getattr(fb, 'rx', None) is not None and fb.find.text:
+                self.big_find(1, inclusive=True)
+            return True
         if matches:
             pos = (b.sel()[0] if b.sel() else (b.row, b.col))
             for r, c1, c2 in matches:
@@ -2271,6 +2355,11 @@ class App(NotebookMixin, FoldersMixin, AutoTestMixin, LiveDebugMixin, SqlMixin, 
         press = bstate & (curses.BUTTON1_PRESSED | curses.BUTTON1_CLICKED)
         dbl = bstate & curses.BUTTON1_DOUBLE_CLICKED
         if bstate & curses.HOVER:
+            if (y, x) != getattr(self, 'mouse_at', None):
+                self.mouse_at = (y, x)
+                self.dirty = True                       # what is under the mouse is highlighted
+                if self.popups and hasattr(self.popups[-1], 'hover_region'):
+                    self.popups[-1].hover_region(y, x)  # a menu chooses the item under the mouse now, before it is drawn
             if self.project and not self.popups:
                 self.on_hover(y, x)
             return

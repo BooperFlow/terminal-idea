@@ -44,7 +44,8 @@ def find_claude():
 
 
 class ClaudeChat:
-    name, product = 'Claude', 'Claude Code'      # OpenCodeChat (opencode.py) is the same chat with another program
+    """The chat of an assistant (see assistants.py): OpenCodeChat and the assistants of assistants.json are the same chat with other programs."""
+    key, name, product, icon = 'claude', 'Claude', 'Claude Code', '✦'
     install_hint = INSTALL_HINT
     install_short = 'Claude Code was not found: curl -fsSL https://claude.ai/install.sh | bash'
     about = 'Chat with Claude through your Claude Code login (claude CLI) — no API key needed.'
@@ -446,3 +447,6 @@ def oneshot(prompt, cwd, on_done, timeout=240):
             return
         on_done(out, '')
     threading.Thread(target=work, daemon=True).start()
+
+
+ClaudeChat.ask_once = staticmethod(oneshot)

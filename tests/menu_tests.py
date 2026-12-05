@@ -17,6 +17,7 @@ for name in ('DISPLAY', 'WAYLAND_DISPLAY'):           # no windows, no system cl
     os.environ.pop(name, None)
 
 import harness  # noqa: E402
+from tidea.bigfile import UserMessage  # noqa: E402
 
 # leaves the IDE, talks to the network or starts an interactive program
 SKIP = re.compile(r'Exit|Claude|OpenCode|✦|Update|Push|Pull|GitHub|Remote|Settings Repository|Maven Central|Open Project|New Project|Clone', re.I)
@@ -33,6 +34,8 @@ def main():
     for name, data in FILES.items():
         with open(os.path.join(root, *name.split('/')), 'wb') as f:
             f.write(data)
+    with open(os.path.join(root, 'big.log'), 'wb') as f:        # over 8 MB: the read-only view
+        f.write(b''.join(b'2026-12-05 10:00:%02d %s request %d\n' % (i % 60, b'ERROR' if i % 50 == 0 else b'INFO', i) for i in range(300000)))
     if shutil.which('git'):
         for args in (['init', '-q'], ['add', '.'], ['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'one']):
             subprocess.run(['git'] + args, cwd=root, capture_output=True)
@@ -55,6 +58,8 @@ def main():
     def run(fn, *args):
         try:
             fn(*args)
+        except UserMessage:                  # the IDE shows it in the status bar
+            pass
         except Exception:  # noqa: BLE001
             log()
     end = time.time() + 60
@@ -62,7 +67,7 @@ def main():
         run(step)
         time.sleep(0.05)
     count = 0
-    for size, names in (((40, 140), ['src/Main.java', 'a.py', 'x.asm', None]), ((12, 50), ['j.json', 'empty.txt']), ((24, 80), ['src/Main.java'])):
+    for size, names in (((40, 140), ['src/Main.java', 'a.py', 'x.asm', 'big.log', None]), ((12, 50), ['j.json', 'empty.txt']), ((24, 80), ['src/Main.java'])):
         a.term.h, a.term.w = size
         for name in names:
             for title, items in a.menus_base():
@@ -79,6 +84,8 @@ def main():
                     count += 1
                     run(item[2])
                     run(step)
+                    while name == 'big.log' and a.buf is not None and getattr(a.buf, 'loading', 1) < 1:
+                        time.sleep(0.02)
                     for k in ('Down', 'x', 'Backspace', 'Tab', 'Up'):
                         if a.popups:
                             run(a.handle_key, k)

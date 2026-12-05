@@ -463,7 +463,8 @@ class EditingMixin:
         b = self.buf
         if not b:
             return
-        text = b.sel_text() if b.sel() and '\n' not in b.sel_text() else (self.findbar.find.text if self.findbar else '')
+        sel = b.sel()
+        text = b.sel_text() if sel and sel[0][0] == sel[1][0] else (self.findbar.find.text if self.findbar else '')
         if not text:
             s, e = word_bounds(b.lines[b.row], b.col)
             text = '' if s == e else b.lines[b.row][s:e]
@@ -490,6 +491,9 @@ class EditingMixin:
             self.open_find(False)
             return
         matches = self.findbar.compute(b)
+        if getattr(b, 'big', False):
+            self.big_find(d)
+            return
         if not matches:
             self.status('No matches')
             return

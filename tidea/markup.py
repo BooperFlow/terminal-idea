@@ -13,7 +13,8 @@ SYNTAX = {
     'sql': ('.sql', '.ddl', '.psql'),
     'scss': ('.scss', '.less'),
     'html': ('.html', '.htm', '.xhtml', '.xml', '.svg', '.vue', '.svelte', '.xsl', '.xsd', '.fxml', '.plist', '.csproj', '.iml', '.xaml'),
-    'text': ('.txt', '.md', '.markdown', '.rst', '.log', '.csv', '.tsv'),
+    'log': ('.log',),
+    'text': ('.txt', '.md', '.markdown', '.rst', '.csv', '.tsv'),
 }
 COMMENTS = {'sql': ('--', ''), 'json': ('//', ''), 'yaml': ('#', ''), 'toml': ('#', ''), 'ini': ('#', ''), 'css': ('/*', '*/'), 'scss': ('//', ''),
             'html': ('<!--', '-->')}
@@ -32,6 +33,11 @@ def syntax_of(path):
 
 def tokenize(line, state, syntax):
     return TOKENIZERS[syntax](line, state)
+
+
+def _log(line, state):
+    from .bigfile import tokenize_log
+    return tokenize_log(line, state)
 
 
 def _text(line, state):
@@ -497,4 +503,4 @@ def _html(line, state):
     return toks, state
 
 
-TOKENIZERS = {'sql': _sql, 'json': _json, 'yaml': _yaml, 'toml': _toml, 'ini': _ini, 'css': _css, 'scss': lambda l, s: _css(l, s, True), 'html': _html, 'text': _text}
+TOKENIZERS = {'sql': _sql, 'json': _json, 'yaml': _yaml, 'toml': _toml, 'ini': _ini, 'css': _css, 'scss': lambda l, s: _css(l, s, True), 'html': _html, 'text': _text, 'log': lambda l, s: _log(l, s)}

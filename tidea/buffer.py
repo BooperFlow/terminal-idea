@@ -485,7 +485,7 @@ class Buffer:
             self.insert(ch + PAIRS[ch])
             self.col -= 1
             return
-        if ch == '}' and not line[:self.col].strip() and self.lang != 'python' and self.syntax not in ('yaml', 'html', 'text'):
+        if ch == '}' and not line[:self.col].strip() and self.lang != 'python' and self.syntax not in ('yaml', 'html', 'text', 'log'):
             self.insert(ch)
             self.reindent_line(self.row)
             return
