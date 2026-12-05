@@ -1,6 +1,7 @@
 # Changelog
 
-## 2.15.0
+## 2.15.1
+- Fixed: a program that answers for an AI assistant and edits a file at once could do it before the IDE noted the files, so the edit was not offered for review.
 - **AI review before a commit** (a setting, off by default): the assistant reads the diff, possible bugs are marked on their lines and in Problems; committing again commits anyway.
 - **Notebooks**: View → Notebook Variables lists the variables of the kernel; a table (DataFrame of pandas or polars, NumPy array, list of dicts) opens in a viewer that sorts, filters and scrolls page by page.
 - **Profiling a running program** (Run → Profile a Running Program…): Java through a Flight Recording started by jcmd, Python 3.14 through `sys.remote_exec`; CPU and memory, for as many seconds as you choose.

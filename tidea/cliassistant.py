@@ -54,7 +54,13 @@ class CommandChat(ClaudeChat):
 
     def send(self, prompt, context, cwd, on_done=None, jdk_home=None):
         self._question = ClaudeChat.message(self, prompt, context)
-        super().send(prompt, context, cwd, on_done, jdk_home)
+        if not self.busy and self.find():
+            self.prepare(cwd)                   # the files as they were, before the program starts: it may edit at once
+            self._prepared = True
+        try:
+            super().send(prompt, context, cwd, on_done, jdk_home)
+        finally:
+            self._prepared = False
 
     def command(self, exe):
         return [exe] + fill(self.spec['command'][1:], getattr(self, '_question', ''))
@@ -70,6 +76,8 @@ class CommandChat(ClaudeChat):
         show([])
 
     def prepare(self, cwd):
+        if getattr(self, '_prepared', False):
+            return                              # done before the program was started
         self.cwd = cwd
         self.before = None
         if self.spec.get('edits') and self.app.project and self.mode != 'ask':
