@@ -8,6 +8,7 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import uuid
 
 from . import debugplace, languages, textfile
@@ -289,6 +290,7 @@ class ContainersMixin:
     def container_started(self, tool, name, p, label, stop, then):
         self.container = {'tool': tool, 'name': name, 'root': os.path.realpath(self.project.root), 'options': user_options(tool, p), 'label': label, 'stop': stop}
         languages.elsewhere = True
+        self.learn_java()
         self.status('Programs run in the container %s' % label)
         if then:
             then()
@@ -344,6 +346,8 @@ class ContainersMixin:
 
     def leave_container(self):
         c, self.container, languages.elsewhere = self.container, None, False
+        if self.project:
+            self.project.java_there = 0
         if c and c['stop']:
             subprocess.Popen(c['stop'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
 
@@ -354,6 +358,7 @@ class ContainersMixin:
     def start_services(self):
         super().start_services()
         languages.elsewhere = bool(self.container or self.remote())
+        self.learn_java()
 
     def restart_services(self):
         c, self.container = self.container, None
@@ -364,6 +369,7 @@ class ContainersMixin:
     build_here = False            # the server has no debugger: the program is built and debugged on this computer
     debug_here = None             # the project the user has chosen that for
     remote_paths = {}
+    java_versions = {}
 
     def place_command(self, cmd, cwd, env=None, mark=None, tty=False):
         """The command line that does the same in the container or on the server of the project (unchanged when it has none).
@@ -501,6 +507,41 @@ class ContainersMixin:
             return subprocess.run(self.place_command(['sh', '-c', 'command -v ' + program], None), capture_output=True, timeout=20).returncode == 0
         except (OSError, subprocess.TimeoutExpired):
             return False
+
+    def java_there(self):
+        """Version (21) of the Java that runs the programs, 0 when it is the one of this computer or there is none."""
+        c, r = self.container, None if self.container or self.build_here else self.remote()
+        if not c and not r:
+            return 0
+        key = c['name'] if c else r['host']
+        version = self.java_versions.get(key)
+        if not version:
+            try:
+                out = subprocess.run(self.place_command(['java', '-version'], None), capture_output=True, timeout=20)
+            except (OSError, subprocess.TimeoutExpired):
+                return 0
+            m = re.search(rb'version "(?:1\.)?(\d+)', out.stderr + out.stdout)
+            if not m:
+                return 0                    # not remembered: it can be installed meanwhile
+            version = self.java_versions[key] = int(m.group(1))
+        return version
+
+    def learn_java(self):
+        """The checks while you type must know the Java of the container or server too."""
+        project, self.java_versions = self.project, {}
+        if not project or not (self.container or self.remote()) or not project.java_files():
+            return
+
+        def work():
+            version = self.java_there()
+
+            def known():
+                if self.project is project and version != project.java_there and (self.container or self.remote()):
+                    project.java_there = version
+                    if self.analyzer:
+                        self.analyzer.schedule(0.2)
+            self.post(known)
+        threading.Thread(target=work, daemon=True).start()
 
     def install_in_container(self, package, then):
         c = self.container

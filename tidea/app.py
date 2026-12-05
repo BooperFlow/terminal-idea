@@ -16,6 +16,12 @@ from .gitx import GitMixin, RemoteMixin
 from .containers import ContainersMixin
 from .servers import ServersMixin
 from .treeview import TreeMixin
+from .autotest import AutoTestMixin
+from .gitmore import GitMoreMixin
+from .folders import FoldersMixin
+from .livedebug import LiveDebugMixin
+from .notebook import NotebookMixin
+from .sqlhelp import SqlMixin
 from .trust import TrustMixin
 from .testdebug import TestDebugMixin, test_rows
 from .runx import RunMixin
@@ -38,7 +44,7 @@ from .screen import Screen
 from .theme import Theme
 from .usages import UNUSED_DIAG
 from . import editorx
-from .util import Clipboard, clip, pad, swidth, vcol, col_from_vcol, cw, TAB
+from .util import Clipboard, clip, pad, swidth, vcol, col_from_vcol, cw, TAB, shorten_home
 from .widgets import LineEdit, CompletionPopup, ICONS
 from .i18n import tr, trm
 from .assistant import AI_TABS
@@ -102,7 +108,7 @@ class FindBar:
         return self.matches
 
 
-class App(TrustMixin, TreeMixin, ContainersMixin, TestDebugMixin, ServersMixin, VimMixin, RebaseMixin, OverlayMixin, RemoteMixin, MoreWiringMixin, MoreMixin, WiringMixin, ExtrasMixin, ToolsMixin, FeaturesMixin, DebugMixin, LangMixin, RunMixin, GitMixin, ActionsMixin):
+class App(NotebookMixin, FoldersMixin, AutoTestMixin, LiveDebugMixin, SqlMixin, GitMoreMixin, TrustMixin, TreeMixin, ContainersMixin, TestDebugMixin, ServersMixin, VimMixin, RebaseMixin, OverlayMixin, RemoteMixin, MoreWiringMixin, MoreMixin, WiringMixin, ExtrasMixin, ToolsMixin, FeaturesMixin, DebugMixin, LangMixin, RunMixin, GitMixin, ActionsMixin):
     def __init__(self, scr, path=None):
         self.term = scr
         threading.excepthook = self.thread_error
@@ -488,7 +494,6 @@ class App(TrustMixin, TreeMixin, ContainersMixin, TestDebugMixin, ServersMixin, 
         for y in range(H):
             self.put(y, 0, ' ' * W, t.attr('fg', 'panel_bg'))
         from .project import recent_projects
-        from .util import shorten_home
         items = [('New Project', 'Create a new Java project', 'new'), ('Open', 'Open a folder as a project', 'open'),
                  ('Clone', 'Get a project from a Git repository', 'clone')]
         for p in recent_projects():
@@ -641,7 +646,7 @@ class App(TrustMixin, TreeMixin, ContainersMixin, TestDebugMixin, ServersMixin, 
                 self.put(yy, x + 2, '■', t.attr(col, rbg))
                 label = n.name
                 if n.depth == 0:
-                    label += '  ' + self.short_root()
+                    label += '  ' + (self.short_root() if n.path == self.project.root else shorten_home(os.path.dirname(n.path)))
                 self.put(yy, x + 4, clip(label, max(0, x0 + w - x - 5)), t.attr('white' if sel else self.tree_git.get(n.path, 'panel_fg'), rbg, 'b' if n.depth == 0 else ''))
             else:
                 icon, icol = self.file_icon(n.path)
@@ -655,7 +660,6 @@ class App(TrustMixin, TreeMixin, ContainersMixin, TestDebugMixin, ServersMixin, 
                 self.put(yy, x + 4, clip(name, max(0, x0 + w - x - 5)), t.attr(col, rbg, flags))
 
     def short_root(self):
-        from .util import shorten_home
         return shorten_home(self.project.root)
 
     def file_icon(self, path):

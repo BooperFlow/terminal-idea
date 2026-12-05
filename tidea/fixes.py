@@ -4,7 +4,7 @@ import re
 import shutil
 import subprocess
 
-from . import codegen, editorconfig, javaparse, textfile
+from . import codegen, editorconfig, javaparse, notebook, textfile
 from .codeinsight import backward_expr, class_name
 from .highlight import KEYWORDS, NORMAL, tokenize
 from .languages import OTHER_LANGS
@@ -126,7 +126,7 @@ class FixesMixin:
                 return
             raise ValueError('it exists already')
         if os.path.isfile(path):
-            self.history.record(path, textfile.read(path)[0], 'before overwriting')
+            self.history.record(path, notebook.file_text(path), 'before overwriting')
         textfile.write_bytes(path, b'')
 
     def _rename_file(self, path, new, options):
@@ -152,7 +152,7 @@ class FixesMixin:
             os.rmdir(path)                  # only empty folders: what is in them cannot be brought back
         else:
             b = next((b for b in self.buffers if b.path == path), None)
-            self.history.record(path, b.text() if b else textfile.read(path)[0], 'before deleting')
+            self.history.record(path, b.text() if b else notebook.file_text(path), 'before deleting')
             os.remove(path)
         for i in range(len(self.buffers) - 1, -1, -1):
             if self.buffers[i].path == path:
@@ -889,7 +889,7 @@ class FixesMixin:
                             data = fh.read()
                         if b'\0' in data[:4096]:
                             continue
-                        lines = data.decode('utf-8', 'replace').split('\n')
+                        lines = notebook.file_text(f, data).split('\n')
                     except OSError:
                         continue
                 for i, line in enumerate(lines):

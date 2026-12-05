@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import traceback
 
 from harness import HOME, keys, make_app, screen_text, typed
 
@@ -1278,6 +1279,489 @@ def trust_tests():
     check('trust: no question about plain files', not a.popups and a.project.trusted)
 
 
+def tests_on_save_tests():
+    from tidea import autotest, languages
+    d = Dir()
+    for name, text in (('shop/cart.py', 'def total(a):\n    return sum(a)\n'), ('shop/other.py', 'x = 1\n'), ('tests/test_cart.py', 'from shop.cart import total\n\ndef test_sum():\n    assert total([1, 2]) == 3\n'),
+                       ('tests/test_all.py', 'import shop.other\n\nclass TestX:\n    def test_x(self):\n        assert shop.other.x == 1\n'),
+                       ('src/main/java/a/Calc.java', 'package a;\nclass Calc {}\n'), ('src/test/java/a/CalcTest.java', 'package a;\nclass CalcTest {}\n'),
+                       ('go/m.go', 'package m\n'), ('go/n_test.go', 'package m\nfunc TestN(t *testing.T) {}\n'), ('js/sum.js', ''), ('js/sum.test.js', "test('adds', () => {});\n"),
+                       ('r/lib.rs', '#[test]\nfn one() {}\n')):
+        d.write(name, text.encode())
+    a = make_app(d.root)
+    p = a.project
+    got = {n: [os.path.relpath(f, d.root).replace(os.sep, '/') for f in autotest.related(p, d.path(n))]
+           for n in ('shop/cart.py', 'shop/other.py', 'tests/test_all.py', 'src/main/java/a/Calc.java', 'go/m.go', 'js/sum.js')}
+    check('tests of a file', got == {'shop/cart.py': ['tests/test_cart.py'], 'shop/other.py': ['tests/test_all.py'], 'tests/test_all.py': ['tests/test_all.py'],
+                                     'src/main/java/a/Calc.java': ['src/test/java/a/CalcTest.java'], 'go/m.go': ['go/n_test.go'], 'js/sum.js': ['js/sum.test.js']}, got)
+    got = [autotest.selectors(fw, [d.path(n)]) for fw, n in (('junit', 'src/test/java/a/CalcTest.java'), ('gotest', 'go/n_test.go'), ('nodetest', 'js/sum.test.js'), ('cargo', 'r/lib.rs'))]
+    check('their names', got == [['a.CalcTest'], ['TestN'], ['adds'], ['one']], got)
+    check('the place of a failed test', autotest.pytest_id(d.root, 'tests.test_all.TestX', 'test_x[1]') == d.path('tests/test_all.py') + '::TestX::test_x')
+    if not shutil.which('node') or languages.node_version(languages.node_exe()) < (20, 0):
+        print('  skip  running them: no Node.js')
+        return
+    d = Dir()
+    d.write('package.json', b'{}')
+    d.write('sum.js', b'module.exports = (a, b) => a + b;\n')
+    d.write('sum.test.js', b"const test = require('node:test');\ntest('adds', () => { if (require('./sum')(1, 2) !== 3) throw new Error('no'); });\n")
+    d.write('b.test.js', b"const test = require('node:test');\ntest('other', () => {});\n")
+    a = make_app(d.root, ['sum.js'])
+    a.bottom_visible = False
+
+    def save(text):
+        a.buf.lines = text.split('\n') + ['']
+        a.buf.touch()
+        a.save_buffer(a.buf)
+
+    def ticked(cond):
+        def step():
+            a._last_autosave_check = 0
+            a.autosave_tick()
+            return cond()
+        return pump(a, step, 20)
+    save('module.exports = (a, b) => a + b + 0;')
+    check('off: nothing runs', not getattr(a, 'tests_due', None))
+    a.toggle_tests_on_save()
+    a.test_results = []
+    save('module.exports = (a, b) => a + b + 0 + 0;')
+    check('a save runs the tests of the file', ticked(lambda: a.test_results) and 'adds' in str(a.test_results) and 'other' not in str([r for r in a.test_results if r[2] == 'passed']), getattr(a, 'test_results', None))
+    check('passed: no window opens', not a.bottom_visible and not a.tests_quiet)
+    a.test_results = []
+    save('module.exports = (a, b) => a - b;')
+    check('a failed test opens the window', ticked(lambda: a.test_results) and a.bottom_visible and a.bottom_tab == 'Tests' and a.failed_tests(), getattr(a, 'test_results', None))
+    a.open_file(d.path('b.test.js'))
+    save("const test = require('node:test');\ntest('other', () => {});")
+    old = a.test_results
+    check('the failed test runs again with the next save', ticked(lambda: a.test_results is not old) and a.failed_tests() and 'other' in str(a.test_results), a.test_results)
+    a.toggle_tests_on_save()
+    save('x')
+    check('switched off again', not a.tests_due)
+
+
+def live_debug_tests():
+    """Programs that run already: new code in Java, and attaching."""
+    from tidea import languages, livedebug
+    from tidea.javatools import java_bin
+    d = Dir()
+    code = 'public class Loop {\n    static int f(int n) {\n        return n + 1;\n    }\n    public static void main(String[] a) throws Exception {\n        for (int i = 0; i < 3000; i++) {\n            System.out.println("v" + f(0));\n            Thread.sleep(50);\n        }\n    }\n}\n'
+    path = d.write('src/Loop.java', code.encode())
+    a = make_app(d.root, ['src/Loop.java'], services=True)
+
+    def text():
+        return ''.join(t for line in a.run_console.snapshot() for _, t in line)
+
+    def edit(old, new):
+        a.buf.lines = a.buf.text().replace(old, new).split('\n')
+        a.buf.touch()
+    a.toggle_breakpoint(2)
+    a.action_debug()
+    check('new code: the program stops', pump(a, lambda: a.debug and a.debug.suspended, 60), a.status_text)
+    a.debug.resume()
+    pump(a, lambda: a.debug.suspended, 20)
+    edit('n + 1', 'n + 70')
+    a.action_build()
+    check('new code: replaced', pump(a, lambda: 'new code' in a.status_text, 60), (a.status_text, a.lists['Build']))
+    a.debug.resume()
+    a.debug.state == 'running' and pump(a, lambda: a.debug.suspended, 20)
+    check('new code: breakpoints stay', a.debug.suspended and a.debug.location == (path, 2), (a.debug.state, a.debug.location))
+    a.toggle_breakpoint(2)
+    a.debug.resume()
+    check('new code: it runs', pump(a, lambda: 'v70' in text(), 20), text()[-100:])
+    edit('static int f', 'static int g() { return 1; }\n    static int f')
+    a.action_build()
+    check('new code: a new method is explained', pump(a, lambda: 'inside methods' in a.status_text, 60), a.status_text)
+    edit('n + 70', 'n + ;')
+    a.action_build()
+    check('new code: errors', pump(a, lambda: 'Build failed' in a.status_text, 60) and a.debug.active, a.status_text)
+    last = text().count('v70')
+    check('new code: the program goes on', pump(a, lambda: text().count('v70') > last, 20))
+    a.debug.stop()
+    pump(a, lambda: not a.debug.active, 20)
+
+    def attach(proc, lang, name, row, var):
+        """Attach, stop at a breakpoint, look at a variable, disconnect: the program must go on."""
+        a.breakpoints.clear()
+        a.open_file(d.path(name))
+        a.attach_dialog()
+        pump(a, lambda: a.popups, 30)
+        item = next((i for i in a.popups[-1].items if i.value and i.value['pid'] == proc.pid), None) if a.popups else None
+        a.popups.clear()
+        check('%s: the program is listed' % lang, item and item.value['lang'] == lang, (item and item.value))
+        if not item:
+            return
+        a.attach_to(item.value)
+        check('%s: attached' % lang, pump(a, lambda: a.status_text.startswith(('Attached', 'Cannot')), 60) and a.status_text.startswith('Attached'), (a.status_text, text()))
+        a.toggle_breakpoint(row)                            # while it runs
+        ok = pump(a, lambda: a.debug.suspended, 30)
+        check('%s: a breakpoint' % lang, ok and a.debug.location == (d.path(name), row) and var in {v.name for v in a.debug.vars}, (a.debug.state, a.debug.location, [v.name for v in a.debug.vars]))
+        a.debug.step('over')
+        check('%s: a step' % lang, pump(a, lambda: a.debug.suspended, 20) and a.debug.location[1] != row, a.debug.location)
+        a.action_stop()
+        check('%s: disconnected' % lang, pump(a, lambda: not a.debug.active, 20), a.debug.state)
+        size = os.path.getsize(d.path('log'))
+        check('%s: the program goes on' % lang, pump(a, lambda: proc.poll() is None and os.path.getsize(d.path('log')) > size, 20), proc.poll())
+    cases = [('java', 'src/Serve.java', 'public class Serve {\n    public static void main(String[] a) throws Exception {\n        int n = 0;\n        while (n < 5000) {\n            n++;\n            System.out.println(n);\n            Thread.sleep(20);\n        }\n    }\n}\n', 5, 'n',
+              lambda p: [java_bin(), '-agentlib:jdwp=transport=dt_socket,server=y,suspend=n,quiet=y,address=127.0.0.1:%d' % port, '-cp', d.path('cls'), 'Serve'])]
+    import socket
+    with socket.socket() as s:
+        s.bind(('127.0.0.1', 0))
+        port = s.getsockname()[1]
+    if languages.node_exe():
+        cases.append(('javascript', 'serve.js', 'let n = 0;\nsetInterval(() => {\n  n++;\n  console.log(n);\n}, 20);\n', 3, 'n', lambda p: [languages.node_exe(), p]))
+    try:
+        with open('/proc/sys/kernel/yama/ptrace_scope') as f:
+            allowed = f.read().strip() == '0'
+    except OSError:
+        allowed = False
+    if sys.platform == 'linux' and shutil.which('gdb') and allowed:
+        cases.append(('python', 'serve.py', 'import time\n\ndef loop():\n    n = 0\n    while True:\n        n += 1\n        print(n, flush=True)\n        time.sleep(0.02)\n\nloop()\n', 6, 'n', lambda p: [sys.executable, p]))
+        cases.append(('python', 'busy.py', 'def loop():\n    n = 0\n    while True:\n        n += 1\n        if n % 20000 == 0:\n            print(n, flush=True)\n\nloop()\n', 3, 'n', lambda p: [sys.executable, p]))
+        if shutil.which('cc'):
+            cases.append(('cpp', 'serve.c', '#include <stdio.h>\n#include <unistd.h>\nint main(void) {\n    int n = 0;\n    while (1) {\n        n++;\n        printf("%d\\n", n);\n        fflush(stdout);\n        usleep(20000);\n    }\n}\n', 6, 'n', lambda p: [d.path('serve')]))
+    else:
+        print('  skip  attaching to Python and C: no gdb, or the system does not allow it')
+    for lang, name, source, row, var, cmd in cases:
+        p = d.write(name, source.encode())
+        if lang == 'java':
+            from tidea.javatools import javac_cmd
+            subprocess.run(javac_cmd() + ['-g', '-d', d.path('cls'), p], check=True)
+        if lang == 'cpp':
+            subprocess.run(['cc', '-g', '-o', d.path('serve'), p], check=True)
+        with open(d.path('log'), 'wb') as log:
+            proc = subprocess.Popen(cmd(p), stdout=log, stderr=log, stdin=subprocess.DEVNULL)
+        try:
+            pump(a, lambda: os.path.getsize(d.path('log')), 20)
+            attach(proc, lang, name, row, var)
+        finally:
+            proc.kill()
+            proc.wait()
+    if shutil.which('gdb') and shutil.which('cc') and sys.platform == 'linux':
+        p = d.write('w.c', b'int main(void) {\n    volatile long n = 0;\n    while (1) {\n        n++;\n    }\n}\n')
+        a.breakpoints.clear()
+        a.open_file(p)
+        a.action_debug()
+        pump(a, lambda: a.debug and a.debug.active and getattr(a.debug.backend, 'proc', None), 30)
+        pump(a, lambda: False, 1.5)
+        a.debug_command('pause')
+        check('C: Pause while it runs', pump(a, lambda: a.debug.suspended, 10) and a.debug.reason == 'pause', (a.debug.state, a.debug.reason))
+        a.debug.resume()
+        pump(a, lambda: False, 0.5)
+        a.toggle_breakpoint(3)
+        check('C: a new breakpoint while it runs', pump(a, lambda: a.debug.suspended, 10) and a.debug.location == (p, 3), a.debug.location)
+        a.debug.stop()
+        pump(a, lambda: not a.debug.active, 10)
+    if languages.node_exe():
+        d.write('log', b'')
+        with open(d.path('log'), 'wb') as log:
+            proc = subprocess.Popen([languages.node_exe(), d.path('serve.js')], stdout=log, stderr=log, stdin=subprocess.DEVNULL)
+        a.breakpoints.clear()
+        pump(a, lambda: os.path.getsize(d.path('log')), 20)
+        a.attach_to({'lang': 'javascript', 'pid': proc.pid, 'port': 0})
+        a.debug.stop()                      # before it is connected
+        pump(a, lambda: False, 3)
+        size = os.path.getsize(d.path('log'))
+        check('stopped while connecting: the program goes on', not a.debug.active and pump(a, lambda: os.path.getsize(d.path('log')) > size, 10), a.debug.state)
+        proc.kill()
+        proc.wait()
+    found = livedebug.program_kind(1, '/usr/bin/java', ['java', '-agentlib:jdwp=transport=dt_socket,server=y,address=*:5005', 'M'], [])
+    check('the port of a Java program', found['port'] == 5005 and livedebug.program_kind(1, '/usr/bin/bash', ['bash'], ['/home/me']) is None, found)
+    a.stop_services()
+
+
+def sql_tests():
+    import sqlite3
+    from tidea import sqlhelp
+    d = Dir()
+    con = sqlite3.connect(d.path('shop.db'))
+    con.executescript('CREATE TABLE users (id INTEGER, email TEXT, "First Name" TEXT); CREATE TABLE orders (id INTEGER, user_id INTEGER, total REAL);')
+    con.close()
+    d.write('.tidea/databases.json', b'[{"name": "db", "kind": "sqlite", "path": "shop.db"}]')
+    d.write('q.sql', b'\n')
+    a = make_app(d.root, ['q.sql'])
+
+    def complete(text, key=None):
+        """The text with | as the caret -> labels of the suggestions after typing its last character."""
+        before, after = text.split('|')
+        a.completion = None
+        a.buf.lines = (before[:-1] + after).split('\n')
+        a.buf.touch()
+        head = before[:-1].split('\n')
+        a.buf.row, a.buf.col = len(head) - 1, len(head[-1])
+        keys(a, before[-1])
+        pump(a, lambda: a.completion, 2)
+        if key and a.completion:
+            keys(a, key)
+            return a.buf.text()
+        return [i.label for i in a.completion.items] if a.completion else []
+    first = complete('SELECT * FROM u|')
+    check('SQL: tables after FROM', first and first[0] == 'users' and 'orders' not in first[:1] and 'UNION' not in first, first)
+    cases = {'columns of the table used later': ('SELECT em| FROM users', 'email'), 'columns of an alias': ('SELECT o.t| FROM users u JOIN orders o', 'total'),
+             'keywords': ('SEL|', 'SELECT'), 'small letters': ('sel|', 'select'), 'all columns after a dot': ('SELECT u.| FROM users u', 'id')}
+    for name, (text, want) in cases.items():
+        got = complete(text)
+        check('SQL: ' + name, got and got[0] == want, got)
+    check('SQL: no columns of other tables', 'total' not in complete('SELECT t| FROM users'))
+    check('SQL: names with spaces are quoted', complete('SELECT Fi| FROM users', 'Enter').startswith('SELECT "First Name" FROM'), a.buf.text())
+    check('SQL: nothing in comments', not complete('-- fro|'))
+    a.db_query('CREATE TABLE zebra (stripes INTEGER)')
+    pump(a, lambda: 'zebra' in str(a.lists['Database']), 10)
+    pump(a, lambda: False, 0.3)
+    check('SQL: a new table is known', complete('SELECT * FROM ze|') == ['zebra'], a.lists['Database'])
+    check('SQL: names for PostgreSQL and MySQL', (sqlhelp.quoted('Tbl', 'postgres'), sqlhelp.quoted('Tbl', 'mysql'), sqlhelp.quoted('order', 'mysql')) == ('"Tbl"', 'Tbl', '`order`'))
+    os.remove(d.path('.tidea/databases.json'))
+    b = make_app(d.root, ['q.sql'])
+    a = b
+    check('SQL: keywords without a database', complete('WHE|') [:2] == ['WHEN', 'WHERE'], complete('WHE|'))
+
+
+def worktree_tests():
+    d = Dir()
+    repo = os.path.join(d.root, 'repo')
+    os.makedirs(repo)
+
+    def git(*args):
+        return subprocess.run(['git', '-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false'] + list(args), cwd=repo, capture_output=True, text=True, check=True).stdout
+    git('init', '-q', '-b', 'main')
+    git('config', 'core.autocrlf', 'false')
+    for i in range(12):
+        d.write('repo/a.txt', b'number %d\n' % i)
+        d.write('repo/.gitignore', b'.tidea\n')
+        git('add', '.')
+        git('commit', '-q', '-m', 'commit %d' % i)
+    a = make_app(repo, ['a.txt'])
+    real_sha = git('log', '--format=%h', '--grep', 'commit 7$').strip()
+
+    def begin(command=''):
+        a.git_bisect()
+        pick = a.popups.pop()
+        pick.on_select(next(i for i in pick.items if i.label.endswith('commit 1')))
+        a.popups[-1].fields[0].edit.text = command
+        keys(a, 'Enter')
+    begin()
+    for _ in range(8):
+        if 'came with' in a.popups[-1].title:
+            break
+        n = int(d.read('repo/a.txt').split()[1])
+        check('bisect: the editor shows the old version', a.buf.lines[0] == 'number %d' % n, a.buf.lines[0])
+        press(a, 'Mistake' if n >= 7 else 'It Works')
+    check('bisect: the commit is found', 'came with' in a.popups[-1].title and 'commit 7' in a.popups[-1].message and real_sha in a.popups[-1].message, (a.popups[-1].title, a.popups[-1].message))
+    press(a, 'Back')
+    check('bisect: back on the branch', git('branch', '--show-current').strip() == 'main' and a.buf.lines[0] == 'number 11', a.buf.lines[0])
+    if shutil.which('sh'):
+        begin('test $(cut -d" " -f2 a.txt) -lt 7')
+        check('bisect: a command finds it', pump(a, lambda: a.popups, 60) and 'commit 7' in a.popups[-1].message, (a.status_text, a.build_console.snapshot()[-9:]))
+        press(a, 'Show It')
+        check('bisect: the commit is shown', 'commit 7' in str(a.popups[-1].lines) and git('branch', '--show-current').strip() == 'main')
+        a.popups.clear()
+    begin()
+    for _ in range(20):
+        if a.popups:
+            press(a, 'Cannot')
+    check('bisect: only skipped commits', not a.popups and 'Only skipped' in a.status_text, a.status_text)
+    a.bisect_reset(a.git)
+    a.buf.lines[0] = 'mine'
+    a.buf.touch()
+    a.git_bisect()
+    check('bisect: changes are not lost', not a.popups and 'stash' in a.status_text, a.status_text)
+    git('checkout', '-q', 'a.txt')
+    a.check_external_changes()
+    a.git_worktrees()
+    pop = a.popups.pop()
+    pop.on_select(pop.items[0])
+    a.popups[-1].fields[0].edit.text = 'feature/x'
+    keys(a, 'Enter')
+    new = os.path.join(d.root, 'repo-feature-x')
+    check('worktree: made next to the project', os.path.isfile(os.path.join(new, 'a.txt')) and a.popups[-1].title == 'Worktree', (a.popups and a.popups[-1].title))
+    a.popups.clear()
+    from tidea import gitmore
+    check('worktree: listed', gitmore.worktrees(a.git) == [(repo, 'main'), (new, 'feature/x')], gitmore.worktrees(a.git))
+    d.write('repo-feature-x/new.txt', b'x')
+    a.remove_worktree(a.git, new)
+    check('worktree: files that are not committed are not deleted silently', a.popups and os.path.exists(new))
+    press(a, 'Delete')
+    check('worktree: removed', not os.path.exists(new) and 'feature/x' in git('branch'))
+    a.new_worktree(a.git)
+    a.popups[-1].fields[0].edit.text = 'feature/x'
+    keys(a, 'Enter')
+    press(a, 'Open')
+    check('worktree: a known branch opens as a project', a.project.root == new and a.git.branch() == 'feature/x', a.project.root)
+    a.popups.clear()
+
+
+def notebook_tests():
+    from tidea import notebook
+    from tidea.notebook import NotebookBuffer
+    code = ['import math\n', '# %magic in a comment\n', '# \\%odd\n', '%matplotlib inline\n', '!echo hi\n', 'x = (5\n', '  % 3)\n', '# %%\n', '# %% [markdown]\n', '\n', 'x']
+    nb = {'cells': [{'cell_type': 'markdown', 'id': 'a1', 'metadata': {}, 'source': ['# Title\n', '\n', ' indented *text*\n', '# %%']},
+                    {'cell_type': 'code', 'execution_count': 3, 'id': 'b2', 'metadata': {'tags': ['t']}, 'outputs': [{'data': {'text/plain': ['2']}, 'execution_count': 3, 'metadata': {}, 'output_type': 'execute_result'}], 'source': code},
+                    {'cell_type': 'code', 'execution_count': None, 'id': 'c3', 'metadata': {}, 'outputs': [], 'source': []},
+                    {'cell_type': 'raw', 'id': 'd4', 'metadata': {}, 'source': ['я 😀\n', '']}],
+          'metadata': {'kernelspec': {'display_name': 'Python 3', 'language': 'python', 'name': 'python3'}}, 'nbformat': 4, 'nbformat_minor': 5}
+    raw = (json.dumps(nb, indent=1, ensure_ascii=False) + '\n').encode()
+    nb['cells'][3]['source'] = ['я 😀\n']
+    raw = (json.dumps(nb, indent=1, ensure_ascii=False) + '\n').encode()
+    d = Dir()
+    d.write('n.ipynb', raw)
+    b = Buffer.load(d.path('n.ipynb'))
+    before = list(b.lines)
+    b.tidy()
+    check('notebook: nothing to tidy in a file of Jupyter', b.lines == before, b.lines)
+    b.touch()
+    b.save()
+    check('notebook: unchanged bytes', isinstance(b, NotebookBuffer) and d.read('n.ipynb') == raw, (b.text(), d.read('n.ipynb').decode()))
+    rnd = random.Random(4)
+    bad = None
+    pieces = ['# %%', '# %% [markdown]', '#', '# ', '%time x', '%%time', '!ls', '# !ls', '# \\!ls', '# \\\\%%', '  % b', '', ' ', 'x = 1', '\t%cd', '# \\%% [raw]', '%% x', '# %%x']
+    for _ in range(3000):
+        kind = rnd.choice(['code', 'markdown', 'raw'])
+        source = '\n'.join(rnd.choice(pieces) for _ in range(rnd.randrange(0, 6)))
+        got = notebook.parse_cells(notebook.notebook_text({'cells': [{'cell_type': kind, 'source': source}, {'cell_type': 'code', 'source': 'z'}]}).split('\n'))
+        if [x[:2] for x in got] != [(kind, source), ('code', 'z')]:
+            bad = (kind, source, got)
+    check('notebook: any text survives', bad is None, bad)
+    d.write('julia.ipynb', raw.replace(b'"language": "python"', b'"language": "julia"'))
+    d.write('broken.ipynb', b'{"cells": [')
+    check('notebook: others are shown as they are', not any(isinstance(Buffer.load(d.path(n)), NotebookBuffer) for n in ('julia.ipynb', 'broken.ipynb')))
+    d.write('new.ipynb', b'')
+    a = make_app(d.root, ['new.ipynb'])
+
+    def cell(text):
+        row = a.buf.cells()[a.buf.cell_at(a.buf.row)][1] + 1
+        a.buf.move_to(row, 0)
+        a.buf.insert(text)
+
+    def run(which='one'):
+        a.run_cells(which)
+        return pump(a, lambda: not a.kernels or not next(iter(a.kernels.values())).busy, 30)
+
+    def out(i):
+        return [line for o in a.buf.cells()[i][0]['outputs'] for line in notebook.output_text(o)]
+    cell('import time\nx = 20\nprint("hello я")\nx + 1')
+    run()
+    check('notebook: output and the last value', out(0) == ['hello я', '21'], out(0))
+    check('notebook: results are beside the cell', 'hello я' in screen_text(a) and '[1] import time' in screen_text(a), screen_text(a))
+    keys(a, 'S-Enter')
+    pump(a, lambda: not next(iter(a.kernels.values())).busy, 20)
+    check('notebook: the next cell is new', len(a.buf.cells()) == 2 and a.buf.cell_at(a.buf.row) == 1, a.buf.text())
+    cell('x * 2')
+    run()
+    check('notebook: variables stay', out(1) == ['40'], out(1))
+    a.new_cell()
+    cell('def f():\n    return 1 / 0\nf()')
+    run()
+    check('notebook: an error', 'ZeroDivisionError: division by zero' in out(2) and any('<cell' in x and 'in f' in x for x in out(2)) and 'nbkernel' not in str(out(2)), out(2))
+    a.new_cell()
+    cell('!echo from the shell\nname = input("who? ")\nname.upper()')
+    a.run_cells('one')
+    check('notebook: input() asks', pump(a, lambda: a.popups, 20) and 'who?' in str([f.label for f in a.popups[-1].fields]))
+    typed(a, 'ann')
+    keys(a, 'Enter')
+    pump(a, lambda: not next(iter(a.kernels.values())).busy, 20)
+    check('notebook: shell commands', out(3) == ['from the shell', 'who? ann', "'ANN'"], out(3))
+    if os.name != 'nt':
+        a.new_cell()
+        cell('while True:\n    time.sleep(0.05)')
+        a.run_cells('one')
+        pump(a, lambda: False, 0.5)
+        a.action_stop()
+        check('notebook: Stop interrupts the cell', pump(a, lambda: a.kernels and not next(iter(a.kernels.values())).busy, 10) and 'KeyboardInterrupt' in str(out(4)), out(4))
+        a.buf.move_to(a.buf.cells()[1][1] + 1, 0)
+        run()
+        check('notebook: the variables are still there', out(1) == ['40'], out(1))
+    check('notebook: results are unsaved changes', a.buf.modified)
+    a.save_buffer(a.buf)
+    saved = json.loads(d.read('new.ipynb'))
+    check('notebook: saved as Jupyter does', saved['cells'][0]['outputs'][0] == {'name': 'stdout', 'output_type': 'stream', 'text': ['hello я\n']} and
+          saved['cells'][0]['outputs'][1]['data']['text/plain'] == ['21'] and saved['cells'][3]['source'][0] == '!echo from the shell\n' and all(c['id'] for c in saved['cells']), saved['cells'][0])
+    d.write('closed.ipynb', json.dumps({'cells': [{'cell_type': 'code', 'metadata': {}, 'outputs': [], 'execution_count': None, 'source': ['a = 1\n', 'needle = "x"']}], 'metadata': {}, 'nbformat': 4, 'nbformat_minor': 4}).encode())
+    notebook.rewrite(d.path('closed.ipynb'), notebook.file_text(d.path('closed.ipynb')).replace('needle', 'pin'))
+    check('notebook: replacing in a closed one', json.loads(d.read('closed.ipynb'))['cells'][0]['source'] == ['a = 1\n', 'pin = "x"'] and a._file_lines(d.path('closed.ipynb'))[2] == 'pin = "x"')
+    a.buf.change_id = -1
+    a.write_recovery([a.buf])
+    a.buf.saved_id = a.buf.change_id
+    a.popups.clear()
+    a.check_recovery()
+    check('notebook: a saved one is not offered for recovery', not a.popups, (a.buf.text(), notebook.file_text(a.buf.path)))
+    first = a.buf.cells()[0][0]
+    a.buf.move_to(1, 0)
+    a.buf.insert('# edited\n')
+    check('notebook: an edited cell keeps its result', a.buf.cells()[0][0] is first and out(0)[-1] == '21')
+    a.buf.snapshot('edit')
+    a.buf.set_text('# %%\n\n')
+    a.buf.cells()
+    a.buf.undo()
+    check('notebook: undo brings the results back', out(0)[-1:] == ['21'], out(0))
+    a.restart_notebook()
+    a.buf.move_to(a.buf.cells()[1][1] + 1, 0)
+    run()
+    check('notebook: a new Python has no variables', 'NameError' in str(out(1)), out(1))
+    k = next(iter(a.kernels.values()))
+    a.stop_services()
+    check('notebook: Python ends with the project', pump(a, lambda: k.proc.poll() is not None, 10))
+
+
+def folder_tests():
+    d = Dir()
+    d.write('front/app.js', b'function greet() {}\n')
+    d.write('back/src/Api.java', b'public class Api {\n    public static void main(String[] a) { System.out.println("from " + "back"); }\n}\n')
+    d.write('back/tool.py', b'import os\ndef needle():\n    pass\nprint("ran in", os.path.basename(os.getcwd()))\n')
+    front, back = d.path('front'), d.path('back')
+    if shutil.which('git'):
+        for args in (['init', '-q'], ['add', '.'], ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', 'commit', '-q', '-m', 'x']):
+            subprocess.run(['git'] + args, cwd=back, check=True)
+    a = make_app(front, ['app.js'])
+    a.add_folder_dialog()
+    a.popups[-1].fields[0].edit.text = '../back'
+    keys(a, 'Enter')
+    names = [(n.name, n.depth) for n in a.tree_nodes]
+    check('folders: both are in the tree', ('front', 0) in names and ('back', 0) in names and 'back' in screen_text(a), names)
+    a.add_folder_dialog()
+    a.popups[-1].fields[0].edit.text = back + '/src'
+    keys(a, 'Enter')
+    check('folders: no folder twice', a.popups and 'already' in a.popups[-1].error)
+    a.popups.clear()
+    check('folders: searched together', {os.path.basename(f) for f in a.project.all_files()} >= {'app.js', 'Api.java', 'tool.py'} and d.path('back/tool.py') not in a.project.walk_files())
+    a.delete_path(back)
+    a.rename_path(back)
+    check('folders: the folder itself is safe', not a.popups and os.path.isdir(back))
+    a.open_file(d.path('back/tool.py'))
+    a.select_path(d.path('back/tool.py'))
+    check('folders: the tree follows the editor there', a.tree_nodes[a.tree_sel].path == d.path('back/tool.py'))
+    a.action_run()
+    check('folders: a script runs where it is', pump(a, lambda: a.run_session and not a.run_session.alive, 20) and 'ran in back' in str(a.run_console.snapshot()), a.run_console.snapshot())
+    if shutil.which('git'):
+        a.buf.lines[1] = 'def changed():'
+        a.buf.touch()
+        a.save_buffer(a.buf)
+        a.tree_git_next = 0
+        a.tree_git_tick()
+        check('folders: colours and marks of the other Git', pump(a, lambda: a.tree_git.get(d.path('back/tool.py')) == 'blue', 10) and pump(a, lambda: 1 in a.vcs_marks(a.buf)[0], 10), (a.tree_git, a.vcs_marks(a.buf)))
+    a.save_workspace()
+    a = make_app(front)
+    check('folders: they are remembered', a.project.folders == [back])
+    a.open_file(d.path('back/src/Api.java'))
+    a.action_run()
+    check('folders: Java needs its main folder', a.popups and a.popups[-1].title == 'Main folder')
+    press(a, 'Make It')
+    check('folders: the main folder changes, the tabs stay', a.project.root == back and a.project.folders == [front] and a.buf.name == 'Api.java', (a.project.root, a.project.folders, a.buf and a.buf.name))
+    a.popups.clear()
+    check('folders: and the program runs', pump(a, lambda: 'from back' in str(a.run_console.snapshot()), 40), (a.status_text, a.run_console.snapshot()))
+    a.term.h, size = 20, a.term.h
+    a.open_menu(6)
+    last = a.popups[-1].items[-1][0]
+    hidden = last not in screen_text(a)
+    keys(a, 'Up')
+    shown = screen_text(a)
+    check('long menus scroll on low screens', hidden and last in shown and '▲' in shown and a.popups[-1].sel == len(a.popups[-1].items) - 1, shown)
+    keys(a, 'Down')
+    check('and back', a.popups[-1].top == 0 if screen_text(a) else False)
+    a.popups.clear()
+    a.term.h = size
+    a.remove_folder(front)
+    check('folders: removed from the window only', a.project.folders == [] and os.path.isfile(d.path('front/app.js')))
+    a.stop_services()
+
+
 # ================================================================ search everywhere
 def search_tests():
     d = Dir()
@@ -2098,8 +2582,13 @@ def build_tool_debug_tests():
         a = make_app(d.root, [path], services=True)
         a.toggle_breakpoint(7)
         a.buf.move_to(7, 0)
-        a.action_debug()
-        ok = pump(a, lambda: a.debug and a.debug.suspended, 300)
+        for pause in (20, 60, 120, 0):
+            a.action_debug()
+            ok = pump(a, lambda: a.debug and (a.debug.suspended or a.debug.state == 'terminated'), 300) and a.debug.suspended
+            if ok or not re.search('Too Many Requests|status code:? (429|50[0234])|Could not (transfer|GET|HEAD)|timed out', str(a.run_console.snapshot())):
+                break
+            print('  (Maven Central does not answer; trying again in %d s)' % pause, flush=True)
+            time.sleep(pause)
         check('%s: one test stops at its breakpoint' % tool, ok and a.debug.location == (d.path(path), 7) and {v.name: v.value for v in a.debug.vars}.get('y') == '2',
               (a.status_text, a.debug and (a.debug.state, a.debug.location), a.run_console.snapshot()[-15:]))
         if a.debug:
@@ -2184,7 +2673,7 @@ tty=no
 while :; do case "$1" in -q) shift ;; -tt) tty=yes; shift ;; *) break ;; esac; done
 echo "$*" >> "$FAKE_SSH_LOG"
 cp -au "$FAKE_MOUNT/." "$FAKE_SERVER/" 2>/dev/null
-export IN_SSH=yes
+export IN_SSH=yes HOME="$FAKE_HOME"
 [ $tty = yes ] && exec script -qec "$2" /dev/null
 setsid -w sh -c "$2"
 rc=$?
@@ -2201,7 +2690,8 @@ def ssh_tests():
     bins, server, d = Dir(), Dir(), Dir()
     os.chmod(bins.write('ssh', FAKE_SSH.encode()), 0o755)
     old = dict(os.environ)
-    os.environ.update(PATH=os.pathsep.join([bins.root, os.path.dirname(java_bin()), old['PATH']]), FAKE_SSH_LOG=bins.path('log'), FAKE_MOUNT=d.root, FAKE_SERVER=server.root)
+    os.environ.update(PATH=os.pathsep.join([bins.root, os.path.dirname(java_bin()), old['PATH']]), FAKE_SSH_LOG=bins.path('log'), FAKE_MOUNT=d.root, FAKE_SERVER=server.root, FAKE_HOME=bins.root)
+    bins.write('.profile', ('PATH="%s:%s:$PATH"\n' % (bins.root, os.path.dirname(java_bin()))).encode())         # login shells may forget the PATH
     d.write('m.c', b'#include <stdio.h>\nint main(void) { printf("built in %s\\n", __FILE__); return 0; }\n')
     d.write('bad.c', b'int main(void) { return y; }\n')
     d.write("it's.py", b'import os, sys\nprint("in", os.environ.get("IN_SSH"), os.getcwd(), sys.argv[1:])\n')
@@ -2241,6 +2731,28 @@ def ssh_tests():
         debug_in_container(a, d, text)
         a.restart_services()
         debug_in_container(a, d, text, ('java',))
+        cls = os.path.join(a.project.out_dir, 'Dbg.class')
+        with open(cls, 'rb') as f:
+            here = f.read(8)[7]
+
+        def java(version):
+            os.chmod(bins.write('java', ('#!/bin/sh\n[ "$1" = -version ] && { echo \'openjdk version "%s"\' >&2; exit; }\nexec "%s" "$@"\n' % (version, java_bin())).encode()), 0o755)
+        java('17.0.1')
+        a.restart_services()
+        check('SSH: the checks know the Java of the server', pump(a, lambda: a.project.java_there == 17, 20))
+        debug_in_container(a, d, text, ('java',))
+        with open(cls, 'rb') as f:
+            there = f.read(8)[7]
+        check('SSH: compiled for the Java of the server', (here, there) == (a.project.jdk_major + 44, 61) and '--enable-preview' not in text(), (here, there))
+        java('11.0.1')
+        a.restart_services()
+        a.action_debug()
+        check('SSH: the debugger says which Java it needs', pump(a, lambda: 'needs Java 17' in a.status_text + text(), 20), (a.status_text, text()))
+        a.debug and a.debug.stop()
+        check('SSH: it ends', pump(a, lambda: not a.debug.active and not a.debug.backend.program.alive, 20), a.debug.state)
+        os.remove(bins.path('java'))
+        a.restart_services()
+        pump(a, lambda: a.project.java_there == a.project.jdk_major, 20)
         place = {os.path.basename(p): a.there(p) for p in (d.path('dbg.py'), '/usr/x')}
         check('SSH: paths there and here', place == {'dbg.py': server.path('dbg.py'), 'x': '/usr/x'} and a.here(server.path('a/b')) == d.path('a/b') and a.here(None) is None and
               a.here('/bin/x') == '/bin/x', place)
@@ -2253,7 +2765,7 @@ def ssh_tests():
             check('SSH: a server without gdb', pump(a, lambda: a.popups, 20) and 'no gdb on the server' in a.popups[-1].message)
             before = bins.read('log')
             press(a, 'Debug on This Computer')
-            check('SSH: the program is debugged on this computer', pump(a, lambda: a.debug and a.debug.suspended, 30) and bins.read('log') == before, a.status_text)
+            check('SSH: the program is debugged on this computer', pump(a, lambda: a.debug and a.debug.suspended, 30) and bins.read('log') == before, (a.status_text, bins.read('log')[len(before):]))
             a.debug and a.debug.stop()
             a.there_is, a.debug_here = real, None
         a.stop_services()
@@ -2324,12 +2836,16 @@ def real_container_test():
 def main():
     for title, fn in (('Files on disk', format_tests), ('Changes by other programs', conflict_tests), ('Crash recovery', recovery_tests),
                       ('Project-wide edits', project_edit_tests), ('Git and encodings', git_encoding_tests), ('Undo', undo_tests), ('JSON, YAML, TOML, CSS, HTML', markup_tests), ('Vim mode', vim_tests),
-                      ('Interactive rebase', rebase_tests), ('Speed', speed_tests), ('Big projects', index_tests), ('Program output and terminal', output_tests), ('Settings', settings_tests), ('Project panel', project_panel_tests), ('Moving files', move_tests), ('Indentation and .editorconfig', editorconfig_tests), ('Cloning', clone_tests), ('Trusted projects', trust_tests), ('Databases', database_tests), ('Search everywhere', search_tests),
+                      ('Interactive rebase', rebase_tests), ('Speed', speed_tests), ('Big projects', index_tests), ('Program output and terminal', output_tests), ('Settings', settings_tests), ('Project panel', project_panel_tests), ('Moving files', move_tests), ('Indentation and .editorconfig', editorconfig_tests), ('Cloning', clone_tests), ('Trusted projects', trust_tests), ('Tests on save', tests_on_save_tests), ('Running programs', live_debug_tests), ('SQL', sql_tests), ('Worktrees and bisect', worktree_tests), ('Notebooks', notebook_tests), ('Several folders', folder_tests), ('Databases', database_tests), ('Search everywhere', search_tests),
                       ('Assembly', assembly_editor_tests), ('Debugger connections', connection_tests), ('Compilers', toolchain_tests),
                       ('AI assistants', assistant_tests), ('Language servers', server_tests), ('Clipboard and terminal', terminal_tests), ('Containers', container_tests), ('Projects on a server', ssh_tests), ('Docker', real_container_test), ('Debugging one test', test_debug_tests), ('Files before the edits of OpenCode', snapshot_tests),
                       ('Russian', lambda: translation_tests.run(check))):
         print(title)
-        fn()
+        try:
+            fn()
+        except Exception:               # the other tests still say something
+            traceback.print_exc(file=sys.stdout)
+            check('%s: no exception' % title, False)
     shutil.rmtree(HOME, ignore_errors=True)
     print('\n%s' % ('EDITOR TESTS PASSED' if not FAILS else 'FAILED: %s' % ', '.join(FAILS)))
     return 1 if FAILS else 0

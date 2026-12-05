@@ -506,20 +506,20 @@ class Builder:
         self.helper = None
         self.busy = False
 
-    def build(self, on_done, rebuild=True):
+    def build(self, on_done, out=None):
         if self.busy:
             self.app.status('Build is already running')
             return
         self.busy = True
         project = self.app.project
-        threading.Thread(target=self._run, args=(project, on_done), daemon=True).start()
+        threading.Thread(target=self._run, args=(project, on_done, out or project.out_dir), daemon=True).start()
 
-    def _run(self, project, on_done):
+    def _run(self, project, on_done, out):
         t0 = time.time()
         diags, ok, err = [], False, None
         try:
+            project.java_there = self.app.java_there()
             files = project.java_files(main_only=True)
-            out = project.out_dir
             if os.path.isdir(out):
                 shutil.rmtree(out, ignore_errors=True)
             os.makedirs(out, exist_ok=True)

@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+- **Java in containers and on servers**: programs are compiled for the Java version there.
+- **Jupyter notebooks**: cells are edited like Python and run with F5; results, tables and pictures are beside them.
+- **Several folders in one window**: File > Add Folder to the Window…
+- **Attach to Process…** in the Run menu: Java, Python, Node.js, C, C++, Rust and Go, also on servers.
+- **New code in a running Java program**: Ctrl+F9 while debugging.
+- **Run Tests on Save**: the failed tests and those of the changed file.
+- **SQL**: colours, and suggestions with the tables and columns of the database.
+- **Git**: worktrees, and bisect finds the commit that has brought a mistake.
+- Fixed: Pause and new breakpoints did not work while a C, C++, Rust or Go program was running; long menus were cut off on low screens.
+- **macOS on Intel**: `TerminalIDEA-macos-x64.zip`.
+
 ## 2.12.0
 - **Project tree**: copy, cut, paste and move files (packages, imports and includes are corrected), colours of Git, and it follows the editor.
 - **Clone** a repository from the start screen.

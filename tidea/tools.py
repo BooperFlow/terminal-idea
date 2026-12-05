@@ -162,11 +162,11 @@ def mysql_query(url, sql, limit=500):
     return [n for n, _ in rows[0]], [[v for _, v in r] for r in rows[:limit]], ''
 
 
-def db_run(root, db, sql):
+def db_run(root, db, sql, limit=500):
     """-> (columns, rows, message)"""
     if db['kind'] == 'sqlite':
-        return sqlite_query(os.path.join(root, db['path']), sql)
-    return (mysql_query if db['kind'] == 'mysql' else psql_query)(db['dsn'], sql)
+        return sqlite_query(os.path.join(root, db['path']), sql, limit)
+    return (mysql_query if db['kind'] == 'mysql' else psql_query)(db['dsn'], sql, limit)
 
 
 DB_ERRORS = (sqlite3.Error, RuntimeError, OSError, ValueError, SyntaxError, subprocess.TimeoutExpired)
@@ -583,6 +583,7 @@ class ToolsMixin:
         self.project.config['remote'] = {'host': host, 'path': path, 'mount': mount}
         self.project.save_config()
         languages.elsewhere = True
+        self.learn_java()
         self.status('Remote project %s:%s — programs run on %s over ssh' % (host, path, host))
 
     def remote(self):

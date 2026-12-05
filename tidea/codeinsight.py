@@ -1051,7 +1051,7 @@ class Intel:
         if self.app.project:
             from .languages import EXTS
             exts = EXTS['cpp'] + EXTS['c'] if buf.lang in ('c', 'cpp') else EXTS.get(buf.lang, ())
-            files += [f for f in self.app.project.walk_files(None, exts, limit=500) if f not in files]
+            files += [f for f in self.app.project.searched_files(exts, limit=500) if f not in files]
         bufs = {b.path: b for b in self.app.buffers}
         for f in files:
             lines = bufs[f].lines if f in bufs else (open(f, encoding='utf-8', errors='replace').read().split('\n')

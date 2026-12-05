@@ -1,0 +1,207 @@
+"""Runs the cells of a notebook for Terminal IDEA (under the user's python3; stdlib only).
+
+JSON lines: {"id", "code"} on stdin -> events {"event": "stream"|"result"|"display"|"error"|"input"|"done", "id", …} on stdout.
+"""
+import ast
+import base64
+import builtins
+import importlib.machinery
+import io
+import json
+import os
+import re
+import shlex
+import subprocess
+import sys
+import time
+import traceback
+
+IN, OUT = os.fdopen(os.dup(0), encoding='utf-8'), os.fdopen(os.dup(1), 'w', encoding='utf-8')
+NAMES = {'__name__': '__main__', '__builtins__': builtins, 'In': [''], 'Out': {}}
+now = {'id': None, 'n': 0}
+
+
+def send(event, **kw):
+    OUT.write(json.dumps(dict(kw, event=event, id=now['id'])) + '\n')
+    OUT.flush()
+
+
+class Stream(io.TextIOBase):
+    encoding = 'utf-8'
+
+    def __init__(self, name):
+        self.name = name
+
+    def writable(self):
+        return True
+
+    def write(self, text):
+        if text:
+            send('stream', name=self.name, text=str(text))
+        return len(text)
+
+
+def ask(prompt=''):
+    send('input', prompt=str(prompt))
+    line = IN.readline()
+    if not line:
+        raise EOFError
+    answer = json.loads(line).get('answer')
+    if answer is None:
+        raise KeyboardInterrupt
+    send('stream', name='stdout', text='%s%s\n' % (prompt, answer))
+    return answer
+
+
+def data_of(value):
+    """What a value looks like, as in Jupyter: {mime type: data}"""
+    res = {'text/plain': repr(value)}
+    for method, mime in (('_repr_html_', 'text/html'), ('_repr_png_', 'image/png')):
+        try:
+            got = getattr(value, method)() if not isinstance(value, type) else None
+        except Exception:  # noqa: BLE001 - the text is enough
+            got = None
+        if isinstance(got, bytes):
+            got = base64.b64encode(got).decode()
+        if isinstance(got, str):
+            res[mime] = got
+    return res
+
+
+def display(*values, **_):
+    for v in values:
+        send('display', data=data_of(v))
+
+
+def figures():
+    """Pictures of matplotlib belong to the cell that has drawn them."""
+    plt = sys.modules.get('matplotlib.pyplot')
+    for n in plt.get_fignums() if plt else ():
+        f, b = plt.figure(n), io.BytesIO()
+        f.savefig(b, format='png', bbox_inches='tight')
+        send('display', data={'text/plain': repr(f), 'image/png': base64.b64encode(b.getvalue()).decode()})
+        plt.close(f)
+
+
+class Backend:
+    """The module tidea_matplotlib: draws with Agg, and show() puts the pictures under the cell."""
+
+    @classmethod
+    def find_spec(cls, name, path=None, target=None):
+        return importlib.machinery.ModuleSpec(name, cls) if name == 'tidea_matplotlib' else None
+
+    @staticmethod
+    def create_module(spec):
+        return None
+
+    @staticmethod
+    def exec_module(module):
+        from matplotlib.backends.backend_agg import FigureCanvasAgg
+        os.environ.pop('MPLBACKEND', None)              # programs started by the cells have no such module
+        module.FigureCanvas, module.show = FigureCanvasAgg, lambda *a, **k: figures()
+
+
+def shell(line):
+    p = subprocess.Popen(line, shell=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                         env={k: v for k, v in os.environ.items() if k != 'MPLBACKEND'})
+    for raw in p.stdout:
+        sys.stdout.write(raw.decode('utf-8', 'replace').replace('\r\n', '\n'))
+    p.wait()
+
+
+def magic(line):
+    """%pip, %cd… : the few that people use in scripts."""
+    name, _, rest = line.lstrip('%').partition(' ')
+    if name == 'pip':
+        shell('%s -m pip %s' % (shlex.quote(sys.executable), rest))
+    elif name == 'cd':
+        os.chdir(os.path.expanduser(rest.strip() or '~'))
+    elif name == 'pwd':
+        print(os.getcwd())
+    elif name == 'time':
+        t = time.time()
+        run(rest)
+        print('Wall time: %.3f s' % (time.time() - t))
+    elif name not in ('matplotlib', 'load_ext', 'autoreload', 'config'):
+        raise ValueError('%%%s needs Jupyter: the IDE does not know this command' % name)
+
+
+def translate(code):
+    """Lines with ! and % become calls; only where a statement can begin."""
+    lines = code.split('\n')
+    if lines[0].startswith('%%'):
+        name, rest = lines[0][2:].partition(' ')[0], '\n'.join(lines[1:])
+        if name == 'time':
+            return '__tidea_magic__(%r)' % ('%time ' + rest)
+        if name in ('bash', 'sh'):
+            return '__tidea_shell__(%r)' % rest
+        raise ValueError('%%%%%s needs Jupyter: the IDE does not know this command' % name)
+    try:
+        ast.parse(code)
+        return code
+    except SyntaxError:
+        pass
+    res = []
+    for line in lines:
+        m = re.match(r'(\s*)([!%])(?=[A-Za-z./~])(.*)', line)
+        res.append('%s__tidea_%s__(%r)' % (m.group(1), 'shell' if m.group(2) == '!' else 'magic', m.group(3)) if m else line)
+    return '\n'.join(res)
+
+
+def run(code, name='<cell>'):
+    """Like a module, but the value of the last expression is returned."""
+    tree = ast.parse(code, name)
+    last = tree.body.pop() if tree.body and isinstance(tree.body[-1], ast.Expr) and not code.rstrip().endswith(';') else None
+    exec(compile(tree, name, 'exec'), NAMES)
+    return eval(compile(ast.Expression(last.value), name, 'eval'), NAMES) if last else None
+
+
+def cell(code):
+    now['n'] += 1
+    n, name = now['n'], '<cell %d>' % now['n']
+    NAMES['In'].append(code)
+    import linecache
+    ok = True
+    try:
+        code = translate(code)
+        linecache.cache[name] = (len(code), None, code.splitlines(True), name)
+        value = run(code, name)
+        if value is not None:
+            NAMES['_'] = NAMES['Out'][n] = value
+            send('result', data=data_of(value), n=n)
+        figures()
+    except (Exception, KeyboardInterrupt, SystemExit) as e:  # noqa: BLE001 - the cell has failed, not the notebook
+        ok = False
+        tb = e.__traceback__
+        while tb and tb.tb_frame.f_code.co_filename == __file__:
+            tb = tb.tb_next
+        send('error', ename=type(e).__name__, evalue=str(e), traceback=''.join(traceback.format_exception(type(e), e, tb)).rstrip().split('\n'))
+    return ok, n
+
+
+def main():
+    os.dup2(os.open(os.devnull, os.O_RDONLY), 0)
+    os.dup2(2, 1)                       # what C code prints must not disturb the messages
+    sys.stdout, sys.stderr = Stream('stdout'), Stream('stderr')
+    builtins.input = ask
+    NAMES.update(display=display, __tidea_magic__=magic, __tidea_shell__=shell)
+    sys.meta_path.append(Backend)
+    os.environ['MPLBACKEND'] = 'module://tidea_matplotlib'
+    sys.path[0] = ''
+    while True:
+        try:
+            line = IN.readline()
+            if not line:
+                return
+            m = json.loads(line)
+            if 'code' not in m:
+                continue
+            now['id'] = m['id']
+            ok, n = cell(m['code'])
+            send('done', ok=ok, n=n)
+        except KeyboardInterrupt:       # between two cells
+            continue
+
+
+if __name__ == '__main__':
+    main()

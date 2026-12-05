@@ -212,7 +212,7 @@ class DebugSession:
             self._call(lambda: self.backend.step(thread, kind))
 
     def pause(self):
-        if self.state == 'running':
+        if self.state in ('starting', 'running'):
             self._call(self.backend.pause)
 
     def run_to(self, path, row):
@@ -816,6 +816,8 @@ class ConsoleProgram(PtyProgram):
 
 
 class GdbBackend:
+    pausing = False
+
     def __init__(self, app, rc):
         self.app, self.rc = app, rc
         self.session = None
@@ -850,12 +852,20 @@ class GdbBackend:
         threading.Thread(target=self._boot, daemon=True).start()
         return self.program
 
+    def terminal_options(self):
+        if WINDOWS:
+            return ('-gdb-set new-console on',)
+        tty = ('-inferior-tty-set %s' % self.program.slave_name,)
+        return ('-gdb-set disable-randomization off',) + tty if elsewhere(self.app) else tty
+
+    def begin(self):
+        self._req('-exec-run')
+
     def _boot(self):
         try:
-            tty = ('-gdb-set new-console on',) if WINDOWS else ('-gdb-set disable-randomization off', '-inferior-tty-set %s' % self.program.slave_name) \
-                if elsewhere(self.app) else ('-inferior-tty-set %s' % self.program.slave_name,)
-            for c in ('-gdb-set confirm off', '-gdb-set pagination off', '-gdb-set print pretty off',
-                      '-enable-pretty-printing') + tty:
+            # mi-async: gdb listens while the program runs (Pause, new breakpoints)
+            for c in ('-gdb-set mi-async on', '-gdb-set confirm off', '-gdb-set pagination off', '-gdb-set print pretty off',
+                      '-enable-pretty-printing') + self.terminal_options():
                 try:
                     self._req(c)
                 except DebugError:
@@ -865,7 +875,7 @@ class GdbBackend:
                     self.set_breakpoint(path, row, cond)
                 except DebugError:
                     self.session.on_bp_state(path, row, 'invalid')
-            self._req('-exec-run')
+            self.begin()
         except DebugError as e:
             self.session.on_error(str(e))
             self.program.finished(1)
@@ -909,8 +919,11 @@ class GdbBackend:
         kind = {'breakpoint-hit': 'breakpoint', 'end-stepping-range': 'step', 'function-finished': 'step',
                 'signal-received': 'exception', 'location-reached': 'step'}.get(reason, 'pause')
         desc = ''
-        if reason == 'signal-received':
+        if reason == 'signal-received' and self.pausing:
+            kind = 'pause'
+        elif reason == 'signal-received':
             desc = '%s (%s)' % (res.get('signal-name', ''), res.get('signal-meaning', ''))
+        self.pausing = False
         self.session.on_suspended(thread, self.app.here(path), line, kind, desc)
 
     def _req(self, cmd, timeout=20):
@@ -974,6 +987,7 @@ class GdbBackend:
                 raise e
 
     def pause(self):
+        self.pausing = True
         self._req('-exec-interrupt --all')
 
     def run_to(self, path, row):

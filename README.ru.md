@@ -12,7 +12,7 @@ IDE для **Java, Kotlin, C, C++, Python, Rust, Go, JavaScript, TypeScript и �
 
 ## macOS
 
-Готовая сборка для Apple silicon — `TerminalIDEA-macos-arm64.zip` на странице релизов: распакуйте и запустите
+Готовая сборка — `TerminalIDEA-macos-arm64.zip` (Apple silicon) или `TerminalIDEA-macos-x64.zip` (Intel) на странице релизов: распакуйте и запустите
 `xattr -dr com.apple.quarantine tidea && ./tidea/tidea` (приложение не подписано Apple). Нужен JDK 17+ (`brew install openjdk`).
 Либо через Homebrew:
 

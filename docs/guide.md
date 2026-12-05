@@ -28,7 +28,7 @@ scoop install terminal-idea
 
 `TIDEA_JAVA_HOME=/usr/lib/jvm/jdk-25` replaces the built-in Java.
 
-**macOS.** Use Homebrew, or unpack `TerminalIDEA-macos-arm64.zip` (Apple silicon) and run `xattr -dr com.apple.quarantine tidea && ./tidea/tidea`:
+**macOS.** Use Homebrew, or unpack `TerminalIDEA-macos-arm64.zip` (Apple silicon) or `TerminalIDEA-macos-x64.zip` (Intel) and run `xattr -dr com.apple.quarantine tidea && ./tidea/tidea`:
 the application is not signed by Apple. It needs JDK 17 or newer (`brew install openjdk`).
 
 **From the sources.** Python 3.8+ and JDK 17+: `python3 -m tidea`.
@@ -46,6 +46,8 @@ which also works without graphics. The language is detected from the files; chan
   tools and language servers run code from it. **File → Trust This Project…** does it later.
 - **The project tree** follows the editor (File → Settings… turns that off) and shows the changes of Git in colour. Ctrl+C, Ctrl+X and Ctrl+V copy
   and move files; right click → Move… Packages, imports and includes of Java, Python, JavaScript, TypeScript, C and C++ are corrected.
+- **File → Add Folder to the Window…** shows and searches more folders. Builds, tests and commits belong to the main folder; right click on another
+  folder → **Make It the Main Folder**.
 - Sources are in `src/main/java`, `src/` or the project folder itself. All `*.jar` files in the project folder and in `lib/` are on the classpath.
 - Lombok works when its jar is on the classpath; completion knows the generated methods. Other annotation processors are not run.
 - Maven, Gradle, CMake and Makefile are detected. Ctrl+F9 builds with them.
@@ -107,6 +109,7 @@ Ctrl+Alt+L aligns the code; Ctrl+Alt+M turns the selected lines into a procedure
 
 - F5 runs the current file, F6 lets you choose, Ctrl+F2 stops. Type in the **Run** window to send input; Ctrl+D ends it.
 - **Ctrl+Alt+R** runs the tests; ▶ next to a test runs only that one. In the **Tests** window (Alt+8) F repeats the failed ones and H shows earlier runs.
+- **Run → Run Tests on Save** runs the failed tests and those of the saved file. The window opens only when one fails.
 - **Run → Run with Coverage**: Java, Python, C, C++ and Rust. **Run → Profile**: Python, Java, C, C++ and Rust.
 - **Run → Input/Output Tests…** compares the output of a program with files: `NN.in` is the input, `NN.out` the expected answer.
 
@@ -117,6 +120,9 @@ Click left of a line number or press Ctrl+F8 to set a breakpoint, then Shift+F9 
 - F8 steps over, F7 into, Shift+F8 out, F9 continues, Alt+F9 runs to the caret, Alt+F8 evaluates an expression.
 - The **Debug** window (Alt+5) has the call stack, variables, watches and the console; Tab switches between them, F2 changes a value.
 - **One test**: put the caret into it and press Shift+F9, or press D in the **Tests** window.
+- **Run → Attach to Process…** debugs a program that is running already; Ctrl+F2 disconnects and the program goes on. Java needs
+  `-agentlib:jdwp=transport=dt_socket,server=y,suspend=n,address=5005`, Python needs gdb and Linux.
+- **Java**: Ctrl+F9 puts changed methods into the program you are debugging.
 - Breakpoints can have conditions. The program also stops at unhandled exceptions, and for Java at changes of a field (**Run → Field Watchpoints (Java)…**).
 
 ## Containers and servers
@@ -129,10 +135,11 @@ Click left of a line number or press Ctrl+F8 to set a breakpoint, then Shift+F9 
 - the **Dockerfile** of the project, or any **image**.
 
 The IDE asks before it starts the container of a project you have just opened, and stops it when you leave. Debugging C, C++, Rust, Go and
-assembly needs gdb in the container; the IDE offers to install it. The checks while you type work on your computer. Java is compiled by the IDE, so the version in **Project SDK** must not be newer than the one in the container.
+assembly needs gdb in the container; the IDE offers to install it. The checks while you type work on your computer. Java is compiled by the IDE
+for the version that the container or server has; preview features need the same version in **Project SDK**.
 
 **File → Open Remote Project (SSH)…** mounts a folder of a server with `sshfs`. Programs are built, tested and run on the server; the terminal opens there too. The debugger works there too;
-C, C++, Rust, Go and assembly need gdb on the server, otherwise the IDE offers to debug on your computer. Log in without a password first (`ssh-copy-id`). The version in **Project SDK** must not be newer than the Java of the server.
+C, C++, Rust, Go and assembly need gdb on the server, otherwise the IDE offers to debug on your computer. Log in without a password first (`ssh-copy-id`).
 
 **The IDE itself on a server.** Copied text reaches the clipboard of your computer if the terminal supports OSC 52 (kitty, WezTerm, Windows Terminal;
 iTerm2 after you allow it). tmux has to be 3.2 or newer. Paste with the shortcut of the terminal, usually Ctrl+Shift+V.
@@ -142,6 +149,7 @@ iTerm2 after you allow it). tmux has to be 3.2 or newer. Paste with the shortcut
 - **Ctrl+K** opens the commit window: choose files or single changes, write the message, Alt+P commits and pushes. Alt+Shift+K pushes, Ctrl+T pulls.
 - The **Git** window (Alt+9) lists the changes: Space marks, Enter shows the difference. Changed lines are marked next to the line numbers.
 - Branches, stash, blame (**Git → Annotate with Git Blame**), the log of all branches with cherry-pick and revert, and **Interactive Rebase…**
+- **Worktrees…** checks out another branch in its own folder. **Find the Commit with the Mistake (Bisect)…** asks you, or a command, about old versions.
 - Merge conflicts open in three columns: ←/→ take a side, b takes both.
 - **Pull Requests (GitHub)…** needs the program `gh`: read, comment, check out and approve.
 
@@ -157,7 +165,10 @@ iTerm2 after you allow it). tmux has to be 3.2 or newer. Paste with the shortcut
 
 - **Terminal**: Alt+F12 or Alt+T.
 - **HTTP client**: write `GET https://…` in a `.http` file and press F5. Variables like `{{host}}` come from `http-client.env.json`.
-- **Databases**: SQLite, PostgreSQL (through `psql`), MySQL and MariaDB (through `mysql`). In a `.sql` file F5 runs the statement under the caret.
+- **Jupyter notebooks** (Python): every cell begins with `# %%`, text with `# %% [markdown]`. F5 runs the cell, Shift+Enter also goes to the next one, Ctrl+F2 stops it.
+  Click a result to see all of it. Jupyter is not needed; of its commands `!…`, `%pip`, `%cd`, `%time` and `%%bash` work.
+- **Databases**: SQLite, PostgreSQL (through `psql`), MySQL and MariaDB (through `mysql`). In a `.sql` file F5 runs the statement under the caret;
+  tables and columns are suggested while you type.
 - **Build → Add Library from Maven Central…**, **Build → Maven / Gradle Tasks…**
 - Pictures open in kitty, Ghostty, WezTerm and iTerm2.
 
