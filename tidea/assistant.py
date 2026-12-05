@@ -3,12 +3,12 @@ import os
 import shlex
 import subprocess
 
-from . import textfile, updater
+from . import assistants, textfile, updater
 from .util import rel
 from .widgets import ConfirmDialog, ListItem, ListPopup
 
-AI_TABS = ('Claude', 'OpenCode')
-AI_CHOICES = {'claude': ('Claude',), 'opencode': ('OpenCode',), 'both': AI_TABS}
+assistants.load()
+AI_TABS = assistants.NAMES          # the tool windows of all assistants (see assistants.py)
 
 
 def ai_text(text, name):
@@ -24,7 +24,7 @@ class AssistantMixin:
     # ================================================================ which assistant
     def ai_tabs(self):
         """Tool windows of the assistants chosen in Settings."""
-        return AI_CHOICES.get(updater.settings().get('assistant'), AI_CHOICES['claude'])
+        return assistants.chosen(updater.settings())
 
     def ai_name(self):
         """The assistant that actions like "Ask Claude" use: the one in the tool window, else the last one used."""
@@ -36,25 +36,31 @@ class AssistantMixin:
         if self.bottom_tab in AI_TABS:
             self.bottom_tab = self.ai_name()
 
+    def edit_assistants(self):
+        """assistants.json: more assistants (any program that answers a prompt); they are there after it is saved."""
+        from .cliassistant import config_path
+        path = config_path()
+        if not os.path.exists(path):
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, 'w', encoding='utf-8') as f:
+                f.write(assistants.EXAMPLE)
+        self.open_file(path)
+        self.status('Each entry is an assistant: "command" answers a prompt ({prompt}); save, then choose it in Settings')
+
     def ai(self, text, name=None):
         return ai_text(text, name or self.ai_name())
 
     def ai_oneshot(self, prompt, on_done, timeout=240):
         """One question without a chat; on_done(text, error) runs on the interface thread."""
-        if self.ai_name() == 'OpenCode':
-            from .opencode import oneshot
-        else:
-            from .claude import oneshot
-        oneshot(prompt, self.project.root, lambda t, e: self.post(lambda: on_done(t, e)), timeout=timeout)
+        chat = assistants.by_name(self.ai_name())
+        chat.ask_once(prompt, self.project.root, lambda t, e: self.post(lambda: on_done(t, e)), timeout=timeout)
 
     # ================================================================ Claude
     def claude_chat(self):
         """The chat of the current assistant."""
         name = self.ai_name()
         if name not in self.ai_chats:
-            from .claude import ClaudeChat
-            from .opencode import OpenCodeChat
-            self.ai_chats[name] = (OpenCodeChat if name == 'OpenCode' else ClaudeChat)(self)
+            self.ai_chats[name] = assistants.by_name(name)(self)
         return self.ai_chats[name]
 
     def claude_context_label(self):
@@ -367,3 +373,16 @@ class AssistantMixin:
                 self.close_tab(self.buffers.index(b), force=True)
         self.claude_project_changed()
         self.status(self.ai('Reverted Claude\'s change in %s', name) % rel(path, self.project.root))
+
+
+class AssistantFileMixin:
+    """assistants.json is read again when it is saved (this comes before the saving of the IDE in the order of classes)."""
+
+    def save_buffer(self, b, overwrite=False, ask=True):
+        ok = super().save_buffer(b, overwrite, ask)
+        from .cliassistant import config_path
+        if ok and b.path == os.path.realpath(config_path()):
+            found = assistants.reload()
+            self.ai_tab_check()
+            self.status('AI assistants: %s' % ', '.join(assistants.NAMES) if found or assistants.NAMES else 'No assistants in the file')
+        return ok

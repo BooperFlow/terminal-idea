@@ -67,7 +67,19 @@ def main():
     parser.add_argument('--install-languages', metavar='LIST', help='install compilers and runtimes, e.g. java,python,cpp,asm,rust,go,javascript,kotlin')
     parser.add_argument('--force', action='store_true', help=argparse.SUPPRESS)      # install even what is there (tests)
     parser.add_argument('--wait', action='store_true', help=argparse.SUPPRESS)       # keep the window open after an error (setup)
-    args = parser.parse_args()
+    parser.add_argument('--no-session', action='store_true', help='over SSH too, end with the terminal (no session that survives a dropped connection)')
+    parser.add_argument('--session', action='store_true', help='run in a session that survives a closed terminal, also without SSH')
+    parser.add_argument('--sessions', action='store_true', help='list the sessions that run in the background')
+    parser.add_argument('--session-serve', nargs=4, help=argparse.SUPPRESS)
+    args, rest = parser.parse_known_args()
+    if args.session_serve:
+        from .session import serve_main
+        return serve_main(*args.session_serve, ide_args=[a for a in [args.path] + rest if a])
+    if rest:
+        parser.error('unrecognized arguments: %s' % ' '.join(rest))
+    if args.sessions:
+        from .session import list_sessions
+        return list_sessions()
     if args.install_languages:
         from .toolchains import main as install_languages
         return install_languages(args.install_languages, args.force, args.wait)
@@ -84,6 +96,15 @@ def main():
     if not sys.stdin.isatty() or not sys.stdout.isatty():
         print('tidea: must be run in an interactive terminal', file=sys.stderr)
         return 2
+    from . import session
+    if session.wanted(args):
+        try:
+            done = session.run(path, [path] if path else [])
+        except OSError as e:
+            print('tidea: no session (%s); the IDE ends with this terminal' % e, file=sys.stderr)
+            done = None
+        if done is not None:
+            return done
     if os.name != 'nt':
         try:
             locale.setlocale(locale.LC_ALL, '')

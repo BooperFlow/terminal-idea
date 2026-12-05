@@ -1,5 +1,7 @@
-"""Several folders in one window: the first one is the main folder (builds, tests, Git), the others are shown and searched with it."""
+"""Several folders in one window: the first one is the main folder; the others are shown and searched with it, their files are built
+and tested in their own folder, and Git works in the repository of the file that is open."""
 import os
+from contextlib import contextmanager
 
 from .git import Git
 from .languages import lang_of
@@ -60,13 +62,36 @@ class FoldersMixin:
         if then:
             self.post(then)
 
+    # ================================================================ builds and tests of the other folders
+    def folder_of(self, path):
+        p = self.project
+        return next((f for f in p.folders if path and inside(path, f)), None) if p else None
+
+    def folder_project(self, folder):
+        from .project import Project
+        cache = self.__dict__.setdefault('folder_projects', {})
+        if folder not in cache:
+            cache[folder] = Project(folder)
+        return cache[folder]
+
+    @contextmanager
+    def in_folder(self, folder):
+        """For a moment the folder is the project: commands are made for it and run in it."""
+        main = self.project
+        self.project = self.folder_project(folder)
+        self.project.folders = []
+        try:
+            yield
+        finally:
+            self.project = main
+
     def needs_main(self, again):
         """The current file belongs to another folder and can only be run from there: ask. True when again() is called later."""
         path = self.buf.path if self.buf else None
         folder = next((f for f in self.project.folders if path and inside(path, f)), None) if self.project else None
         if not folder:
             return False
-        self.popups.append(ConfirmDialog('Main folder', '%s belongs to %s. Builds and tests run in the main folder.' % (os.path.basename(path), os.path.basename(folder)),
+        self.popups.append(ConfirmDialog('Main folder', '%s belongs to %s. Java and Kotlin are built and run in the main folder.' % (os.path.basename(path), os.path.basename(folder)),
                                          [('Make It the Main Folder', lambda: self.make_main(folder, again)), ('Cancel', None)]))
         return True
 
@@ -78,9 +103,62 @@ class FoldersMixin:
         return super().action_run(debug)
 
     def run_tests(self, selector=None, lang=None, debug=False):
+        from . import buildsys
+        folder = self.folder_of(self.buf.path if self.buf else None)
+        if folder and not debug and buildsys.detect_tests(self.folder_project(folder), lang or self.buf.lang) not in (None, 'junit'):
+            self._tests_folder = folder
+            with self.in_folder(folder):
+                return super().run_tests(selector, lang, debug)
         if self.needs_main(lambda: self.run_tests(selector, lang, debug)):
             return None
+        self._tests_folder = None
         return super().run_tests(selector, lang, debug)
+
+    def tests_done(self, rc, output, ms, report_paths):
+        folder = getattr(self, '_tests_folder', None)
+        if folder and self.project and folder in self.project.folders:
+            with self.in_folder(folder):                # the results lead to the files of that folder
+                return super().tests_done(rc, output, ms, report_paths)
+        return super().tests_done(rc, output, ms, report_paths)
+
+    def action_build(self, then=None):
+        from . import buildsys
+        b = self.buf
+        folder = self.folder_of(b.path if b else None)
+        if folder and then is None and not (self.debug and self.debug.active):
+            if buildsys.detect(folder) or b.lang in ('rust', 'go', 'c', 'cpp', 'javascript', 'typescript'):
+                with self.in_folder(folder):
+                    return super().action_build(then)
+            if self.needs_main(lambda: self.action_build(then)):
+                return None
+        return super().action_build(then)
+
+    # ================================================================ Git of the folder of the open file
+    def git_follow(self):
+        """Commits, history, the Git window and the branch are those of the repository of the current file."""
+        p = self.project
+        g = getattr(self, 'git', None)
+        if not p or g is None:
+            return
+        gits = self.__dict__.setdefault('folder_gits', {})
+        if g not in gits.values():
+            self.main_git = g                           # made again when the project (re)starts
+        main = getattr(self, 'main_git', g)
+        folder = self.folder_of(self.buf.path if self.buf else None)
+        want = main
+        if folder:
+            fg = gits.get(folder)
+            if fg is None:
+                fg = gits[folder] = Git(folder)
+            if fg.available and fg.root != (main.root if main else None):
+                want = fg
+        if want is not g:
+            self.git = want
+            self.vcs_stamp = getattr(self, 'vcs_stamp', 0) + 1
+            self.git_branch = self.read_git_branch()
+            if self.bottom_visible and self.bottom_tab == 'Git':
+                self.git_refresh()
+            self.status('Git: the repository of %s' % os.path.basename(want.root or ''))
 
     # ================================================================ Git of the other folders
     def folder_git(self, path):

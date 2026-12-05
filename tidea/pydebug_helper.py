@@ -21,6 +21,106 @@ _repr.maxlist = _repr.maxtuple = _repr.maxdict = _repr.maxset = 12
 SCALARS = (int, float, complex, bool, str, bytes, type(None))
 
 
+
+# ---------------------------------------------------------------- new code in the running program
+def _codes(code, out):
+    """Every function in a compiled module by its qualified name (lambdas and comprehensions have no name to match)."""
+    for c in code.co_consts:
+        if hasattr(c, 'co_code'):
+            name = getattr(c, 'co_qualname', c.co_name)
+            if not name.endswith(('<lambda>', '>')) and '<' not in name.rsplit('.', 1)[-1]:
+                out[name] = c
+            _codes(c, out)
+    return out
+
+
+SCRIPTS = []          # the namespaces of scripts the helper runs: they are no module in sys.modules
+
+
+def _functions(names, path):
+    """The functions of a module (its namespace) and of its classes: {qualified name: [function]} (a function may be found more than once)."""
+    found = {}
+    modname = names.get('__name__')
+
+    def add(f):
+        f = getattr(f, '__func__', f)
+        code = getattr(f, '__code__', None)
+        if code is not None and os.path.abspath(code.co_filename) == path:
+            found.setdefault(f.__qualname__, [])
+            if f not in found[f.__qualname__]:
+                found[f.__qualname__].append(f)
+
+    def visit_class(cls, seen):
+        if cls in seen:
+            return
+        seen.add(cls)
+        for v in list(vars(cls).values()):
+            if isinstance(v, property):
+                for g in (v.fget, v.fset, v.fdel):
+                    if g:
+                        add(g)
+            elif isinstance(v, type) and v.__module__ == modname:
+                visit_class(v, seen)
+            elif callable(v) or isinstance(v, (staticmethod, classmethod)):
+                add(v)
+    seen = set()
+    for v in list(names.values()):
+        if isinstance(v, type) and v.__module__ == modname:
+            visit_class(v, seen)
+        elif callable(v):
+            add(v)
+    return found
+
+
+def reload_code(paths):
+    """The changed functions of these files get their new code; new functions and classes are added. -> [[file, changed, added, kept]]
+    Calls that have begun end with the old code; the code at the top of a module is not run again."""
+    import ast
+    import linecache
+    rows = []
+    for path in paths:
+        path = os.path.abspath(path)
+        spaces = [vars(m) for m in list(sys.modules.values()) if os.path.abspath(getattr(m, '__file__', None) or '') == path]
+        spaces += [ns for ns in SCRIPTS if os.path.abspath(ns.get('__file__') or '') == path and not any(ns is s for s in spaces)]
+        if not spaces:
+            continue
+        with open(path, 'rb') as f:
+            source = f.read()
+        tree = ast.parse(source, path)
+        new = _codes(compile(tree, path, 'exec'), {})
+        linecache.checkcache(path)
+        changed, added, kept = 0, [], []
+        for names in spaces:
+            for qualname, funcs in _functions(names, path).items():
+                code = new.get(qualname)
+                if code is None:
+                    continue
+                for f in funcs:
+                    if f.__code__.co_code == code.co_code and f.__code__.co_consts == code.co_consts and f.__code__.co_firstlineno == code.co_firstlineno:
+                        continue
+                    if f.__code__.co_freevars != code.co_freevars:
+                        kept.append(qualname)          # other variables of the enclosing function: only a restart gives it the new code
+                        continue
+                    f.__code__ = code
+                    changed += 1
+            # new functions and classes at the top of the module
+            for node in tree.body:
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and node.name not in names:
+                    exec(compile(ast.Module([node], []), path, 'exec'), names)
+                    added.append(node.name)
+                elif isinstance(node, ast.ClassDef) and isinstance(names.get(node.name), type):
+                    cls = names[node.name]
+                    for item in node.body:
+                        if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)) and item.name not in vars(cls):
+                            ns = {}
+                            exec(compile(ast.Module([item], []), path, 'exec'), names, ns)
+                            fn = ns[item.name]
+                            fn.__qualname__ = '%s.%s' % (cls.__qualname__, item.name)
+                            setattr(cls, item.name, fn)
+                            added.append('%s.%s' % (node.name, item.name))
+        rows.append([path, changed, added, sorted(set(kept))])
+    return rows
+
 class Debugger(bdb.Bdb):
     def __init__(self, cin, cout):
         super().__init__()
@@ -56,6 +156,11 @@ class Debugger(bdb.Bdb):
             cmd = req.get('cmd')
             if cmd in ('bp', 'bpdel', 'excbp'):           # allowed while running
                 self.reply(req, self.breakpoint_cmd(req))
+            elif cmd == 'reload':                          # new code, also while it runs
+                try:
+                    self.reply(req, reload_code(req.get('paths') or []))
+                except Exception as e:  # noqa: BLE001 - a syntax error, for example
+                    self.reply(req, error='%s: %s' % (type(e).__name__, e))
             elif cmd == 'run':
                 self.reply(req, [])
                 self.started.set()
@@ -99,7 +204,31 @@ class Debugger(bdb.Bdb):
             return []
         self.set_break(path, line, cond=req.get('cond') or None)
         self.send({'event': 'bpstate', 'path': path, 'line': line, 'state': 'verified'})
+        self.retrace()
         return []
+
+    def retrace(self):
+        """bdb stops tracing when it goes on without breakpoints: a new one turns it on again in every thread of the program."""
+        if not getattr(self, 'trace_off', False):
+            return
+        self.trace_off = False
+
+        def wake(frame, event, arg):
+            sys.settrace(self.trace_dispatch)            # calls made from now on in this thread
+            frame.f_trace = self.trace_dispatch
+            return self.trace_dispatch(frame, event, arg)
+        threading.settrace(self.trace_dispatch)
+        if hasattr(threading, 'settrace_all_threads'):          # Python 3.12+: a frame alone is not traced without it
+            threading.settrace_all_threads(self.trace_dispatch)
+            sys.settrace(None)                                 # but not this thread of the helper
+        me = threading.get_ident()
+        for ident, frame in sys._current_frames().items():
+            if ident == me:
+                continue
+            while frame:
+                if not self._is_internal(frame) and frame.f_trace is None:
+                    frame.f_trace = wake
+                frame = frame.f_back
 
     # ---------------------------------------------------------------- stopping
     def user_line(self, frame):
@@ -121,10 +250,12 @@ class Debugger(bdb.Bdb):
         pass
 
     def set_continue(self):
-        if self.exc_names:          # keep tracing so raised exceptions of the chosen classes stop the program
+        if self.exc_names or not hasattr(threading, 'settrace_all_threads'):
+            # keep tracing: raised exceptions of the chosen classes stop the program, and older Pythons cannot turn it on again from here
             self._set_stopinfo(self.botframe, None, -1)
         else:
             super().set_continue()
+            self.trace_off = not self.breaks          # bdb has stopped tracing: a new breakpoint turns it on again
 
     def dispatch_exception(self, frame, arg):
         if self.exc_names and not self._is_internal(frame):
@@ -182,11 +313,33 @@ class Debugger(bdb.Bdb):
                     return
                 if cmd == 'stop':
                     self.reply(req, [])
+                    self.stopped_by_ide = True
                     self.set_quit()
                     return
+                if cmd == 'restart':
+                    line = self.restart(frame, int(req.get('frame', 0)))
+                    self.reply(req, [])
+                    self.line_of[id(frame)] = line
+                    self.send({'event': 'suspended', 'reason': 'step', 'path': self.canonic(frame.f_code.co_filename), 'line': line, 'desc': ''})
+                    continue
                 self.reply(req, self.query(req))
             except Exception as e:  # noqa: BLE001 - report evaluation errors to the IDE
                 self.reply(req, error='%s: %s' % (type(e).__name__, e))
+
+    def restart(self, frame, index):
+        """Go back to the first line of the function (Python can only jump inside the frame that is running; the variables keep their values)."""
+        top = self.stack[0] if self.stack else frame
+        if index != 0 or top is not frame:
+            raise ValueError('in Python only the function that is running can start again')
+        code = frame.f_code
+        if code.co_name == '<module>':
+            raise ValueError('a module cannot start again')
+        import dis
+        lines = sorted({ln for _, ln in dis.findlinestarts(code) if ln and ln > code.co_firstlineno})
+        if not lines:
+            raise ValueError('the function has no lines')
+        frame.f_lineno = lines[0]
+        return lines[0]
 
     # ---------------------------------------------------------------- inspection
     def query(self, req):
@@ -203,7 +356,7 @@ class Debugger(bdb.Bdb):
             names = f.f_locals
             rows = []
             for k, v in list(names.items()):
-                if k.startswith('__') or type(v).__name__ in ('module', 'function', 'builtin_function_or_method', 'type') and f.f_code.co_name == '<module>':
+                if f.f_code.co_name == '<module>' and k in ('In', 'Out', 'display', '_') or k.startswith('__') or type(v).__name__ in ('module', 'function', 'builtin_function_or_method', 'type') and f.f_code.co_name == '<module>':
                     continue
                 rows.append(self.var(k, v))
             return rows
@@ -361,6 +514,7 @@ def main():
     with open(script, 'rb') as f:
         code = compile(f.read(), script, 'exec')
     glb = {'__name__': '__main__', '__file__': script, '__builtins__': __builtins__}
+    SCRIPTS.append(glb)
     code_rc = 0
     try:
         dbg.run(code, glb)

@@ -173,6 +173,7 @@ public class IdeaDebugger {
             case "DETACH" -> { try { vm.dispose(); } catch (Exception e) { /* already gone */ } }
             case "EXCCLASS" -> exceptionClass(p[2]);
             case "FIELDWATCH" -> fieldWatch(p[2], p[3]);
+            case "RESTART" -> restartFrame(thread(p[2]), Integer.parseInt(p[3]));
             case "SETVAR" -> setVariable(thread(p[2]), Integer.parseInt(p[3]), p[4], p[5]);
             case "STOP" -> { try { vm.exit(1); } catch (Exception e) { /* already gone */ } }
             case "QUIT" -> { try { vm.dispose(); } catch (Exception e) { /* ignore */ } }
@@ -433,6 +434,26 @@ public class IdeaDebugger {
         vm.resume();
     }
 
+    /** The frame and those it called are dropped; the call is made again and the program stops at the start of the method. */
+    static void restartFrame(ThreadReference t, int index) throws Exception {
+        if (!vm.canPopFrames()) throw new IllegalStateException("this Java cannot drop frames");
+        List<StackFrame> frames = t.frames();
+        if (index < 0 || index + 1 >= frames.size()) throw new IllegalStateException("the first method of a thread cannot be started again");
+        Method m = frames.get(index).location().method();
+        if (m.isNative() || frames.get(index + 1).location().method().isNative())
+            throw new IllegalStateException("a method called from native code cannot be started again");
+        t.popFrames(frames.get(index));
+        EventRequestManager erm = vm.eventRequestManager();
+        for (StepRequest r : new ArrayList<>(erm.stepRequests())) erm.deleteEventRequest(r);
+        MethodEntryRequest r = erm.createMethodEntryRequest();
+        r.addThreadFilter(t);
+        r.addClassFilter(m.declaringType());
+        r.setSuspendPolicy(EventRequest.SUSPEND_ALL);
+        r.putProperty("restart", m);
+        r.enable();
+        resume();
+    }
+
     static void step(long threadId, String kind) {
         ThreadReference t = thread(String.valueOf(threadId));
         EventRequestManager m = vm.eventRequestManager();
@@ -580,6 +601,12 @@ public class IdeaDebugger {
                         Value old = mw.valueCurrent(), nv = mw.valueToBe();
                         suspended(mw.thread(), "breakpoint", mw.location(), mw.field().name() + " changes: " +
                                 (old == null ? "null" : old.toString()) + " → " + (nv == null ? "null" : nv.toString()));
+                    } else if (e instanceof MethodEntryEvent ment && ment.request().getProperty("restart") != null) {
+                        if (!ment.method().equals(ment.request().getProperty("restart"))) continue;
+                        vm.eventRequestManager().deleteEventRequest(ment.request());
+                        resume = false;
+                        currentThread = ment.thread();
+                        suspended(ment.thread(), "step", ment.location(), "");
                     } else if (e instanceof MethodExitEvent me) {
                         karelEvent(me);
                     } else if (e instanceof VMDeathEvent || e instanceof VMDisconnectEvent) {

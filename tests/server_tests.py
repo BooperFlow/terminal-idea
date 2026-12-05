@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Real servers: OpenSSH with sshfs, PostgreSQL, MySQL or MariaDB. They run as the current user on free ports and end with the test.
+"""Real servers: OpenSSH with sshfs, PostgreSQL, MySQL or MariaDB, a Kubernetes cluster of kind. They run as the current user on free ports and end with the test.
 What is not installed is skipped; with TIDEA_NEED_SERVERS=1 (CI) that is a failure.
 Run: python3 tests/server_tests.py"""
 import getpass
@@ -222,6 +222,41 @@ def ssh_tests():
                 return True
             return False
         check('OpenSSH: Stop ends it there', pump(a, gone, 15))
+        server.write('app.log', b'first line\n')
+        a.open_file(os.path.join(mount, 'app.log'))
+        a.toggle_follow()
+        log = a.buf
+
+        def follow_wait(cond, secs=20):
+            end = time.time() + secs
+            while time.time() < end:
+                a.process_queue()
+                a._big_tick = 0
+                a.periodic()
+                if cond():
+                    return True
+                time.sleep(0.1)
+            return False
+        check('OpenSSH: a log on the server is followed', getattr(log, 'stream', None) and follow_wait(lambda: log.lines[0] == 'first line'),
+              (a.status_text, [log.lines[i] for i in range(len(log.lines))]))
+        with open(server.path('app.log'), 'ab') as f:
+            f.write(b'2026-12-05 ERROR added on the server\n')
+        check('OpenSSH: what is added there is shown at once', follow_wait(lambda: len(log.lines) == 3 and 'added on the server' in log.lines[1], 10) and log.row == 2,
+              [log.lines[i] for i in range(len(log.lines))])
+        a.close_tab(a.buffers.index(log))
+        from tidea.javatools import java_bin, javac_cmd
+        if java_bin() and shutil.which('jcmd'):
+            server.write('Wait.java', b'public class Wait { public static void main(String[] a) throws Exception { System.out.println("up"); Thread.sleep(300000); } }\n')
+            subprocess.run(javac_cmd() + ['-d', server.path('wcls'), server.path('Wait.java')], check=True)
+            jproc = subprocess.Popen([java_bin(), '-cp', server.path('wcls'), 'Wait'], stdout=subprocess.PIPE, stdin=subprocess.DEVNULL)
+            try:
+                jproc.stdout.readline()
+                a.java_monitor(jproc.pid, 'Thread.print -l', 'threads')
+                check('OpenSSH: the threads of a Java program on the server', pump(a, lambda: 'no deadlock' in a.status_text or 'did not' in a.status_text, 40) and
+                      'no deadlock' in a.status_text and '"main"' in a.buf.lines[3] + ''.join(a.buf.lines[i] for i in range(min(60, len(a.buf.lines)))), a.status_text)
+                a.close_tab(a.cur)
+            finally:
+                jproc.kill()
         remote = Dir()
         remote.root = mount
         debug_in_container(a, remote, text)
@@ -257,9 +292,86 @@ def ssh_tests():
         os.environ['PATH'] = old
 
 
+# ================================================================ Kubernetes (a kind cluster in Docker)
+POD = """apiVersion: v1
+kind: Pod
+metadata:
+  name: tidea-node
+spec:
+  containers:
+  - name: app
+    image: node:22-alpine
+    command: ["sh", "-c", "echo pod-started; exec node --inspect=0.0.0.0:9229 -e 'let n = 0; setInterval(() => { n++; console.log(\\"tick\\", n) }, 1000)'"]
+"""
+
+
+def kubernetes_tests():
+    kind, kubectl, docker = shutil.which('kind'), shutil.which('kubectl'), shutil.which('docker')
+    if not (kind and kubectl and docker):
+        return missing('kind, kubectl and Docker')
+    cluster = 'tidea-test'
+    r = subprocess.run([kind, 'create', 'cluster', '--name', cluster, '--wait', '180s'], capture_output=True, text=True)
+    if r.returncode:
+        return check('Kubernetes: the cluster starts', False, r.stderr[-1500:])
+    d = Dir()
+    a = make_app(d.root)
+
+    def wait_ui(cond, secs=60):
+        end = time.time() + secs
+        while time.time() < end:
+            a.process_queue()
+            a._big_tick = a._cw_time = 0
+            a.periodic()
+            a.draw()
+            if cond():
+                return True
+            time.sleep(0.2)
+        return False
+
+    def row(name):
+        for i, (_, t) in enumerate(a.lists.get('Containers', [])):
+            if t and t.get('name') == name:
+                a.list_sel['Containers'] = i
+                return t
+        return None
+    try:
+        d.write('pod.yaml', POD.encode())
+        r = subprocess.run([kubectl, 'apply', '-f', d.path('pod.yaml')], capture_output=True, text=True)
+        ready = subprocess.run([kubectl, 'wait', '--for=condition=Ready', 'pod/tidea-node', '--timeout=240s'], capture_output=True, text=True)
+        check('Kubernetes: the pod starts', r.returncode == 0 and ready.returncode == 0, (r.stderr, ready.stderr,
+              subprocess.run([kubectl, 'describe', 'pod', 'tidea-node'], capture_output=True, text=True).stdout[-1200:]))
+        a.toggle_containers()
+        check('Kubernetes: the pod is listed', wait_ui(lambda: row('tidea-node') and row('tidea-node')['state'] == 'running'), editor_tests.screen_text(a)[-1500:])
+        a.cw_logs(row('tidea-node'))
+        b = a.buf
+        check('Kubernetes: its logs', wait_ui(lambda: len(b.lines) > 2 and b.lines[0] == 'pod-started' and 'tick' in b.lines[len(b.lines) - 2]),
+              [b.lines[i] for i in range(len(b.lines))])
+        a.close_tab(a.cur)
+        a.cw_terminal(row('tidea-node'))
+        term = a.terminal
+        time.sleep(1)
+        term.write('echo in-pod-$((6*7))\r')
+        check('Kubernetes: a terminal in the pod', wait_ui(lambda: any('in-pod-42' in ''.join(ch[0] for ch in line) for line in term.emu.lines), 30),
+              [''.join(ch[0] for ch in line) for line in term.emu.lines][-5:])
+        a.close_all_terminals()
+        d.write('tick.js', b'// stand-in\n')
+        a.cw_attach(row('tidea-node'), 'javascript', 9229)
+        check('Kubernetes: the debugger connects through port forwarding', wait_ui(lambda: a.debug and a.debug.active and getattr(a.debug, 'state', '') != 'terminated', 60) and
+              'Cannot attach' not in a.status_text, (a.status_text, a.run_console.snapshot()[-5:]))
+        if a.debug and a.debug.active:
+            a.debug.stop()
+        a.cw_command(row('tidea-node'), 'remove')
+        check('Kubernetes: a pod is deleted', wait_ui(lambda: row('tidea-node') is None, 120), editor_tests.screen_text(a)[-800:])
+    finally:
+        a.stop_services()
+        for b in list(a.buffers):
+            a.close_tab(a.buffers.index(b), force=True)
+        subprocess.run([kind, 'delete', 'cluster', '--name', cluster], capture_output=True)
+
+
 def main():
     try:
-        for title, fn in (('PostgreSQL', postgres_tests), ('MySQL and MariaDB', mysql_tests), ('A project on a server', ssh_tests)):
+        for title, fn in (('PostgreSQL', postgres_tests), ('MySQL and MariaDB', mysql_tests), ('A project on a server', ssh_tests), ('Kubernetes', kubernetes_tests)):
             print(title, flush=True)
             fn()
     finally:

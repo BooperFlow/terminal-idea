@@ -19,7 +19,8 @@ from .panels import PanelsMixin
 from .fixes import FixesMixin
 from .running import RunningMixin
 from .vcs import VcsMixin
-from .assistant import AI_CHOICES, AI_TABS, AssistantMixin
+from .assistant import AI_TABS, AssistantMixin
+from . import assistants
 
 MAX_FILE = 8 * 1024 * 1024
 
@@ -160,10 +161,11 @@ class ActionsMixin(EditingMixin, PanelsMixin, FixesMixin, RunningMixin, VcsMixin
                   Field('Interface language:', choices=['auto (system)', 'English', 'Русский']),
                   Field(self.ai('Claude completions while typing (gray text, Tab accepts; uses your Claude plan):'), choices=['off', 'on']),
                   Field('Editor tab limit (older unmodified tabs close):', choices=['20', '10', '30', 'unlimited']),
-                  Field('AI assistant:', choices=['Claude Code', 'OpenCode', 'Claude Code + OpenCode']),
+                  Field('AI assistant:', choices=[label for label, _ in assistants.choices()]),
                   Field('The project tree follows the editor:', choices=['on', 'off'])]
         fields[12].choice = 0 if st.get('tree_follow', True) else 1
-        fields[11].choice = list(AI_CHOICES).index(st['assistant']) if st.get('assistant') in AI_CHOICES else 0
+        values = [v for _, v in assistants.choices()]
+        fields[11].choice = values.index(st['assistant']) if st.get('assistant') in values else (len(values) - 1 if st.get('assistant') == 'all' else 0)
         fields[9].choice = 1 if st.get('claude_completions') else 0
         fields[10].choice = {20: 0, 10: 1, 30: 2, 0: 3}.get(st.get('tab_limit', 20), 0)
         fields[8].choice = {'en': 1, 'ru': 2}.get(st.get('ui_lang', 'auto'), 0)
@@ -190,7 +192,7 @@ class ActionsMixin(EditingMixin, PanelsMixin, FixesMixin, RunningMixin, VcsMixin
             s2['update_mode'] = modes[['ask before installing', 'install automatically', 'do not check'].index(upd)]
             s2['theme'] = theme
             s2['claude_completions'] = ghost == 'on'
-            s2['assistant'] = list(AI_CHOICES)[['Claude Code', 'OpenCode', 'Claude Code + OpenCode'].index(assistant)]
+            s2['assistant'] = dict(assistants.choices())[assistant]
             s2['tree_follow'] = follow == 'on'
             s2['tab_limit'] = 0 if tabs == 'unlimited' else int(tabs)
             updater.save_settings(s2)
@@ -244,10 +246,10 @@ class ActionsMixin(EditingMixin, PanelsMixin, FixesMixin, RunningMixin, VcsMixin
         self.popups.append(ListPopup('Project SDK', items, pick, width=90))
 
     def restart_services(self):
-        keep_term = self.terminal
-        self.terminal = None
+        keep_term, keep_tabs = self.terminal, getattr(self, 'terminals', [])
+        self.terminal, self.terminals = None, []
         self.stop_services()
-        self.terminal = keep_term
+        self.terminal, self.terminals = keep_term, keep_tabs
         self.start_services()
 
     def start_services(self):
@@ -292,9 +294,7 @@ class ActionsMixin(EditingMixin, PanelsMixin, FixesMixin, RunningMixin, VcsMixin
             self.analyzer.stop()
         if self.intel:
             self.intel.close()
-        if self.terminal:
-            self.terminal.close()
-            self.terminal = None
+        self.close_all_terminals()
         self.analyzer = self.intel = None
 
     def shutdown(self):
@@ -534,8 +534,7 @@ class ActionsMixin(EditingMixin, PanelsMixin, FixesMixin, RunningMixin, VcsMixin
     def _load_buffer(self, path):
         try:
             if os.path.getsize(path) > MAX_FILE:
-                self.status('File is too large to open (> 8 MB)', error=True)
-                return None
+                return self.open_big(path)
             with open(path, 'rb') as f:
                 data = f.read()
         except OSError as e:
@@ -661,6 +660,8 @@ class ActionsMixin(EditingMixin, PanelsMixin, FixesMixin, RunningMixin, VcsMixin
                                              [('Save', save), ("Don't Save", discard), ('Cancel', None)]))
             return
         del self.buffers[i]
+        if hasattr(b, 'close'):
+            b.close()
         if self.cur >= len(self.buffers) or self.cur > i:
             self.cur -= 1
         self.cur = max(0, min(self.cur, len(self.buffers) - 1)) if self.buffers else -1
@@ -957,7 +958,7 @@ class ActionsMixin(EditingMixin, PanelsMixin, FixesMixin, RunningMixin, VcsMixin
             ('File', [('New Project…', '', self.new_project_dialog), ('New Java Class…', 'Alt+Insert', self.new_class_dialog),
                       ('New File…', '', self.new_file_dialog), ('New Package / Directory…', '', self.new_dir_dialog), None,
                       ('Open Project…', '', self.open_project_dialog), ('Clone Repository…', '', self.clone_dialog), ('Recent Projects…', '', self.recent_projects_popup), None,
-                      ('Settings…', 'Ctrl+Alt+S', self.settings_dialog),
+                      ('Settings…', 'Ctrl+Alt+S', self.settings_dialog), ('AI Assistants…', '', self.edit_assistants),
                       ('Local History…', 'Alt+Shift+H', self.local_history), ('Keymap…', '', self.keymap_dialog),
                       ('Project SDK (Java version)…', '', self.project_sdk_popup), None,
                       ('Save All', 'Ctrl+S', self.save_all), ('Reload from Disk', '', self.reload_from_disk),

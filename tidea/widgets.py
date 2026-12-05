@@ -134,6 +134,13 @@ class Popup:
     def mouse(self, app, y, x, bstate):
         return False
 
+    def hover_region(self, y, x):
+        """(row, x1, x2) of what the mouse is over and could be clicked, or None."""
+        for pos in getattr(self, 'btn_pos', None) or ():
+            if len(pos) == 4 and pos[0] == y and pos[1] <= x < pos[2]:
+                return pos[:3]
+        return None
+
     def close(self, app):
         self.done = True
 
@@ -308,6 +315,14 @@ class ListPopup(Popup):
             sy = ly + int(frac * (list_h - 1))
             app.put(sy, x + w - 1, '┃', t.attr('dim', 'popup_bg'))
         return cursor
+
+    def hover_region(self, y, x):
+        py, px, h, w = self.rect
+        ly = py + (3 if self.filterable else 1)
+        idx = self.top + (y - ly)
+        if ly <= y < py + h - 1 and px < x < px + w - 1 and 0 <= idx < len(self.view) and not self.view[idx].sep:
+            return y, px + 1, px + w - 1
+        return None
 
     def mouse(self, app, y, x, bstate):
         py, px, h, w = self.rect
@@ -751,6 +766,14 @@ class ConfirmDialog(Popup):
             bx += len(s) + 3
         return None
 
+    def hover_region(self, y, x):
+        py, px, h, w = self.rect
+        if y == py + h - 2:
+            for a, b in self.btn_pos:
+                if a <= x < b:
+                    return y, a, b
+        return None
+
     def mouse(self, app, y, x, bstate):
         py, px, h, w = self.rect
         if y == py + h - 2 and bstate & (curses.BUTTON1_PRESSED | curses.BUTTON1_CLICKED):
@@ -761,6 +784,12 @@ class ConfirmDialog(Popup):
 
 
 class ChecklistPopup(Popup):
+    def hover_region(self, y, x):
+        py, px, h, w = getattr(self, 'rect', (0, 0, 0, 0))
+        if py < y < py + h - 3 and px < x < px + w - 1 and y - py - 1 < len(self.items):
+            return y, px + 1, px + w - 1
+        return None
+
     def __init__(self, title, items, on_ok, checked=True):
         self.title, self.items, self.on_ok = title, items, on_ok
         self.checked = [checked] * len(items)
@@ -788,6 +817,7 @@ class ChecklistPopup(Popup):
         w = min(app.W - 4, max(56, max([swidth(s) for s in self.items] + [0]) + 12))
         h = min(app.H - 2, len(self.items) + 4)
         y, x = max(1, (app.H - h) // 3), (app.W - w) // 2
+        self.rect = (y, x, h, w)
         draw_box(app, y, x, h, w, self.title)
         top = max(0, self.sel - (h - 5))
         for i in range(h - 4):
@@ -882,6 +912,14 @@ class MenuPopup(Popup):
         for more, yy, mark in ((self.top > 0, y, '▲'), (self.top + h - 2 < len(items), y + h - 1, '▼')):
             if more:
                 app.put(yy, x + w // 2, ' %s ' % mark, t.attr('bright', 'popup_bg'))
+        return None
+
+    def hover_region(self, y, x):
+        py, px, h, w = self.rect
+        idx = y - py - 1 + self.top
+        if py < y < py + h - 1 and px < x < px + w - 1 and 0 <= idx < len(self.items) and self.items[idx] is not None:
+            self.sel = idx                                  # in a menu the mouse chooses, as the arrow keys do
+            return y, px + 1, px + w - 1
         return None
 
     def mouse(self, app, y, x, bstate):

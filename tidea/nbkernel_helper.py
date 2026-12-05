@@ -9,10 +9,12 @@ import importlib.machinery
 import io
 import json
 import os
+import queue
 import re
 import shlex
 import subprocess
 import sys
+import threading
 import time
 import traceback
 
@@ -41,12 +43,37 @@ class Stream(io.TextIOBase):
         return len(text)
 
 
+MESSAGES = None      # lines of the IDE, read by a thread: a cell can be interrupted while it runs, also on Windows
+
+
+def read_messages():
+    import _thread
+    for line in IN:
+        try:
+            m = json.loads(line)
+        except ValueError:
+            continue
+        if m.get('interrupt'):
+            _thread.interrupt_main()                # KeyboardInterrupt in the cell, as Ctrl+C would
+        else:
+            MESSAGES.put(m)
+    MESSAGES.put(None)
+
+
+def next_message():
+    while True:
+        try:
+            return MESSAGES.get(timeout=0.2)        # a timeout: the wait can be interrupted
+        except queue.Empty:
+            continue
+
+
 def ask(prompt=''):
     send('input', prompt=str(prompt))
-    line = IN.readline()
-    if not line:
+    m = next_message()
+    if m is None:
         raise EOFError
-    answer = json.loads(line).get('answer')
+    answer = m.get('answer')
     if answer is None:
         raise KeyboardInterrupt
     send('stream', name='stdout', text='%s%s\n' % (prompt, answer))
@@ -156,7 +183,48 @@ def run(code, name='<cell>'):
     return eval(compile(ast.Expression(last.value), name, 'eval'), NAMES) if last else None
 
 
-def cell(code):
+def run_debug(code, m):
+    """The cell under the debugger of the IDE: its lines are those of the notebook, so breakpoints and steps are shown there."""
+    import importlib.util
+    import linecache
+    import socket
+    path, first, text = m['path'], int(m['first']), m['text']
+    spec = importlib.util.spec_from_file_location('tidea_pydebug', m['helper'])
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    import bdb
+    bdb.Breakpoint.clearBreakpoints()               # bdb keeps them for every debugger of the process
+    sock = socket.create_connection(('127.0.0.1', int(m['debug'])), timeout=30)
+    sock.settimeout(None)
+    dbg = mod.Debugger(sock.makefile('r', encoding='utf-8'), sock.makefile('w', encoding='utf-8'))
+    linecache.cache[path] = (len(text), None, [line + '\n' for line in text.split('\n')], path)     # the notebook as the editor shows it
+    tree = ast.parse(code, path)
+    ast.increment_lineno(tree, first - 1)
+    last = tree.body and isinstance(tree.body[-1], ast.Expr) and not code.rstrip().endswith(';')
+    if last:
+        e = tree.body.pop()
+        tree.body.append(ast.copy_location(ast.Assign(targets=[ast.Name('__tidea_last__', ast.Store())], value=e.value), e))
+        ast.fix_missing_locations(tree)
+    dbg.send({'event': 'started'})
+    dbg.started.wait(30)
+    try:
+        dbg.run(compile(tree, path, 'exec'), NAMES)
+        if getattr(dbg, 'stopped_by_ide', False):
+            sys.stdout.write('(stopped in the debugger)\n')
+    finally:
+        dbg.clear_all_breaks()
+        bdb.Breakpoint.clearBreakpoints()
+        sys.settrace(None)
+        threading.settrace(None)
+        try:
+            dbg.send({'event': 'terminated', 'code': 0})
+        except (OSError, ValueError):
+            pass
+        sock.close()
+    return NAMES.pop('__tidea_last__', None) if last else None
+
+
+def cell(code, debug=None):
     now['n'] += 1
     n, name = now['n'], '<cell %d>' % now['n']
     NAMES['In'].append(code)
@@ -165,7 +233,7 @@ def cell(code):
     try:
         code = translate(code)
         linecache.cache[name] = (len(code), None, code.splitlines(True), name)
-        value = run(code, name)
+        value = run(code, name) if debug is None else run_debug(code, debug)
         if value is not None:
             NAMES['_'] = NAMES['Out'][n] = value
             send('result', data=data_of(value), n=n)
@@ -188,16 +256,18 @@ def main():
     sys.meta_path.append(Backend)
     os.environ['MPLBACKEND'] = 'module://tidea_matplotlib'
     sys.path[0] = ''
+    global MESSAGES
+    MESSAGES = queue.Queue()
+    threading.Thread(target=read_messages, daemon=True).start()
     while True:
         try:
-            line = IN.readline()
-            if not line:
+            m = next_message()
+            if m is None:
                 return
-            m = json.loads(line)
             if 'code' not in m:
                 continue
             now['id'] = m['id']
-            ok, n = cell(m['code'])
+            ok, n = cell(m['code'], m if m.get('debug') else None)
             send('done', ok=ok, n=n)
         except KeyboardInterrupt:       # between two cells
             continue

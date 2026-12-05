@@ -21,13 +21,13 @@ DARCULA = {
     'white': '#FFFFFF', 'black': '#000000', 'status_bg': '#3C3F41',
     'inlay_bg': '#3B3B3B', 'inlay_fg': '#8C8C8C', 'indent_guide': '#393B3C', 'sticky_bg': '#313335',
     'rb1': '#E8BA36', 'rb2': '#D670D6', 'rb3': '#57A8F5', 'cov_hit': '#4E8A4E', 'cov_miss': '#A04848',
-    'tip_bg': '#4B4D4D', 'bookmark': '#C8A65A',
+    'tip_bg': '#4B4D4D', 'bookmark': '#C8A65A', 'hover_bg': '#4A5157',
 }
 
 LIGHT = dict(DARCULA, **{
     'bg': '#FFFFFF', 'fg': '#080808',
     'gutter_bg': '#F5F5F5', 'line_no': '#ADADAD', 'line_no_cur': '#404040',
-    'cur_line': '#F5F8FE', 'selection': '#A6D2FF',
+    'cur_line': '#F5F8FE', 'selection': '#A6D2FF', 'hover_bg': '#E1E8F2',
     'panel_bg': '#F2F2F2', 'panel_fg': '#202020', 'panel_sel': '#D4E2FF', 'panel_sel_inactive': '#E4E4E4',
     'header_bg': '#E6E6E6', 'border': '#C9C9C9', 'dim': '#7A7A7A', 'bright': '#000000',
     'keyword': '#0033B3', 'string': '#067D17', 'number': '#1750EB', 'comment': '#8C8C8C',
@@ -51,7 +51,7 @@ LIGHT = dict(DARCULA, **{
 HIGH_CONTRAST = dict(DARCULA, **{
     'bg': '#000000', 'fg': '#FFFFFF',
     'gutter_bg': '#000000', 'line_no': '#C0C0C0', 'line_no_cur': '#FFFFFF',
-    'cur_line': '#1A1A1A', 'selection': '#1D5AFF',
+    'cur_line': '#1A1A1A', 'selection': '#1D5AFF', 'hover_bg': '#3A3A00',
     'panel_bg': '#000000', 'panel_fg': '#FFFFFF', 'panel_sel': '#1D5AFF', 'panel_sel_inactive': '#333333',
     'header_bg': '#202020', 'border': '#FFFFFF', 'dim': '#D0D0D0', 'bright': '#FFFFFF',
     'keyword': '#FFA500', 'string': '#7CFC00', 'number': '#66CCFF', 'comment': '#B0B0B0',
@@ -64,6 +64,7 @@ HIGH_CONTRAST = dict(DARCULA, **{
     'rb1': '#FFD700', 'rb2': '#FF80FF', 'rb3': '#66CCFF', 'cov_hit': '#00C000', 'cov_miss': '#FF4040', 'tip_bg': '#202020',
 })
 
+FALLBACK = {'hover_bg': 'panel_sel_inactive'}
 THEMES = {'Darcula': DARCULA, 'IntelliJ Light': LIGHT, 'High Contrast': HIGH_CONTRAST}
 
 _BASIC = [(0, 0, 0), (205, 0, 0), (0, 205, 0), (205, 205, 0), (0, 0, 238), (205, 0, 205), (0, 205, 205), (229, 229, 229)]
@@ -130,7 +131,7 @@ class Theme:
     def _rgb(self, name):
         h = self._hex.get(name)
         if h is None:
-            h = self.p.get(name, name)
+            h = self.p.get(name) or self.p.get(FALLBACK.get(name, ''), name)     # themes of users may not have the newer colours
             if not (isinstance(h, str) and h.startswith('#') and len(h) == 7):
                 h = '#A9B7C6'
             self._hex[name] = h = (int(h[1:3], 16), int(h[3:5], 16), int(h[5:7], 16))

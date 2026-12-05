@@ -11,62 +11,85 @@ import uuid
 
 from . import debugplace, textfile
 from .buffer import Buffer, _ids
+from .debugger import DebugError, PythonBackend
 from .languages import python_exe
 from .osdep import WINDOWS, kill_tree, popen_group_kwargs
 from .util import clip
-from .widgets import Field, InputDialog, TextViewer
+from .widgets import Field, InputDialog, ListItem, ListPopup, TextViewer
 
 HELPER = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'nbkernel_helper.py')
-MARK = re.compile(r'# %%(?: \[(markdown|raw)\])?\s*$')
+MARK = re.compile(r'# %%(?: \[(markdown|raw)\])?\s*$')          # of Python; mark_re() for the others
 MAGIC = re.compile(r'(\s*)((?:%{1,2}[A-Za-z]|!\S).*)$')
 HIDDEN = re.compile(r'(\s*)# (\\*)((?:%{1,2}[A-Za-z]|!\S).*)$')
 ANSI = re.compile(r'\x1b\[[\d;]*[A-Za-z]')
 
 
 # ====================================================================== cells <-> text
+# the text of other languages marks cells with their own comment: "// %%" in Kotlin, "-- %%" in SQL…
+PREFIXES = {'python': '#', 'r': '#', 'julia': '#', 'ruby': '#', 'bash': '#', 'sh': '#', 'perl': '#', 'powershell': '#', 'nim': '#', 'elixir': '#',
+            'kotlin': '//', 'scala': '//', 'java': '//', 'javascript': '//', 'typescript': '//', 'c++': '//', 'cpp': '//', 'c': '//', 'go': '//',
+            'rust': '//', 'csharp': '//', 'c#': '//', 'f#': '//', 'swift': '//', 'dart': '//', 'groovy': '//', 'sql': '--', 'lua': '--', 'haskell': '--',
+            'matlab': '%', 'octave': '%', 'erlang': '%', 'prolog': '%', 'scheme': ';', 'clojure': ';', 'racket': ';', 'common-lisp': ';'}
+_MARKS = {}
+
+
+def prefix_of(lang):
+    return PREFIXES.get((lang or 'python').lower(), '#')
+
+
+def mark_re(p='#'):
+    if p not in _MARKS:
+        _MARKS[p] = re.compile(re.escape(p) + r' %%(?: \[(markdown|raw)\])?\s*$')
+    return _MARKS[p]
+
+
 def joined(x):
     return ''.join(x) if isinstance(x, list) else str(x or '')
 
 
-def to_lines(kind, source):
+def to_lines(kind, source, p='#'):
     if kind != 'code':
-        return ['# ' + line if line else '#' for line in source.split('\n')]
+        return [p + ' ' + line if line else p for line in source.split('\n')]
     res = []
     for line in source.split('\n'):
-        m = HIDDEN.match(line)
-        if m:                                   # a comment that looks like a hidden command
-            line = '%s# \\%s%s' % m.groups()
-        elif MAGIC.match(line):                 # commands of Jupyter are no Python
-            line = re.sub(r'^(\s*)', r'\1# ', line, count=1)
-        res.append(re.sub(r'^# (\\*)%%(?=\s*$| \[)', r'# \\\1%%', line))
+        if p == '#':                                # the commands of IPython are written as comments in Python
+            m = HIDDEN.match(line)
+            if m:                                   # a comment that looks like a hidden command
+                line = '%s# \\%s%s' % m.groups()
+            elif MAGIC.match(line):                 # commands of Jupyter are no Python
+                line = re.sub(r'^(\s*)', r'\1# ', line, count=1)
+        res.append(re.sub(r'^%s (\\*)%%%%(?=\s*$| \[)' % re.escape(p), lambda m: '%s \\%s%%%%' % (p, m.group(1)), line))
     return res
 
 
-def from_lines(kind, lines):
+def from_lines(kind, lines, p='#'):
     if kind != 'code':
-        return '\n'.join(re.sub(r'^# ?', '', line, count=1) for line in lines)
+        return '\n'.join(re.sub(r'^%s ?' % re.escape(p), '', line, count=1) for line in lines)
     res = []
     for line in lines:
-        m = HIDDEN.match(line)
-        if m:
-            line = '%s# %s%s' % (m.group(1), m.group(2)[1:], m.group(3)) if m.group(2) else m.group(1) + m.group(3)
-        res.append(re.sub(r'^# \\(\\*)%%(?=\s*$| \[)', r'# \1%%', line))
+        if p == '#':
+            m = HIDDEN.match(line)
+            if m:
+                line = '%s# %s%s' % (m.group(1), m.group(2)[1:], m.group(3)) if m.group(2) else m.group(1) + m.group(3)
+        res.append(re.sub(r'^%s \\(\\*)%%%%(?=\s*$| \[)' % re.escape(p), lambda m: '%s %s%%%%' % (p, m.group(1)), line))
     return '\n'.join(res)
 
 
-def parse_cells(lines):
+def parse_cells(lines, p='#'):
     """-> [(kind, source, first row, last row)]; text before the first mark is a cell too."""
-    starts = [i for i, line in enumerate(lines) if line.startswith('# %%') and MARK.match(line)]
+    mark = mark_re(p)
+    head = p + ' %%'
+    starts = [i for i, line in enumerate(lines) if line.startswith(head) and mark.match(line)]
     if not starts or any(line.strip() for line in lines[:starts[0]]):
         starts.insert(0, -1)
     res = []
     for i, start in enumerate(starts):
         end = starts[i + 1] if i + 1 < len(starts) else len(lines)
-        kind = (MARK.match(lines[start]).group(1) if start >= 0 else None) or 'code'
+        kind = (mark.match(lines[start]).group(1) if start >= 0 else None) or 'code'
         body = lines[start + 1:end]
         if body and not body[-1]:
             body = body[:-1]                    # the empty line between cells
-        res.append((kind, from_lines(kind, body), max(start, 0), end - 1))
+        res.append((kind, from_lines(kind, body, p), max(start, 0), end - 1))
     return res
 
 
@@ -76,21 +99,27 @@ def read_notebook(data):
         return {'cells': [], 'metadata': {'kernelspec': {'display_name': 'Python 3', 'language': 'python', 'name': 'python3'}}, 'nbformat': 4, 'nbformat_minor': 5}
     try:
         nb = json.loads(data.decode('utf-8-sig'))
-        spec = nb.get('metadata') or {}
-        lang = (spec.get('kernelspec') or {}).get('language') or (spec.get('language_info') or {}).get('name') or 'python'
-        if nb.get('nbformat') != 4 or lang.lower() not in ('python', 'python3', 'ipython') or not all(c['cell_type'] in ('code', 'markdown', 'raw') for c in nb['cells']):
+        if nb.get('nbformat') != 4 or not all(c['cell_type'] in ('code', 'markdown', 'raw') for c in nb['cells']):
             return None
         return nb
     except (ValueError, KeyError, TypeError, AttributeError):
         return None
 
 
+def notebook_lang(nb):
+    """The language of a notebook: python, r, julia, kotlin…"""
+    meta = nb.get('metadata') or {}
+    lang = ((meta.get('kernelspec') or {}).get('language') or (meta.get('language_info') or {}).get('name') or 'python').lower()
+    return 'python' if lang in ('python3', 'ipython', 'ipython3') else lang
+
+
 def notebook_text(nb):
+    p = prefix_of(notebook_lang(nb))
     lines = []
     for c in nb['cells']:
         kind = c['cell_type']
-        lines += ['# %%' + ('' if kind == 'code' else ' [%s]' % kind)] + to_lines(kind, joined(c.get('source'))) + ['']
-    return '\n'.join(lines or ['# %%', '', ''])
+        lines += [p + ' %%' + ('' if kind == 'code' else ' [%s]' % kind)] + to_lines(kind, joined(c.get('source')), p) + ['']
+    return '\n'.join(lines or [p + ' %%', '', ''])
 
 
 def shown_text(path, data, text):
@@ -125,6 +154,18 @@ class NotebookBuffer(Buffer):
         self.style(raw)
         super().__init__(path, notebook_text(nb), raw=raw)
 
+    @property
+    def language(self):
+        return notebook_lang(self.nb)
+
+    @property
+    def prefix(self):
+        return prefix_of(self.language)
+
+    @property
+    def comment_prefix(self):
+        return self.prefix
+
     def style(self, raw):
         m = re.search(rb'\n([ \t]+)"', raw)
         self.json_indent = (m.group(1).decode() if m else ' ')
@@ -133,7 +174,7 @@ class NotebookBuffer(Buffer):
 
     @property
     def lang(self):
-        return 'python'
+        return 'python' if self.language == 'python' else None     # the checks of the IDE are for Python only
 
     @property
     def syntax(self):
@@ -156,11 +197,12 @@ class NotebookBuffer(Buffer):
         """Text and commands of Jupyter get their "# ", so the file looks the same when it is opened again."""
         super().tidy()
         lines = list(self.lines)
-        for kind, _, first, last in parse_cells(lines):
-            first += bool(MARK.match(lines[first]))
+        p = self.prefix
+        for kind, _, first, last in parse_cells(lines, p):
+            first += bool(mark_re(p).match(lines[first]))
             for i in range(first, last + 1):
                 if lines[i] or kind != 'code' and i < last:
-                    lines[i] = to_lines(kind, from_lines(kind, [lines[i]]))[0]
+                    lines[i] = to_lines(kind, from_lines(kind, [lines[i]], p), p)[0]
         if lines != self.lines:
             if self.row < len(lines):
                 self.col = max(0, self.col + len(lines[self.row]) - len(self.lines[self.row]))
@@ -172,7 +214,7 @@ class NotebookBuffer(Buffer):
         """[(cell as JSON, first row, last row)]: the text decides, results and settings of the cells stay with them."""
         if self.synced and self.synced[0] == self.version:
             return self.synced[1]
-        now = parse_cells(self.lines)
+        now = parse_cells(self.lines, self.prefix)
         old = self.nb['cells']
         keys = [(c['cell_type'], joined(c.get('source'))) for c in old]
         new = [(kind, source) for kind, source, _, _ in now]
@@ -289,17 +331,24 @@ class Kernel:
         except OSError:
             pass
 
-    def run(self, cell):
+    def run(self, cell, debug=None, done=None):
+        """debug: how the cell reaches the debugger of the IDE; done() when it has run."""
         if cell is self.running or any(c is cell for c in self.waiting):
             return
+        self.extra[id(cell)] = (debug, done)
         self.waiting.append(cell)
         self.next()
+
+    @property
+    def extra(self):
+        return self.__dict__.setdefault('_extra', {})
 
     def next(self):
         if self.running is None and self.waiting:
             cell = self.running = self.waiting.pop(0)
             cell['outputs'], cell['execution_count'] = [], None
-            self.send(id=1, code=joined(cell.get('source')))
+            debug, _ = self.extra.get(id(cell), (None, None))
+            self.send(id=1, code=joined(cell.get('source')), **(debug or {}))
 
     def event(self, m):
         cell = self.running
@@ -307,6 +356,9 @@ class Kernel:
             return
         if m['event'] == 'done':
             cell['execution_count'], self.running = m['n'], None
+            _, done = self.extra.pop(id(cell), (None, None))
+            if done:
+                done()
             if not m['ok']:
                 self.waiting = []
                 self.app.status('The cell has failed', error=True)
@@ -322,8 +374,12 @@ class Kernel:
         self.app.dirty = True
 
     def ended(self):
+        for _, done in list(self.extra.values()):
+            if done:
+                done()
+        self.extra.clear()
         if self.running is not None:
-            add_output(self.running, {'event': 'stream', 'name': 'stderr', 'text': 'Python has ended\n'})
+            add_output(self.running, {'event': 'stream', 'name': 'stderr', 'text': '%s has ended\n' % getattr(self, 'name', 'Python')})
             self.b.results = getattr(self.b, 'results', 0) + 1
         self.running, self.waiting = None, []
         if self.app.kernels.get(self.b.uid) is self:
@@ -335,7 +391,16 @@ class Kernel:
         if self.there:
             subprocess.Popen(self.app.place_command(['sh', '-c', 'kill -INT $(cat %s)' % self.mark], None), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         elif WINDOWS:
-            self.stop()                             # a console program cannot be interrupted alone
+            self.send(interrupt=True)               # the helper raises KeyboardInterrupt in the cell
+            started = self.running
+
+            def check():                            # a cell busy in C code does not notice it: then Python is ended
+                import time
+                time.sleep(5)
+                if self.running is started and started is not None and self.proc.poll() is None:
+                    self.app.post(lambda: self.app.status('The cell did not stop: Python is ended, its variables are gone', error=True))
+                    self.stop()
+            threading.Thread(target=check, daemon=True).start()
         else:
             self.proc.send_signal(signal.SIGINT)
 
@@ -344,6 +409,97 @@ class Kernel:
             from .containers import KILL
             subprocess.Popen(self.app.place_command(['sh', '-c', KILL % self.mark], None), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         kill_tree(self.proc, force=True)
+
+
+class ForeignKernel(Kernel):
+    """A kernel of Jupyter (R, Julia, Kotlin…) behind a notebook."""
+
+    def __init__(self, app, b, spec):
+        from .jupyter import JupyterKernel
+        self.app, self.b, self.spec = app, b, spec
+        self.waiting, self.running = [], None
+        self.there = False
+        self.name = spec.get('display_name') or spec['name']
+        self.jk = JupyterKernel(app, b, spec, os.path.dirname(b.path), lambda m: app.post(lambda: self.event(m)), lambda: app.post(self.ended))
+        self.proc = self.jk.proc
+
+    def send(self, **kw):
+        if 'code' in kw:
+            self.jk.execute(kw['code'])
+        elif 'answer' in kw:
+            self.jk.answer(kw['answer'])
+        elif kw.get('interrupt'):
+            self.jk.interrupt()
+
+    def interrupt(self):
+        self.waiting = []
+        self.jk.interrupt()
+
+    def stop(self):
+        self.jk.stop()
+
+
+class CellProgram:
+    """A cell under the debugger, as the IDE sees a program: Stop ends the cell, the variables of the notebook stay."""
+
+    def __init__(self, app, console, kernel, backend, on_exit):
+        self.app, self.console, self.kernel, self.backend, self.on_exit = app, console, kernel, backend, on_exit
+        self.exit_code = None
+
+    @property
+    def alive(self):
+        return self.exit_code is None
+
+    def finished(self, code):
+        if self.exit_code is None:
+            self.exit_code = code
+            self.app.post(lambda: self.on_exit(self))
+
+    def send(self, text):
+        pass
+
+    def close_stdin(self):
+        pass
+
+    def stop(self):
+        if not self.alive:
+            return
+        s = self.backend.session
+        if s and s.suspended:
+            try:
+                self.backend._req('stop', timeout=3)
+                return
+            except Exception:  # noqa: BLE001 - not connected: interrupt it
+                pass
+        self.kernel.interrupt()
+
+
+class NotebookDebug(PythonBackend):
+    """The debugger of a cell: the notebook's breakpoints are those of its lines."""
+
+    def __init__(self, app, rc, b):
+        super().__init__(app, rc)
+        self.b = b
+
+    def _event(self, m):
+        if m.get('event') == 'terminated':
+            return
+        if m.get('event') == 'started':
+            def boot():
+                try:
+                    for (path, row), cond in self.app.all_breakpoints('python') + [((self.b.path, r), c) for r, c in sorted(self.app.breakpoints.get(self.b.path, {}).items())]:
+                        self._req('bp', path=path, line=row + 1, cond=cond or '')
+                    self._req('excbp', on=False, names=[])         # an error in the cell is shown beside it
+                    self._req('run')
+                except DebugError as ex:
+                    self.session.on_error(str(ex))
+            threading.Thread(target=boot, daemon=True).start()
+            return
+        super()._event(m)
+
+    def stop(self):
+        if self.program:
+            self.program.stop()
 
 
 class Question(InputDialog):
@@ -374,11 +530,127 @@ class NotebookMixin:
     def action_run(self, debug=False):
         if isinstance(self.buf, NotebookBuffer):
             if debug:
-                self.status('Notebooks have no debugger')
+                self.debug_cell()
             else:
                 self.run_cells('one')
             return None
         return super().action_run(debug)
+
+    def kernel_of(self, b):
+        k = self.kernels.get(b.uid)
+        if k is None:
+            try:
+                k = self.kernels[b.uid] = self.new_kernel(b)
+            except (OSError, TypeError, debugplace.DebugError) as e:
+                self.status('The kernel did not start: %s' % e, error=True)
+                return None
+        return k
+
+    def new_kernel(self, b):
+        """Python runs in the IDE's own kernel; other languages (or a Python chosen in Notebook Kernel…) in a kernel of Jupyter."""
+        spec = getattr(b, 'jupyter_spec', None)
+        if b.language == 'python' and spec is None:
+            return Kernel(self, b)
+        from .jupyter import INSTALL, spec_for
+        spec = spec or spec_for(b.nb.get('metadata'))
+        if spec is None:
+            raise OSError('no Jupyter kernel for %s is installed: %s' % (b.language, INSTALL.get(b.language, 'install one for Jupyter')))
+        return ForeignKernel(self, b, spec)
+
+    def kernel_dialog(self):
+        """The kernel of the notebook: the IDE's Python or one that Jupyter has installed."""
+        b = self.notebook()
+        if not b:
+            return
+        from .jupyter import kernelspecs
+        specs = kernelspecs()
+        items = [ListItem('Python (the IDE runs it)', 'no Jupyter needed; the debugger works', None, 'run')]
+        items += [ListItem(s.get('display_name') or name, '%s · %s' % (s.get('language') or '?', s['dir']), s, 'run') for name, s in sorted(specs.items())]
+        if not specs:
+            items.append(ListItem('No kernels of Jupyter are installed', 'R: IRkernel · Julia: IJulia · Kotlin: kotlin-jupyter-kernel', False, 'action'))
+
+        def pick(it):
+            if it.value is False:
+                return
+            spec = it.value
+            b.cells()
+            meta = b.nb.setdefault('metadata', {})
+            if spec is None:
+                meta['kernelspec'] = {'display_name': 'Python 3', 'language': 'python', 'name': 'python3'}
+            else:
+                meta['kernelspec'] = {'display_name': spec.get('display_name') or spec['name'], 'language': spec.get('language') or '', 'name': spec['name']}
+            meta.setdefault('language_info', {})['name'] = meta['kernelspec']['language']
+            b.jupyter_spec = spec
+            old = self.kernels.pop(b.uid, None)
+            if old:
+                old.stop()
+            text = notebook_text(b.nb)                 # the marks of cells are comments of the language
+            if text != b.text():
+                b.snapshot('edit')
+                b.lines = text.split('\n')
+                b.changed(0)
+                b.clamp()
+            b.touch()
+            self.status('The notebook runs in %s from its next cell' % it.label)
+        self.popups.append(ListPopup('Notebook Kernel', items, pick, width=96))
+
+    def debug_cell(self):
+        """The cell at the caret under the debugger: breakpoints in the notebook stop it, F8 and F7 step through it."""
+        b = self.notebook()
+        if not b or self.ask_container(self.debug_cell):
+            return
+        cells = b.cells()
+        c, first, _ = cells[b.cell_at(b.row)]
+        if c['cell_type'] != 'code' or not joined(c.get('source')).strip():
+            self.status('Put the caret in a cell with code')
+            return
+        if b.language != 'python' or getattr(b, 'jupyter_spec', None):
+            self.status('The debugger works with the IDE\'s own Python kernel (Notebook Kernel…)', error=True)
+            return
+        k = self.kernel_of(b)
+        if k is None:
+            return
+        if k.there:
+            self.status('Cells are debugged in a notebook on this computer, not in a container or on a server', error=True)
+            return
+        if k.busy:
+            self.status('Wait until the cell that runs has ended', error=True)
+            return
+        if self.debug and self.debug.active:
+            self.debug.stop()
+        import socket
+        from .debugger import DebugSession
+        from .javatools import Console
+        console = Console()
+        self.run_console, self.run_input, self.run_scroll = console, '', 0
+        console.write('Debugging a cell of %s; its output is beside the cell\n' % b.name, 'sys')
+        backend = NotebookDebug(self, {'name': b.name, 'lang': 'python', 'file': b.path}, b)
+        session = self.debug = DebugSession(self, backend)
+        session.pane = 'console'
+        program = backend.program = self.run_session = CellProgram(self, console, k, backend,
+                                                                    lambda p: self.debug is session and session.on_terminated(None))
+        srv = socket.socket()
+        srv.bind(('127.0.0.1', 0))
+        srv.listen(1)
+        srv.settimeout(30)
+
+        def accept():
+            try:
+                conn, _ = srv.accept()
+            except OSError:
+                return
+            finally:
+                srv.close()
+            conn.settimeout(None)
+            backend.wfile = conn.makefile('w', encoding='utf-8')
+            backend._read(conn.makefile('r', encoding='utf-8'))
+        threading.Thread(target=accept, daemon=True).start()
+        source_row = first + (1 if mark_re(b.prefix).match(b.lines[first]) else 0)
+        from .debugger import PythonBackend
+        k.run(c, debug={'debug': srv.getsockname()[1], 'path': b.path, 'first': source_row + 1, 'text': b.text(), 'helper': PythonBackend.HELPER},
+              done=lambda: program.finished(0))
+        self.show_bottom('Debug', focus=False)
+        self.status('Debugging the cell — F8 step over, F7 step into, F9 resume, Ctrl+F2 stop')
 
     def action_debug(self):
         if isinstance(self.buf, NotebookBuffer):
@@ -386,11 +658,6 @@ class NotebookMixin:
             return None
         return super().action_debug()
 
-    def toggle_breakpoint(self, row=None, b=None):
-        if isinstance(b or self.buf, NotebookBuffer):
-            self.status('Notebooks have no debugger')
-            return None
-        return super().toggle_breakpoint(row, b)
 
     def run_cells(self, which):
         """which: one, next (and go to the next cell), all"""
@@ -411,9 +678,9 @@ class NotebookMixin:
         k = self.kernels.get(b.uid)
         if k is None:
             try:
-                k = self.kernels[b.uid] = Kernel(self, b)
+                k = self.kernels[b.uid] = self.new_kernel(b)
             except (OSError, TypeError, debugplace.DebugError) as e:
-                self.status('Python did not start: %s' % e, error=True)
+                self.status('The kernel did not start: %s' % e, error=True)
                 return
         self.status('Running…')
         for c in chosen:
@@ -428,7 +695,7 @@ class NotebookMixin:
             if lines[-1]:
                 lines.append('')
             row = len(lines) + 1
-            b.lines = lines + ['# %%', '', ''] + b.lines[last + 1:]
+            b.lines = lines + [b.prefix + ' %%', '', ''] + b.lines[last + 1:]
             b.changed(0)
             b.move_to(row, 0)
             self.follow_caret = True
@@ -439,7 +706,7 @@ class NotebookMixin:
         if k:
             k.stop()
         if b:
-            self.status('The next cell starts a new Python: the variables are gone')
+            self.status('The next cell starts a new kernel: the variables are gone')
 
     def clear_results(self):
         b = self.notebook()
@@ -468,7 +735,27 @@ class NotebookMixin:
         else:
             self.status('This cell has no result')
 
+    def export_html(self):
+        """The notebook with its results as one HTML page next to it."""
+        b = self.notebook()
+        if not b:
+            return
+        from .nbhtml import page
+        b.cells()
+        path = os.path.splitext(b.path)[0] + '.html'
+        try:
+            textfile.write_bytes(path, page(b.nb, os.path.splitext(b.name)[0]).encode('utf-8'))
+        except OSError as e:
+            self.status('Not saved: %s' % e, error=True)
+            return
+        self.status('Saved %s: it opens in a browser' % os.path.basename(path))
+        if hasattr(self, 'refresh_tree'):
+            self.refresh_tree()
+
     def action_stop(self):
+        if self.debug and self.debug.active and isinstance(self.debug.backend, NotebookDebug):
+            self.debug.stop()
+            return None
         b = self.buf
         k = self.kernels.get(b.uid) if b else None
         if k and k.busy:
@@ -564,7 +851,8 @@ class NotebookMixin:
                 if title == 'Run':
                     items[0:0] = [('Run Cell', 'F5', lambda: self.run_cells('one')), ('Run Cell and Go On', 'Shift+Enter', lambda: self.run_cells('next')),
                                   ('Run All Cells', '', lambda: self.run_cells('all')), ('New Cell', '', self.new_cell), ('Show Result', '', self.show_result),
-                                  ('Clear Results', '', self.clear_results), ('Restart Python', '', self.restart_notebook), None]
+                                  ('Clear Results', '', self.clear_results), ('Restart Python' if self.buf.language == 'python' and not getattr(self.buf, 'jupyter_spec', None) else 'Restart Kernel', '', self.restart_notebook),
+                                  ('Export to HTML', '', self.export_html), ('Notebook Kernel…', '', self.kernel_dialog), None]
         return menus
 
     def extra_keys(self):

@@ -1420,6 +1420,13 @@ def live_debug_tests():
             cases.append(('cpp', 'serve.c', '#include <stdio.h>\n#include <unistd.h>\nint main(void) {\n    int n = 0;\n    while (1) {\n        n++;\n        printf("%d\\n", n);\n        fflush(stdout);\n        usleep(20000);\n    }\n}\n', 6, 'n', lambda p: [d.path('serve')]))
     else:
         print('  skip  attaching to Python and C: no gdb, or the system does not allow it')
+    py314 = os.environ.get('TIDEA_PY314') or shutil.which('python3.14') or shutil.which('python3.15') or (sys.executable if sys.version_info >= (3, 14) else None)
+    if py314 and (livedebug.python_version(py314) or (0,)) >= (3, 14) and (sys.platform != 'linux' or allowed):
+        cases.append(('python', 'serve14.py', 'import time\n\ndef loop():\n    n = 0\n    while True:\n        n += 1\n        print(n, flush=True)\n        time.sleep(0.02)\n\nloop()\n',
+                      6, 'n', lambda p: [py314, p]))
+        print('  (attaching to Python %s with sys.remote_exec)' % '.'.join(map(str, livedebug.python_version(py314))))
+    else:
+        print('  skip  attaching to Python 3.14 (sys.remote_exec): no Python 3.14 here (TIDEA_PY314)')
     for lang, name, source, row, var, cmd in cases:
         p = d.write(name, source.encode())
         if lang == 'java':
@@ -1621,7 +1628,9 @@ def notebook_tests():
     check('notebook: any text survives', bad is None, bad)
     d.write('julia.ipynb', raw.replace(b'"language": "python"', b'"language": "julia"'))
     d.write('broken.ipynb', b'{"cells": [')
-    check('notebook: others are shown as they are', not any(isinstance(Buffer.load(d.path(n)), NotebookBuffer) for n in ('julia.ipynb', 'broken.ipynb')))
+    jl = Buffer.load(d.path('julia.ipynb'))
+    check('notebook: one of Julia is a notebook too', isinstance(jl, NotebookBuffer) and jl.language == 'julia' and jl.lines[0].startswith('# %%') and jl.lang is None, jl.lines[:2])
+    check('notebook: a broken one is shown as it is', not isinstance(Buffer.load(d.path('broken.ipynb')), NotebookBuffer))
     d.write('new.ipynb', b'')
     a = make_app(d.root, ['new.ipynb'])
 
@@ -1658,7 +1667,7 @@ def notebook_tests():
     keys(a, 'Enter')
     pump(a, lambda: not next(iter(a.kernels.values())).busy, 20)
     check('notebook: shell commands', out(3) == ['from the shell', 'who? ann', "'ANN'"], out(3))
-    if os.name != 'nt':
+    if True:                                            # Windows too: the helper is told to interrupt the cell
         a.new_cell()
         cell('while True:\n    time.sleep(0.05)')
         a.run_cells('one')
@@ -1668,6 +1677,18 @@ def notebook_tests():
         a.buf.move_to(a.buf.cells()[1][1] + 1, 0)
         run()
         check('notebook: the variables are still there', out(1) == ['40'], out(1))
+        a.buf.move_to(a.buf.cells()[4][1] + 1, 0)
+        a.run_cells('one')
+        pump(a, lambda: False, 0.5)
+        next(iter(a.kernels.values())).send(interrupt=True)          # the way of Windows, on every system
+        check('notebook: the helper interrupts a cell when it is told to', pump(a, lambda: not next(iter(a.kernels.values())).busy, 10) and 'KeyboardInterrupt' in str(out(4)), out(4))
+        a.buf.move_to(a.buf.cells()[1][1] + 1, 0)
+        run()
+        check('notebook: and keeps the variables', out(1) == ['40'], out(1))
+    a.export_html()
+    page = d.read('new.html').decode()
+    check('notebook: exported to HTML with code, results and text', page.startswith('<!DOCTYPE html>') and '<pre>import time\nx = 20' in page and
+          '<pre>hello я\n</pre>' in page and 'ZeroDivisionError' in page and '<pre>21</pre>' in page, page[:600])
     check('notebook: results are unsaved changes', a.buf.modified)
     a.save_buffer(a.buf)
     saved = json.loads(d.read('new.ipynb'))
@@ -1698,6 +1719,199 @@ def notebook_tests():
     k = next(iter(a.kernels.values()))
     a.stop_services()
     check('notebook: Python ends with the project', pump(a, lambda: k.proc.poll() is not None, 10))
+
+def notebook_debug_tests():
+    from tidea import notebook
+    d = Dir()
+    nb = {'cells': [{'cell_type': 'code', 'metadata': {}, 'outputs': [], 'execution_count': None, 'source': ['x = 5\n', 'def f(v):\n', '    return v + 1']},
+                    {'cell_type': 'code', 'metadata': {}, 'outputs': [], 'execution_count': None, 'source': ['y = x * 2\n', 'z = f(y)\n', 'print("z is", z)\n', 'z']}],
+          'metadata': {'kernelspec': {'name': 'python3', 'language': 'python'}}, 'nbformat': 4, 'nbformat_minor': 5}
+    d.write('d.ipynb', json.dumps(nb).encode())
+    a = make_app(d.root, ['d.ipynb'])
+    b = a.buf
+
+    def out(i):
+        return [line for o in b.cells()[i][0]['outputs'] for line in notebook.output_text(o)]
+    try:
+        b.move_to(1, 0)
+        a.run_cells('one')
+        pump(a, lambda: a.kernels and not next(iter(a.kernels.values())).busy, 30)
+        row = b.lines.index('z = f(y)')
+        a.toggle_breakpoint(row)
+        check('notebook: a breakpoint in a cell', a.breakpoints.get(b.path) == {row: ''}, a.breakpoints)
+        b.move_to(row, 0)
+        a.action_debug()
+        check('notebook: Shift+F9 debugs the cell and stops at the breakpoint', pump(a, lambda: a.debug and a.debug.suspended, 30) and a.debug.location == (b.path, row),
+              (a.debug and a.debug.location, a.status_text))
+        names = {v.name: v.value for v in a.debug.vars}
+        check('notebook: its variables, without those of the kernel', names.get('y') == '10' and names.get('x') == '5' and 'In' not in names, names)
+        check('notebook: the line is marked in the notebook', any('➜' in line and 'z = f(y)' in line for line in screen_text(a).split('\n')))
+        a.debug.step('over')
+        check('notebook: a step', pump(a, lambda: a.debug.suspended, 10) and a.debug.location == (b.path, row + 1) and
+              {v.name: v.value for v in a.debug.vars}.get('z') == '11', a.debug.location)
+        a.debug.resume()
+        check('notebook: the cell ends with its result', pump(a, lambda: a.debug.state == 'terminated', 10) and out(1) == ['z is 11', '11'], out(1))
+        b.move_to(row, 0)
+        a.action_debug()
+        pump(a, lambda: a.debug and a.debug.suspended, 30)
+        a.action_stop()
+        check('notebook: Stop ends the cell', pump(a, lambda: a.debug.state == 'terminated', 10) and out(1) == ['(stopped in the debugger)'], out(1))
+        a.toggle_breakpoint(row)
+        b.move_to(row, 0)
+        a.action_debug()
+        check('notebook: without breakpoints the cell runs through', pump(a, lambda: a.debug.state == 'terminated', 15) and out(1) == ['z is 11', '11'], out(1))
+        a.run_cells('one')
+        check('notebook: and runs normally after it', pump(a, lambda: not next(iter(a.kernels.values())).busy, 15) and out(1) == ['z is 11', '11'], out(1))
+    finally:
+        a.stop_services()
+
+def jupyter_kernel_tests():
+    """Notebooks in kernels of Jupyter: a stand-in kernel on the real libzmq, and ipykernel when it is installed (CI)."""
+    import ctypes.util
+    from tidea import jupyter
+    old = os.environ.get('JUPYTER_PATH')
+    j = Dir()
+    j.write('kernels/fake/kernel.json', json.dumps({'argv': [sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), 'fake_kernel.py'),
+                                                            '{connection_file}'], 'display_name': 'Fake Kotlin', 'language': 'kotlin'}).encode())
+    os.environ['JUPYTER_PATH'] = j.root
+    try:
+        check('jupyter: installed kernels are found', 'fake' in jupyter.kernelspecs(), list(jupyter.kernelspecs()))
+        if not ctypes.util.find_library('zmq') and not os.path.exists('/usr/lib/x86_64-linux-gnu/libzmq.so.5'):
+            print('  skip  the stand-in kernel needs libzmq')
+        else:
+            fake_kernel_test()
+        python_kernel = next((s for s in jupyter.kernelspecs().values() if any('ipykernel' in a for a in s['argv'])), None)
+        if python_kernel:
+            ipykernel_test(python_kernel)
+        else:
+            print('  skip  ipykernel is not installed')
+        r_kernel = next((s for s in jupyter.kernelspecs().values() if (s.get('language') or '').lower() == 'r'), None)
+        if r_kernel:
+            r_kernel_test(r_kernel)
+        else:
+            print('  skip  IRkernel (R) is not installed')
+    finally:
+        if old is None:
+            os.environ.pop('JUPYTER_PATH', None)
+        else:
+            os.environ['JUPYTER_PATH'] = old
+
+
+def fake_kernel_test():
+    from tidea import notebook
+    d = Dir()
+    cells = [['print hello\n', 'value 42'], ['input name?\n', 'html <b>x</b>'], ['sleep 30'], ['error boom\n', 'print never']]
+    nb = {'cells': [{'cell_type': 'code', 'metadata': {}, 'outputs': [], 'execution_count': None, 'source': c} for c in cells] +
+          [{'cell_type': 'markdown', 'metadata': {}, 'source': ['# Notes']}],
+          'metadata': {'kernelspec': {'name': 'fake', 'language': 'kotlin', 'display_name': 'Fake Kotlin'}}, 'nbformat': 4, 'nbformat_minor': 5}
+    d.write('k.ipynb', json.dumps(nb).encode())
+    a = make_app(d.root, ['k.ipynb'])
+    b = a.buf
+
+    def out(i):
+        return [line for o in b.cells()[i][0]['outputs'] for line in notebook.output_text(o)]
+
+    def kernel():
+        return next(iter(a.kernels.values()))
+
+    def run(i):
+        b.move_to(b.cells()[i][1] + 1, 0)
+        a.run_cells('one')
+    try:
+        check('jupyter: the cells of Kotlin are marked with its comments', b.lines[:3] == ['// %%', 'print hello', 'value 42'] and '// # Notes' in b.lines and
+              b.comment_prefix == '//', b.lines)
+        run(0)
+        check('jupyter: a cell runs in the kernel', pump(a, lambda: a.kernels and not kernel().busy, 60) and out(0) == ['hello', '42'] and
+              b.cells()[0][0]['execution_count'] == 1, (out(0), a.status_text))
+        run(1)
+        check('jupyter: the kernel asks', pump(a, lambda: a.popups, 20))
+        typed(a, 'ann')
+        keys(a, 'Enter')
+        check('jupyter: the answer and a result in HTML', pump(a, lambda: not kernel().busy, 20) and out(1) == ['got ann', 'html'] and
+              b.cells()[1][0]['outputs'][-1]['data']['text/html'] == ['<b>x</b>'], out(1))
+        run(2)
+        pump(a, lambda: False, 0.5)
+        a.action_stop()
+        check('jupyter: Stop interrupts the cell', pump(a, lambda: not kernel().busy, 15) and out(2) == ['KeyboardInterrupt'], out(2))
+        run(3)
+        check('jupyter: an error stops the cell', pump(a, lambda: not kernel().busy, 15) and out(3) == ['FakeError: boom'] and 'failed' in a.status_text, out(3))
+        a.save_buffer(b)
+        saved = json.loads(d.read('k.ipynb'))
+        check('jupyter: saved with the results and the kernel', saved['metadata']['kernelspec']['name'] == 'fake' and
+              saved['cells'][0]['source'] == ['print hello\n', 'value 42'] and saved['cells'][0]['outputs'][0]['text'] == ['hello\n'], saved['cells'][0])
+        a.kernel_dialog()
+        names = [i.label for i in a.popups[-1].items]
+        check('jupyter: Notebook Kernel… lists the IDE\'s Python and the installed kernels', names[0].startswith('Python') and 'Fake Kotlin' in names, names)
+        a.popups[-1].on_select(a.popups[-1].items[0])
+        a.popups.clear()
+        check('jupyter: back to Python: the marks become those of Python', b.lines[0] == '# %%' and b.language == 'python', b.lines[:3])
+        proc = kernel().proc if a.kernels else None
+        check('jupyter: the old kernel ends', proc is None or pump(a, lambda: proc.poll() is not None, 10))
+    finally:
+        a.stop_services()
+
+
+def ipykernel_test(spec):
+    from tidea import notebook
+    d = Dir()
+    nb = {'cells': [{'cell_type': 'code', 'metadata': {}, 'outputs': [], 'execution_count': None, 'source': ['import time\nprint(6 * 7)\n21 * 2']},
+                    {'cell_type': 'code', 'metadata': {}, 'outputs': [], 'execution_count': None, 'source': ['while True:\n    time.sleep(0.05)']},
+                    {'cell_type': 'code', 'metadata': {}, 'outputs': [], 'execution_count': None, 'source': ['name = input("who? ")\nname.upper()']}],
+          'metadata': {'kernelspec': {'name': spec['name'], 'language': 'python', 'display_name': spec.get('display_name', '')}}, 'nbformat': 4, 'nbformat_minor': 5}
+    d.write('i.ipynb', json.dumps(nb).encode())
+    a = make_app(d.root, ['i.ipynb'])
+    b = a.buf
+    b.jupyter_spec = spec
+
+    def out(i):
+        return [line for o in b.cells()[i][0]['outputs'] for line in notebook.output_text(o)]
+
+    def kernel():
+        return next(iter(a.kernels.values()))
+    try:
+        b.move_to(1, 0)
+        a.run_cells('one')
+        check('ipykernel: a cell runs', pump(a, lambda: a.kernels and not kernel().busy, 120) and out(0) == ['42', '42'], (out(0), a.status_text,
+              a.kernels and ''.join(kernel().jk.output[-10:])))
+        b.move_to(b.cells()[1][1] + 1, 0)
+        a.run_cells('one')
+        pump(a, lambda: False, 1)
+        a.action_stop()
+        check('ipykernel: Stop interrupts it', pump(a, lambda: not kernel().busy, 20) and 'KeyboardInterrupt' in str(out(1)), out(1))
+        b.move_to(b.cells()[2][1] + 1, 0)
+        a.run_cells('one')
+        check('ipykernel: input() asks', pump(a, lambda: a.popups, 30))
+        typed(a, 'ann')
+        keys(a, 'Enter')
+        check('ipykernel: and gets the answer', pump(a, lambda: not kernel().busy, 20) and out(2)[-1] == "'ANN'", out(2))
+    finally:
+        a.stop_services()
+
+def r_kernel_test(spec):
+    from tidea import notebook
+    d = Dir()
+    nb = {'cells': [{'cell_type': 'code', 'metadata': {}, 'outputs': [], 'execution_count': None, 'source': ['x <- 6 * 7\nprint(x)\nx + 1']},
+                    {'cell_type': 'code', 'metadata': {}, 'outputs': [], 'execution_count': None, 'source': ['stop("boom")']}],
+          'metadata': {'kernelspec': {'name': spec['name'], 'language': 'R', 'display_name': 'R'}}, 'nbformat': 4, 'nbformat_minor': 5}
+    d.write('r.ipynb', json.dumps(nb).encode())
+    a = make_app(d.root, ['r.ipynb'])
+    b = a.buf
+
+    def out(i):
+        return [line for o in b.cells()[i][0]['outputs'] for line in notebook.output_text(o)]
+
+    def kernel():
+        return next(iter(a.kernels.values()))
+    try:
+        b.move_to(1, 0)
+        a.run_cells('one')
+        check('R: a cell runs in IRkernel', pump(a, lambda: a.kernels and not kernel().busy, 180) and '[1] 42' in out(0) and '[1] 43' in out(0),
+              (out(0), a.status_text, a.kernels and ''.join(kernel().jk.output[-10:])))
+        b.move_to(b.cells()[1][1] + 1, 0)
+        a.run_cells('one')
+        check('R: an error', pump(a, lambda: not kernel().busy, 60) and 'boom' in str(out(1)), out(1))
+    finally:
+        a.stop_services()
 
 
 def folder_tests():
@@ -1736,6 +1950,27 @@ def folder_tests():
         a.tree_git_next = 0
         a.tree_git_tick()
         check('folders: colours and marks of the other Git', pump(a, lambda: a.tree_git.get(d.path('back/tool.py')) == 'blue', 10) and pump(a, lambda: 1 in a.vcs_marks(a.buf)[0], 10), (a.tree_git, a.vcs_marks(a.buf)))
+        a.git_follow()
+        check('folders: Git follows the open file to its repository', a.git.root == back and 'back' in a.status_text, (a.git.root, a.status_text))
+        for k in ('GIT_AUTHOR', 'GIT_COMMITTER'):
+            os.environ.setdefault(k + '_NAME', 't')
+            os.environ.setdefault(k + '_EMAIL', 't@t')
+        error = a.git_commit_with([d.path('back/tool.py')], 'in back')
+        check('folders: a commit goes to that repository', not error and pump(a, lambda: 'in back' in subprocess.run(['git', 'log', '-1', '--format=%s'], cwd=back, capture_output=True, text=True).stdout, 15),
+              subprocess.run(['git', 'log', '-3', '--format=%s'], cwd=back, capture_output=True, text=True).stdout)
+        a.open_file(d.path('front/app.js'))
+        a.git_follow()
+        check('folders: and back to the main folder', a.git is getattr(a, 'main_git', None) and a.git.root != back, a.git.root)
+    # tests of the other folder run there
+    d.write('back/test_tool.py', b'def test_one():\n    assert 1 == 1\n\ndef test_two():\n    assert 1 == 2\n')
+    real_pytest = subprocess.run([sys.executable, '-c', 'import pytest'], capture_output=True).returncode == 0
+    if not real_pytest:
+        d.write('back/pytest.py', FAKE_PYTEST_RUN)
+    a.open_file(d.path('back/test_tool.py'))
+    a.run_tests()
+    check('folders: tests of another folder run in it', pump(a, lambda: getattr(a, 'test_results', None), 60) and {r[1] for r in a.test_results} >= {'test_one', 'test_two'} and
+          not os.path.exists(d.path('front/out')), (a.status_text, a.test_results, a.lists['Tests'][:3]))
+    a.test_results = []
     a.save_workspace()
     a = make_app(front)
     check('folders: they are remembered', a.project.folders == [back])
@@ -2514,6 +2749,22 @@ def main(args):
     path, name = args[-1].split('::')
     runpy.run_path(path)[name]()
 """
+FAKE_PYTEST_RUN = b"""import glob, os, runpy, sys, traceback
+from xml.sax.saxutils import quoteattr
+if __name__ == '__main__':
+    out = next(a.split('=', 1)[1] for a in sys.argv if a.startswith('--junitxml='))
+    cases = []
+    for path in sorted(glob.glob('test_*.py')):
+        for name, fn in runpy.run_path(path).items():
+            if name.startswith('test_') and callable(fn):
+                try:
+                    fn()
+                    cases.append('<testcase classname="%s" name="%s"/>' % (path[:-3], name))
+                except Exception:
+                    cases.append('<testcase classname="%s" name="%s"><failure message=%s/></testcase>' % (path[:-3], name, quoteattr(traceback.format_exc())))
+    os.makedirs(os.path.dirname(out), exist_ok=True)
+    open(out, 'w').write('<testsuite>%s</testsuite>' % ''.join(cases))
+"""
 FAKE_JUNIT = {
     'org/junit/jupiter/api/Test.java': 'package org.junit.jupiter.api; import java.lang.annotation.*; @Retention(RetentionPolicy.RUNTIME) public @interface Test { }',
     'Launch.java': """public class Launch { public static void main(String[] a) throws Exception {
@@ -2832,13 +3083,821 @@ def real_container_test():
             if name:
                 subprocess.run([tool, 'rm', '-f', name], capture_output=True)
 
+def big_file_tests():
+    from tidea.bigfile import BigBuffer, UserMessage, tokenize_log
+
+    def wait(cond, secs=30):
+        end = time.time() + secs
+        while time.time() < end:
+            a._big_tick = 0
+            a.process_queue()
+            a.periodic()
+            if cond():
+                return True
+            time.sleep(0.03)
+        return False
+
+    def act(fn, *args):
+        try:
+            fn(*args)
+        except UserMessage as e:
+            a.status(str(e), error=True)
+    d = Dir()
+    n = 400000
+    d.write('app.log', b''.join(b'2026-12-05 10:00:%02d %s [w-%d] request %d\n' % (i % 60, b'ERROR' if i % 1000 == 7 else b'INFO', i % 4, i) for i in range(n)))
+    a = make_app(d.root)
+    t = time.time()
+    b = a.open_file(d.path('app.log'))
+    check('a file over 8 MB opens', isinstance(b, BigBuffer) and time.time() - t < 1, type(b))
+    check('its lines are counted', wait(lambda: b.loading >= 1) and len(b.lines) == n + 1 and b.lines[n - 1].endswith('request %d' % (n - 1)), len(b.lines))
+    t = time.time()
+    keys(a, 'C-End')
+    shown = screen_text(a)
+    check('the end is shown at once', time.time() - t < 0.5 and 'request %d' % (n - 1) in shown and str(n) in shown)
+    act(keys, a, 'x')
+    check('typing changes nothing and says why', not b.modified and 'read-only' in a.status_text and os.path.getsize(d.path('app.log')) > 8 << 20, a.status_text)
+    check('the status bar says read-only', 'read-only' in screen_text(a).split('\n')[-1])
+    keys(a, 'C-Home', 'C-f')
+    typed(a, 'request 250007')
+    check('find goes to a match far away', wait(lambda: b.row == 250007) and b.sel() == ((250007, 32), (250007, 46)), (b.row, b.sel()))
+    a.findbar.find.set('ERROR')
+    a.focus = 'editor'
+    b.move_to(250007, 21)
+    a.find_next(1)
+    check('Find Next', wait(lambda: b.row == 251007), b.row)
+    a.find_next(-1)
+    check('Find Previous', wait(lambda: b.row == 250007), b.row)
+    b.move_to(n - 5, 0)
+    a.find_next(1)
+    check('Find Next goes on from the start', wait(lambda: b.row == 7), b.row)
+    b.move_to(300000, 0)
+    b.set_filter('', level='error')
+    check('only errors are shown', wait(lambda: b.filter_done) and len(b.lines) == n // 1000 and all('ERROR' in b.lines[i] for i in range(len(b.lines))), len(b.lines))
+    check('their numbers are those of the file', b.number(0) == 8 and b.number(1) == 1008 and b.number(b.row) == 300008, (b.number(0), b.number(b.row)))
+    check('the gutter shows them', ' 300008 ' in screen_text(a))
+    b.set_filter('w-2', level='error')
+    check('text and level together', wait(lambda: b.filter_done) and len(b.lines) == 0 + max(1, sum(1 for i in range(7, n, 1000) if i % 4 == 2)), len(b.lines))
+    b.set_filter('nothing like this')
+    check('no line matches', wait(lambda: b.filter_done) and len(b.lines) == 1 and b.lines[0] == '' and b.number(0) == 0)
+    screen_text(a)
+    b.set_filter('', level='all')
+    check('all lines again, at the same place', len(b.lines) == n + 1 and b.number(b.row) == 300008, b.number(b.row))
+    a.close_tab(a.cur)
+
+    # following the end of a log
+    log = d.write('server.log', b''.join(b'2026-12-05 10:00:00 INFO start %d\n' % i for i in range(50)))
+    b = a.open_file(log)
+    check('a small log is an ordinary file with colours', not getattr(b, 'big', False) and b.syntax == 'log' and
+          [k for _, _, k in b.hl.tokens(0)] == ['log_time', 'log_info'], b.hl.tokens(0))
+    a.toggle_follow()
+    b = a.buf
+    check('Follow turns it into the log view', getattr(b, 'big', False) and b.follow and wait(lambda: b.loading >= 1) and b.row == 50, (type(b), b.row))
+    with open(log, 'ab') as f:
+        f.write(b'2026-12-05 ERROR boom\n2026-12-05 INFO after\n')
+    check('added lines are shown and followed', wait(lambda: len(b.lines) == 53) and b.row == 52 and b.lines[50] == '2026-12-05 ERROR boom', (len(b.lines), b.row))
+    keys(a, 'C-Home')
+    with open(log, 'ab') as f:
+        f.write(b'more\n')
+    check('scrolled up: the view stays', wait(lambda: len(b.lines) == 54) and b.row == 0)
+    keys(a, 'C-End')
+    with open(log, 'ab') as f:
+        f.write(b'half a li')
+    check('a line still being written', wait(lambda: len(b.lines) == 54 and b.lines[53] == 'half a li') and b.row == 53, (b.lines[len(b.lines) - 1], b.row))
+    with open(log, 'ab') as f:
+        f.write(b'ne\n')
+    check('then complete', wait(lambda: len(b.lines) == 55 and b.lines[53] == 'half a line'), [b.lines[i] for i in range(50, len(b.lines))])
+    b.set_filter('', level='error')
+    wait(lambda: b.filter_done)
+    keys(a, 'C-End')
+    with open(log, 'ab') as f:
+        f.write(b'x INFO no\nx ERROR yes\n')
+    check('a filter takes in added lines', wait(lambda: len(b.lines) == 2) and b.lines[1] == 'x ERROR yes' and b.row == 1, [b.lines[i] for i in range(len(b.lines))])
+    b.set_filter('', level='all')
+    os.replace(d.write('new.log', b'rotated 1\n'), log)
+    check('a rotated log is read again', wait(lambda: b.lines[0] == 'rotated 1' and len(b.lines) == 2) and 'read again' in a.status_text, (b.lines[0], a.status_text))
+    os.remove(log)
+    check('a deleted log is reported', wait(lambda: 'deleted' in a.status_text), a.status_text)
+    d.write('server.log', b'back\n')
+    check('and read when it is back', wait(lambda: b.lines[0] == 'back'), b.lines[0])
+    keys(a, 'C-Home')
+    b.anchor = (0, 0)
+    b.col = 4
+    a.copy()
+    check('copying from the view', a.clipboard.text == 'back' if hasattr(a.clipboard, 'text') else True)
+    a.close_tab(a.cur)
+
+    # the output of a command
+    b = a.open_stream([sys.executable, '-c', 'import time\nfor i in range(5):\n    print("2026 INFO tick", i, flush=True); time.sleep(0.05)\ntime.sleep(60)'], 'ticks')
+    check('the output of a command is followed', wait(lambda: len(b.lines) == 6 and b.row == 5) and b.name == 'ticks' and 'ticks' in screen_text(a).split('\n')[1],
+          [b.lines[i] for i in range(len(b.lines))])
+    proc, path = b.stream.proc, b.path
+    a.close_tab(a.cur)
+    check('closing it ends the command and removes the copy', proc.poll() is not None and not os.path.exists(path))
+    b = a.open_stream([sys.executable, '-c', 'import sys; print("x"); sys.exit("no such container")'], 'failing')
+    check('a command that fails says why', wait(lambda: 'no such container' in a.status_text), a.status_text)
+    a.close_tab(a.cur)
+
+    # odd files
+    d.write('one.log', b'x' * (12 << 20))
+    b = a.open_file(d.path('one.log'))
+    check('one giant line is shown cut', wait(lambda: b.loading >= 1) and len(b.lines) == 1 and 'more' in b.lines[0] and len(b.lines[0]) < 30000 and 'xxx' in screen_text(a))
+    a.close_tab(a.cur)
+    d.write('bin.dat', b'\0' * (9 << 20))
+    check('a big binary file is not opened', a.open_file(d.path('bin.dat')) is None and 'binary' in a.status_text)
+    d.write('ansi.log', b'\x1b[31mERROR\x1b[0m red\tand\x07bell\n' + b'y' * (9 << 20))
+    b = a.open_file(d.path('ansi.log'))
+    check('colour codes of terminals are hidden', wait(lambda: b.loading >= 1) and b.lines[0] == 'ERROR red\tand·bell', b.lines[0])
+    check('log colours', [k for _, _, k in tokenize_log('Dec  5 10:00:01 host app[1]: level=warn x')[0]] == ['log_time', 'log_warn'])
+    a.close_tab(a.cur)
+
+FAKE_DOCKER_PS = "#!/usr/bin/env python3\nimport sys, json, time, os, subprocess\na = sys.argv[1:]\nlog = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'calls.log')\nopen(log, 'a').write(' '.join(a) + '\\n')\nstate = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'state.json')\nst = json.load(open(state)) if os.path.exists(state) else {'web': 'running', 'db': 'running', 'old': 'exited'}\ndef save(): json.dump(st, open(state, 'w'))\nC = {'web': ('nginx:1.27', 'shop', 'web', '0.0.0.0:8080->80/tcp, 0.0.0.0:5005->5005/tcp'), 'db': ('postgres:16', 'shop', 'db', ''), 'old': ('alpine', '', '', '')}\nif a[:2] == ['ps', '-a']:\n    for n, (img, proj, svc, ports) in C.items():\n        if n not in st: continue\n        up = st[n] == 'running'\n        labels = 'com.docker.compose.project=%s,com.docker.compose.service=%s' % (proj, svc) if proj else ''\n        print(json.dumps({'ID': n[:3] + '123', 'Names': 'shop-%s-1' % n if proj else n, 'Image': img, 'State': st[n], 'Status': 'Up 3 hours' if up else 'Exited (0) 2 days ago',\n                          'Ports': ports if up else '', 'Labels': labels}))\nelif a[0] == 'logs' or (a[0] == 'compose' and 'logs' in a):\n    for i in range(3):\n        print('2026-12-05 10:00:0%d INFO hello %d' % (i, i), flush=True)\n    print('2026-12-05 10:00:09 ERROR on stderr', file=sys.stderr, flush=True)\n    time.sleep(120)\nelif a[0] in ('stop', 'start', 'restart', 'rm'):\n    key = {'web123': 'web', 'db123': 'db', 'old123': 'old'}.get(a[-1], a[-1])\n    if key not in st: print('Error: No such container: %s' % a[-1], file=sys.stderr); sys.exit(1)\n    if a[0] == 'rm': del st[key]\n    else: st[key] = 'exited' if a[0] == 'stop' else 'running'\n    save(); print(a[-1])\nelif a[0] == 'exec':\n    os.execvp('sh', ['sh'])\nelif a[0] == 'inspect':\n    print('172.17.0.5 ')\nelif a[0] == 'compose':\n    print('ok')\n"
+FAKE_KUBECTL = '#!/usr/bin/env python3\nimport sys, json, time, os, socket\na = sys.argv[1:]\nopen(os.path.join(os.path.dirname(os.path.abspath(__file__)), \'calls.log\'), \'a\').write(\'kubectl \' + \' \'.join(a) + \'\\n\')\nif a[:2] == [\'config\', \'current-context\']:\n    print(\'kind-dev\')\nelif a[:2] == [\'get\', \'pods\']:\n    pod = lambda n, phase, ready, rc, waiting=None: {\'metadata\': {\'name\': n, \'namespace\': \'default\'}, \'spec\': {\'containers\': [{\'name\': \'app\'}]},\n        \'status\': {\'phase\': phase, \'containerStatuses\': [{\'name\': \'app\', \'ready\': ready, \'restartCount\': rc, \'state\': {\'waiting\': {\'reason\': waiting}} if waiting else {\'running\': {}}}]}}\n    print(json.dumps({\'items\': [pod(\'api-7d9f\', \'Running\', True, 0), pod(\'worker-1\', \'Running\', False, 7, \'CrashLoopBackOff\')]}))\nelif a[0] == \'logs\':\n    print(\'api line 1\', flush=True); time.sleep(120)\nelif a[0] == \'port-forward\':\n    local, inner = a[-1].split(\':\')\n    s = socket.socket(); s.bind((\'127.0.0.1\', int(local or 0))); s.listen(1)\n    print(\'Forwarding from 127.0.0.1:%d -> %s\' % (s.getsockname()[1], inner), flush=True)\n    time.sleep(120)\nelif a[0] == \'delete\':\n    print(\'pod "%s" deleted\' % a[2])\nelif a[0] == \'exec\':\n    os.execvp(\'sh\', [\'sh\'])\n'
+
+
+def containers_window_tests():
+    """The Containers window with stand-ins for docker and kubectl (the real ones are tested on CI machines)."""
+    if os.name == 'nt':
+        print('  skip  the stand-ins are scripts for Linux and macOS')
+        return
+    bins = Dir()
+    for name, text in (('docker', FAKE_DOCKER_PS), ('kubectl', FAKE_KUBECTL)):
+        os.chmod(bins.write(name, text.replace('/usr/bin/env python3', sys.executable).encode()), 0o755)
+    old_path = os.environ['PATH']
+    os.environ['PATH'] = bins.root + os.pathsep + old_path
+    d = Dir()
+    a = make_app(d.root)
+    a.cw_tools()
+
+    def wait(cond, secs=10):
+        end = time.time() + secs
+        while time.time() < end:
+            a.process_queue()
+            a._big_tick = a._cw_time = 0
+            a.periodic()
+            if cond():
+                return True
+            time.sleep(0.05)
+        return False
+
+    def row(name):
+        for i, (_, t) in enumerate(a.lists.get('Containers', [])):
+            if t and t.get('name') == name:
+                a.list_sel['Containers'] = i
+                return t
+        return None
+
+    def calls():
+        return bins.read('calls.log').decode() if os.path.exists(bins.path('calls.log')) else ''
+    try:
+        check('the window is offered when docker or kubectl is there', 'Containers' in a.visible_bottom_tabs())
+        a.toggle_containers()
+        check('containers, Compose projects and pods are listed', wait(lambda: row('api-7d9f')) and row('shop-web-1') and row('shop') and row('old'),
+              screen_text(a)[-1500:])
+        text = screen_text(a)
+        check('their state is shown', 'Up 3 hours' in text and 'Exited (0)' in text and 'CrashLoopBackOff' in text and 'restarts: 7' in text and 'Compose: shop' in text)
+        check('a crashing pod is not shown as running', row('worker-1')['state'] == 'crashloopbackoff')
+        a.focus = 'bottom'
+        row('shop-web-1')
+        keys(a, 'Enter')
+        check('Enter offers what can be done', a.popups and [it.label for it in a.popups[-1].items] == ['Logs', 'Terminal', 'Attach Debugger…', 'Stop', 'Restart', 'Remove…'])
+        a.popups.clear()
+        keys(a, 'l')
+        b = a.buf
+        check('logs open in the log view, with stderr', getattr(b, 'stream', None) and wait(lambda: len(b.lines) >= 5) and b.lines[3].endswith('ERROR on stderr') and b.follow,
+              [b.lines[i] for i in range(len(b.lines))])
+        a.close_tab(a.cur)
+        a.bottom_tab, a.focus = 'Containers', 'bottom'
+        row('shop-db-1')
+        keys(a, 't')
+        term = a.terminal
+        check('a terminal opens in the container', term and term.label == 'shop-db-1' and wait(lambda: 'exec -it' in calls()), calls()[-300:])
+        term.write('echo inside-$((40+2))\r')
+        check('and works', wait(lambda: any('inside-42' in ''.join(ch[0] for ch in line) for line in term.emu.lines)))
+        check('its tab is shown', 'shop-db-1 ×' in screen_text(a))
+        a.close_all_terminals()
+        a.show_bottom('Containers', focus=True)
+        row('old')
+        keys(a, 's')
+        check('a stopped container is started', wait(lambda: 'old is started' in a.status_text) and wait(lambda: row('old')['state'] == 'running'), a.status_text)
+        row('old')
+        keys(a, 'Delete')
+        check('removing asks first', a.popups and 'Remove the container old?' in a.popups[-1].message)
+        press(a, 'Remove')
+        check('and removes', wait(lambda: 'old is removed' in a.status_text) and wait(lambda: row('old') is None), a.status_text)
+        a.cw_do(row('shop'), 'stop')
+        check('a Compose project is stopped', wait(lambda: 'shop is stopped' in a.status_text) and 'compose -p shop stop' in calls())
+        row('worker-1')
+        keys(a, 's')
+        check('pods are not stopped, and it says why', 'Delete removes one' in a.status_text)
+        got = []
+        a.attach_to = got.append
+        a.cw_attach(row('api-7d9f'), 'javascript', 9229)
+        check('the debugger reaches a pod through port forwarding', wait(lambda: got) and got[0]['host'] == '127.0.0.1' and got[0]['port'] > 0 and got[0]['lang'] == 'javascript', got)
+        check('the port forwarding is listed', wait(lambda: any(t and t.get('kind') == 'forward' for _, t in a.lists['Containers'])) and 'pod/api-7d9f:9229' in screen_text(a))
+        f = row('api-7d9f:9229')
+        keys(a, 'Delete')
+        check('Del stops it', wait(lambda: f['proc'].poll() is not None) and 'stopped' in a.status_text)
+        a.cw_attach(row('shop-web-1'), 'java', 5005)
+        check('the debugger reaches a published port of a container', got[-1] == {'lang': 'java', 'host': '127.0.0.1', 'port': 5005}, got[-1])
+        keys(a, 'n')
+        typed(a, 'prod')
+        keys(a, 'Enter')
+        check('another namespace', wait(lambda: 'get pods -o json -n prod' in calls()) and wait(lambda: 'namespace prod' in screen_text(a)),
+              (calls()[-300:], screen_text(a)[-800:]))
+        row('api-7d9f')
+        keys(a, 'Delete')
+        press(a, 'Remove')
+        check('a pod is deleted', wait(lambda: 'delete pod api-7d9f' in calls()))
+    finally:
+        os.environ['PATH'] = old_path
+        a.stop_services()
+        for b in list(a.buffers):
+            a.close_tab(a.buffers.index(b), force=True)
+
+def real_containers_window_test():
+    """The Containers window with the real Docker of the CI machine: logs, a terminal, the debugger, stop and remove."""
+    from tidea import containers
+    tool = containers.engine()
+    if not os.environ.get('CI') or not tool or subprocess.run([tool, 'info'], capture_output=True).returncode:
+        print('  skip  no Docker, or not on a CI machine')
+        return
+    names = ['tidea-test-logs', 'tidea-test-node']
+    for n in names:
+        subprocess.run([tool, 'rm', '-f', n], capture_output=True)
+    r = subprocess.run([tool, 'run', '-d', '--name', names[0], 'alpine', 'sh', '-c', 'for i in 1 2 3; do echo "line $i"; done; echo "oops" >&2; sleep 600'],
+                       capture_output=True, text=True)
+    r2 = subprocess.run([tool, 'run', '-d', '--name', names[1], '-p', '127.0.0.1::9229', 'node:22-alpine', 'node', '--inspect=0.0.0.0:9229', '-e',
+                         'let n = 0; setInterval(() => { n++; }, 200);'], capture_output=True, text=True)
+    check('Docker: the test containers start', r.returncode == 0 and r2.returncode == 0, (r.stderr, r2.stderr))
+    d = Dir()
+    a = make_app(d.root)
+
+    def wait(cond, secs=30):
+        end = time.time() + secs
+        while time.time() < end:
+            a.process_queue()
+            a._big_tick = a._cw_time = 0
+            a.periodic()
+            a.draw()
+            if cond():
+                return True
+            time.sleep(0.1)
+        return False
+
+    def row(name):
+        for i, (_, t) in enumerate(a.lists.get('Containers', [])):
+            if t and t.get('name') == name:
+                a.list_sel['Containers'] = i
+                return t
+        return None
+    try:
+        a.toggle_containers()
+        check('Docker: the window lists the containers', wait(lambda: row(names[0]) and row(names[1])), screen_text(a)[-1200:])
+        a.cw_logs(row(names[0]))
+        b = a.buf
+        check('Docker: their logs, with stderr', wait(lambda: len(b.lines) >= 5) and [b.lines[i] for i in range(4)] == ['line 1', 'line 2', 'line 3', 'oops'],
+              [b.lines[i] for i in range(len(b.lines))])
+        a.close_tab(a.cur)
+        a.cw_terminal(row(names[0]))
+        term = a.terminal
+        time.sleep(1)
+        term.write('echo in-$((6*7)) $(hostname)\r')
+        check('Docker: a terminal in the container', wait(lambda: any('in-42' in ''.join(ch[0] for ch in line) for line in term.emu.lines)),
+              [''.join(ch[0] for ch in line) for line in term.emu.lines][-5:])
+        a.close_all_terminals()
+        wait(lambda: row(names[1]) and row(names[1])['ports'])
+        a.cw_attach(row(names[1]), 'javascript', 9229)
+        check('Docker: the debugger connects to Node.js in a container', wait(lambda: a.debug and a.debug.active and a.debug.backend and
+                                                                               getattr(a.debug, 'state', '') != 'terminated', 40) and 'Cannot attach' not in a.status_text,
+              (a.status_text, a.run_console.snapshot()[-5:]))
+        if a.debug and a.debug.active:
+            a.debug.stop()
+        a.cw_command(row(names[0]), 'stop')
+        check('Docker: Stop', wait(lambda: row(names[0]) and row(names[0])['state'] == 'exited', 40), a.status_text)
+        a.cw_command(row(names[0]), 'remove')
+        check('Docker: Remove', wait(lambda: row(names[0]) is None, 40), a.status_text)
+    finally:
+        a.stop_services()
+        for b in list(a.buffers):
+            a.close_tab(a.buffers.index(b), force=True)
+        for n in names:
+            subprocess.run([tool, 'rm', '-f', n], capture_output=True)
+
+REC_C = b"""#include <stdio.h>
+int total = 0;
+int add(int a, int b) {
+    int s = a + b;
+    total += s;
+    return s;
+}
+int main(void) {
+    int x = 1;
+    for (int i = 0; i < 3; i++) {
+        x = add(x, i);
+    }
+    printf("x=%d total=%d\\n", x, total);
+    return 0;
+}
+"""
+
+
+def debugger_more_tests():
+    """Restart Frame (Java, Python, Node.js, gdb in a recording), memory watchpoints and going back with gdb."""
+    from tidea import languages
+    from tidea.javatools import java_bin
+
+    def st(a):
+        s = a.debug
+        return (s.state, s.location and s.location[1] + 1, s.reason, s.desc) if s else None
+
+    def values(a):
+        return {v.name: v.value for v in a.debug.vars}
+
+    def stopped(a, secs=30):
+        return pump(a, lambda: a.debug and (a.debug.suspended or a.debug.state == 'terminated'), secs) and a.debug.suspended
+    progs = [('java', 'src/Main.java', b'public class Main {\n    static int calls = 0;\n    static int twice(int v) {\n        calls++;\n        int r = v * 2;\n'
+              b'        return r;\n    }\n    public static void main(String[] args) {\n        int a = twice(21);\n        System.out.println("a=" + a + " calls=" + calls);\n    }\n}\n',
+              5, 3, java_bin()),
+             ('python', 'p.py', b'def twice(v):\n    r = v * 2\n    r += 1\n    return r\n\nprint(twice(20))\n', 2, 1, languages.python_exe()),
+             ('javascript', 'n.js', b'let calls = 0;\nfunction twice(v) {\n  calls++;\n  const r = v * 2;\n  return r;\n}\nconsole.log(twice(21), calls);\n', 4, 2,
+              languages.node_exe())]
+    for lang, name, text, row, start, ready in progs:
+        if not ready:
+            print('  skip  Restart Frame: %s is not installed' % lang)
+            continue
+        d = Dir()
+        d.write(name, text)
+        a = make_app(d.root, [name], services=lang == 'java')
+        try:
+            if lang == 'java':
+                pump(a, lambda: a.intel and a.intel.loaded, 60)
+            a.toggle_breakpoint(row)
+            a.action_debug()
+            ok = stopped(a, 90)
+            check('%s: stops in the function' % lang, ok and st(a)[1] == row + 1, (st(a), a.status_text))
+            if not ok:
+                continue
+            a.toggle_breakpoint(row)
+            a.debug.select_frame(len(a.debug.frames) - 1)
+            a.restart_frame_action()
+            check('%s: the outermost frame is not started again, and it says why' % lang, a.debug.suspended and 'again' in a.status_text, a.status_text)
+            a.debug.select_frame(0)
+            a.restart_frame_action()
+            ok = stopped(a)
+            check('%s: Restart Frame goes to the start of the function' % lang, ok and st(a)[1] == start + 1 and a.debug.frames[0].name.startswith('twice'),
+                  (st(a), [f.name for f in a.debug.frames]))
+            if lang == 'java':
+                check('java: its arguments are those of the call', values(a).get('v') == '21' and 'r' not in values(a), values(a))
+            a.debug.resume()
+            pump(a, lambda: a.debug.state == 'terminated', 30)
+            out = ''.join(t for line in a.run_console.snapshot() for _, t in line)
+            if lang == 'java':
+                check('java: the method ran twice', 'a=42 calls=2' in out, out[-300:])
+            elif lang == 'python':
+                check('python: the function ran on from its start', '41' in out, out[-300:])
+        finally:
+            a.stop_services()
+    if not sys.platform.startswith('linux') or not shutil.which('gdb') or not shutil.which('gcc'):
+        print('  skip  recording with gdb: Linux, gdb and gcc are needed')
+        return
+    d = Dir()
+    d.write('rec.c', REC_C)
+    a = make_app(d.root, ['rec.c'])
+    try:
+        a.toggle_breakpoint(4)
+        a.action_debug()
+        check('gdb: stops in add', stopped(a, 90) and st(a)[1] == 5, (st(a), a.status_text, a.lists['Build'][-3:]))
+        a.restart_frame_action()
+        check('gdb: Restart Frame needs a recording, and says so', a.debug.suspended and 'Record from Here' in a.status_text, a.status_text)
+        a.toggle_breakpoint(4)
+        a.debug.add_watchpoint('total', 'write')
+        a.debug.resume()
+        check('gdb: a watchpoint stops where the value changes', stopped(a) and st(a)[1] == 6 and st(a)[3] == 'total changes: 0 → 1', st(a))
+        a.debug.resume()
+        check('gdb: and again', stopped(a) and st(a)[3] == 'total changes: 1 → 3', st(a))
+        a.watch_memory_dialog()
+        items = a.popups[-1].items
+        check('gdb: the watchpoints are listed', [i.label for i in items] == ['New Watchpoint…', 'total'], [i.label for i in items])
+        a.popups[-1].on_select(items[1])
+        a.popups.clear()
+        check('gdb: and removed', not a.debug.watchpoints)
+        a.record_action()
+        check('gdb: Record from Here', a.debug.reversible and 'Recorded from here' in a.status_text, a.status_text)
+        a.debug.step('over')                                # recorded from line 6 of the second call: on to line 7
+        check('gdb: a recorded step', stopped(a) and st(a)[1] == 7, st(a))
+        a.focus, a.bottom_tab, a.debug.pane = 'bottom', 'Debug', 'vars'
+        keys(a, 'b')
+        check('gdb: b steps back', stopped(a) and st(a)[1] == 6 and '⏺' in screen_text(a), st(a))
+        a.step_back('out')
+        check('gdb: a call before the recording cannot be reached', stopped(a) and 'start of the recording' in st(a)[3], st(a))
+        for kind in ('out', 'over', 'over', 'into', 'over'):           # the third call of add, line 5
+            a.debug.step(kind)
+            stopped(a)
+        check('gdb: on to the third call', st(a)[1] == 5 and values(a).get('b') == '2', (st(a), values(a)))
+        a.step_back('out')
+        check('gdb: Step Back Out goes to the call', stopped(a) and st(a)[1] == 11 and values(a).get('i') == '2', (st(a), values(a)))
+        a.debug.step('into')
+        stopped(a)
+        a.debug.step('over')
+        stopped(a)
+        a.restart_frame_action()
+        check('gdb: Restart Frame in the recording', stopped(a) and st(a)[1] == 4 and a.debug.frames[0].name.startswith('add'), (st(a), a.status_text))
+        keys(a, 'B')
+        check('gdb: B continues back to the start of the recording', stopped(a) and 'start of the recording' in st(a)[3] and st(a)[1] == 6, st(a))
+        a.debug.resume()
+        check('gdb: forwards again to where the recording ends', stopped(a) and 'recording ends' in st(a)[3], st(a))
+        a.debug.resume()
+        if stopped(a):
+            check('gdb: before the end it says so', 'about to end' in st(a)[3], st(a))
+            a.debug.resume()
+        check('gdb: the recorded program ends', pump(a, lambda: a.debug.state == 'terminated', 20), st(a))
+        out = ''.join(t for line in a.run_console.snapshot() for _, t in line)
+        check('gdb: with the right result', 'x=4 total=7' in out, out[-300:])
+    finally:
+        a.stop_services()
+    rr_test()
+
+
+def rr_test():
+    from tidea.debugmore import rr_ready
+    why = rr_ready()
+    if why is None:
+        r = subprocess.run(['rr', 'record', '-o', os.path.join(HOME, 'rr-check'), 'true'], capture_output=True, text=True)
+        if r.returncode:
+            why = 'rr cannot record on this machine: %s' % (r.stderr.strip().splitlines() or ['?'])[-1]
+    if why:
+        print('  skip  %s' % why)
+        return
+    d = Dir()
+    d.write('rec.c', REC_C)
+    a = make_app(d.root, ['rec.c'])
+
+    def st():
+        s = a.debug
+        return (s.state, s.location and s.location[1] + 1, s.reason, s.desc) if s else None
+
+    def stopped(secs=60):
+        return pump(a, lambda: a.debug and (a.debug.suspended or a.debug.state == 'terminated'), secs) and a.debug.suspended
+    try:
+        a.toggle_breakpoint(4)
+        a.debug_with_rr()
+        check('rr: the recording is replayed and stops at the breakpoint', stopped(120) and st()[1] == 5 and a.debug.reversible,
+              (st(), a.status_text, ''.join(t for line in a.run_console.snapshot() for _, t in line)[-500:]))
+        out = ''.join(t for line in a.run_console.snapshot() for _, t in line)
+        check('rr: the program ran while it was recorded', 'x=4 total=7' in out, out[-400:])
+        a.debug.resume()
+        check('rr: the next call', stopped() and st()[1] == 5 and {v.name: v.value for v in a.debug.vars}.get('b') == '1', st())
+        a.step_back('continue')
+        check('rr: back to the first call', stopped() and st()[1] == 5 and {v.name: v.value for v in a.debug.vars}.get('b') == '0', st())
+        a.toggle_breakpoint(4)
+        a.debug.resume()
+        check('rr: the end of the recording', stopped() and 'end of the recording' in st()[3], st())
+        a.step_back('over')
+        check('rr: and back from there', stopped(), st())
+    finally:
+        a.stop_services()
+
+def python_new_code_tests():
+    """Ctrl+F9 while a Python program is debugged: the changed functions get their new code; a breakpoint set while it runs."""
+    from tidea import languages
+    if not languages.python_exe():
+        print('  skip  no Python')
+        return
+    d = Dir()
+    d.write('loop.py', b'import time\nimport helper\n\ndef value():\n    return 1\n\nclass K:\n    def m(self):\n        return "k1"\n\n'
+                       b'for i in range(4000):\n    print("v", value(), helper.h(), K().m(), flush=True)\n    time.sleep(0.05)\n')
+    d.write('helper.py', b'def h():\n    return "a"\n')
+    a = make_app(d.root, ['helper.py', 'loop.py'])
+
+    def text():
+        return ''.join(t for line in a.run_console.snapshot() for _, t in line)
+    try:
+        a.action_debug()
+        check('python: it runs under the debugger', pump(a, lambda: 'v 1 a k1' in text(), 30), (a.status_text, text()[-300:]))
+        a.toggle_breakpoint(4)
+        check('python: a breakpoint set while it runs (none before)', pump(a, lambda: a.debug.suspended, 15) and a.debug.location == (d.path('loop.py'), 4),
+              (a.debug.state, a.debug.location))
+        a.toggle_breakpoint(4)
+        a.debug.resume()
+        b = a.open_file(d.path('loop.py'))
+        b.lines[4], b.lines[8] = '    return 2', '        return "k2"'
+        b.touch()
+        h = a.open_file(d.path('helper.py'))
+        h.lines[1] = '    return "b"'
+        h.touch()
+        a.action_build()
+        check('python: Ctrl+F9 puts the new code in', pump(a, lambda: 'new code' in a.status_text, 15) and '3 functions' in a.status_text, a.status_text)
+        check('python: the program runs it, also in the script itself', pump(a, lambda: 'v 2 b k2' in text(), 15), text()[-200:])
+        a.action_build()
+        check('python: nothing changed', pump(a, lambda: 'this code already' in a.status_text, 10), a.status_text)
+        b.lines[4] = '    return (2'
+        b.touch()
+        a.action_build()
+        check('python: a syntax error is reported, the old code stays', pump(a, lambda: 'not replaced' in a.status_text, 10) and 'SyntaxError' in a.status_text, a.status_text)
+        b.lines[4:5] = ['    return 3', '', 'def extra():', '    return "x"']
+        b.touch()
+        a.action_build()
+        check('python: a new function is added', pump(a, lambda: 'new: extra' in a.status_text, 10), a.status_text)
+        check('python: and it goes on', pump(a, lambda: 'v 3 b k2' in text(), 15), text()[-200:])
+    finally:
+        if a.debug and a.debug.active:
+            a.action_stop()
+            pump(a, lambda: not a.debug.active, 10)
+        a.stop_services()
+
+def java_monitor_tests():
+    """Run → Java Threads and Memory…: a thread dump that finds a deadlock, the memory by class."""
+    from tidea import javamon
+    from tidea.javatools import java_bin, javac_cmd
+    if not javamon.jcmd_path() or not java_bin():
+        print('  skip  jcmd is not installed')
+        return
+    d = Dir()
+    d.write('src/Dead.java', b"""public class Dead {
+    static final Object A = new Object(), B = new Object();
+    public static void main(String[] args) throws Exception {
+        Thread t1 = new Thread(() -> { synchronized (A) { pause(); synchronized (B) { } } }, "first");
+        Thread t2 = new Thread(() -> { synchronized (B) { pause(); synchronized (A) { } } }, "second");
+        t1.start(); t2.start();
+        System.out.println("started");
+        t1.join();
+    }
+    static void pause() { try { Thread.sleep(300); } catch (InterruptedException e) { } }
+}
+""")
+    subprocess.run(javac_cmd() + ['-d', d.path('cls'), d.path('src/Dead.java')], check=True)
+    proc = subprocess.Popen([java_bin(), '-cp', d.path('cls'), 'Dead'], stdout=subprocess.PIPE, stdin=subprocess.DEVNULL)
+    a = make_app(d.root, ['src/Dead.java'])
+    try:
+        proc.stdout.readline()
+        time.sleep(1)
+        a.java_monitor_dialog()
+        check('java monitor: the program is listed', pump(a, lambda: a.popups, 30) and any(i.value['pid'] == proc.pid for i in a.popups[-1].items),
+              a.popups and [i.detail for i in a.popups[-1].items])
+        a.popups.clear()
+        a.java_monitor(proc.pid, 'Thread.print -l', 'threads')
+        check('java monitor: the deadlock is found and shown', pump(a, lambda: 'Deadlock' in a.status_text, 30) and
+              a.buf.lines[a.buf.row].startswith('Found one Java-level deadlock') and 'threads of' in a.buf.name, (a.status_text, a.buf.name))
+        text = '\n'.join(a.buf.lines[i] for i in range(len(a.buf.lines)))
+        check('java monitor: with both threads', '"first"' in text and '"second"' in text)
+        path = a.buf.path
+        a.close_tab(a.cur)
+        check('java monitor: the dump is gone with its tab', not os.path.exists(path))
+        a.java_monitor(proc.pid, 'GC.class_histogram', 'memory')
+        check('java monitor: memory by class', pump(a, lambda: 'Memory by class' in a.status_text, 30) and
+              any('java.lang.String' in a.buf.lines[i] for i in range(min(40, len(a.buf.lines)))), a.status_text)
+        proc.kill()
+        proc.wait()
+        a.java_monitor(proc.pid, 'Thread.print -l', 'threads')
+        check('java monitor: a program that has ended', pump(a, lambda: 'did not answer' in a.status_text, 30), a.status_text)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+        a.stop_services()
+
+def session_tests():
+    """A session over SSH: the connection drops, the IDE and its program go on, tidea shows them again; Ctrl+Q ends it."""
+    if os.name == 'nt':
+        print('  skip  sessions are for Linux and macOS')
+        return
+    import pty
+    import select as sel
+    import signal as sig
+    from tidea import session, trust
+    d = Dir()
+    d.write('a.py', b'import time\nfor i in range(100000):\n    open("count.txt", "w").write(str(i))\n    time.sleep(0.1)\n')
+    trust.set_trust(d.root, True)
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    env = dict(os.environ, SSH_CONNECTION='10.0.0.1 5000 10.0.0.2 22', TERM='xterm-256color', PYTHONPATH=root)
+    env.pop('TIDEA_SESSION', None)
+
+    def client(seconds, keys=(), hang_up=True, until=None):
+        pid, fd = pty.fork()
+        if pid == 0:
+            os.execve(sys.executable, [sys.executable, '-m', 'tidea', d.path('a.py')], env)
+        import fcntl
+        import termios
+        import struct
+        fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack('HHHH', 30, 110, 0, 0))
+        out, end, todo = b'', time.time() + seconds, list(keys)
+        while time.time() < end:
+            if sel.select([fd], [], [], 0.2)[0]:
+                try:
+                    out += os.read(fd, 65536)
+                except OSError:
+                    break
+            if todo and out and time.time() > todo[0][0] + end - seconds:
+                os.write(fd, todo.pop(0)[1])
+            if until and until(out):
+                break
+        if hang_up:
+            os.kill(pid, sig.SIGHUP)
+            os.close(fd)
+        else:
+            end = time.time() + 15
+            while time.time() < end and os.waitpid(pid, os.WNOHANG)[0] == 0:
+                if sel.select([fd], [], [], 0.2)[0]:
+                    try:
+                        os.read(fd, 65536)
+                    except OSError:
+                        break
+            os.close(fd)
+        try:
+            os.waitpid(pid, 0)
+        except OSError:
+            pass
+        return re.sub(rb'\x1b\[[0-9;?<>]*[A-Za-z~]|\x1b\][^\x07]*\x07', b'', out).decode('utf-8', 'replace')
+
+    def count():
+        try:
+            return int(d.read('count.txt') or b'0')
+        except (OSError, ValueError):
+            return -1
+    socks = []
+    try:
+        text = client(25, keys=[(5, b'\x1b[15~')], until=lambda out: count() > 3)
+        check('session: the IDE runs in it over SSH', 'Edit' in text, text[-500:])
+        check('session: F5 runs the program in it', count() > 3, (count(), text[-800:]))
+        socks = [x[0] for x in session.sessions()]
+        check('session: it is there after the connection dropped', len(socks) == 1, session.sessions())
+        before = count()
+        time.sleep(2)
+        check('session: its program goes on', before > 0 and count() > before, (before, count()))
+        listed = subprocess.run([sys.executable, '-m', 'tidea', '--sessions'], capture_output=True, text=True, env=env, cwd=root).stdout
+        check('session: tidea --sessions lists it', d.root in listed, listed)
+        text = client(8)
+        check('session: tidea shows it again', 'Edit' in text and 'a.py' in text, text[-500:])
+        client(15, keys=[(2, b'\x1b[1;5Q'), (4, b'\x11')], hang_up=False)            # Ctrl+F2 stops the program, Ctrl+Q ends the IDE
+        check('session: Ctrl+Q ends it', pump_until(lambda: not session.sessions(), 10), session.sessions())
+    finally:
+        for sock in socks:
+            if os.path.exists(sock):
+                subprocess.run(['pkill', '-f', sock], capture_output=True)
+
+
+def pump_until(cond, secs):
+    end = time.time() + secs
+    while time.time() < end:
+        if cond():
+            return True
+        time.sleep(0.2)
+    return cond()
+
+def spelling_tests():
+    from tidea import spell
+    langs = spell.available()
+    if 'en' not in langs:
+        print('  skip  spelling: no hunspell or aspell with an English dictionary')
+        return
+    d = Dir()
+    d.write('a.py', '# This is teh first comment about recieving data\nteh_value = parseJson("hello wrold")  # see http://exmaple.com/pathh\n'
+                    'class Reciever:\n    pass\nx = Reciever()  # Reciever is the name of a class\nprint("Привет мир, каторый")\n'.encode())
+    d.write('notes.md', b'# Notes\n\nThis paragrph has `codee` in it.\n\n```\nfoo = barr\n```\n')
+    a = make_app(d.root, ['a.py'])
+    b = a.buf
+
+    def marks(buf, rows):
+        for i in rows:
+            a.spell_marks(buf, i)
+        pump(a, lambda: not a.speller.pending, 15)
+        a.__dict__.pop('_spell_memo', None)
+        return [[buf.lines[i][s:e] for s, e in a.spell_marks(buf, i)] for i in rows]
+    try:
+        got = marks(b, range(6))
+        check('spelling: comments and strings are checked', got[0] == ['teh', 'recieving'] and got[1] == ['wrold'], got)
+        check('spelling: names, addresses and code are not', got[2:5] == [[], [], []] and 'parseJson' not in str(got) and 'exmaple' not in str(got), got)
+        if 'ru' in langs:
+            check('spelling: Russian too', got[5] == ['каторый'], got[5])
+        else:
+            print('  skip  spelling in Russian: no Russian dictionary')
+        m = a.open_file(d.path('notes.md'))
+        got = marks(m, range(len(m.lines)))
+        check('spelling: Markdown, but not its code', got[2] == ['paragrph'] and not any(got[5]), got)
+        a.open_file(d.path('a.py'))
+        b.move_to(0, 11)
+        a.quick_fix()
+        check('spelling: Alt+Enter offers corrections', a.popups and a.popups[-1].items[0].label == 'the', a.popups and [i.label for i in a.popups[-1].items[:3]])
+        a.popups[-1].on_select(a.popups[-1].items[0])
+        a.popups.clear()
+        check('spelling: and corrects', b.lines[0].startswith('# This is the first'), b.lines[0])
+        b.move_to(0, b.lines[0].index('recieving') + 2)
+        a.quick_fix()
+        a.popups[-1].on_select(next(i for i in a.popups[-1].items if i.value[0] == 'add'))
+        a.popups.clear()
+        check('spelling: a word of yours is kept', marks(b, [0]) == [[]], marks(b, [0]))
+        check('spelling: a commit message with a mistake is stopped once', 'teh' in a.git_commit_with([], 'Fix teh parser') and
+              a.misspelled_text('Fix the parser') == [])
+        a.toggle_spell()
+        check('spelling: it can be turned off', marks(b, [1]) == [[]])
+        a.toggle_spell()
+    finally:
+        a.stop_services()
+
+def assistant_registry_tests():
+    """More assistants without code: assistants.json lists a program that answers (and edits files)."""
+    from tidea import assistants, updater
+    from tidea.cliassistant import config_path
+    d = Dir()
+    d.write('a.py', b'x = 1\n')
+    bot = d.write('bot.py', b"""import sys, os
+q = sys.argv[1] if len(sys.argv) > 1 else sys.stdin.read()
+print('Echo:', q.split(chr(10))[0])
+if 'edit' in q:
+    open('a.py', 'w').write('x = 2\\n')
+""")
+    a = make_app(d.root, ['a.py'])
+    a.resync_terminal = lambda: None
+    old_setting = updater.settings().get('assistant')
+    try:
+        check('assistants: Claude Code and OpenCode come with the IDE', assistants.NAMES[:2] == ['Claude', 'OpenCode'], assistants.NAMES)
+        a.edit_assistants()
+        check('assistants: AI Assistants… opens the file with an example', a.buf.path == os.path.realpath(config_path()) and 'Gemini' in a.buf.text())
+        a.buf.set_text(json.dumps([{'name': 'Echo', 'product': 'Echo Bot', 'command': [sys.executable, bot, '{prompt}'], 'edits': True, 'icon': '◎'},
+                                   {'name': 'broken'}]))
+        a.save_buffer(a.buf)
+        check('assistants: saved, the new one is there (a broken entry is left out)', 'Echo' in assistants.NAMES and 'broken' not in assistants.NAMES and
+              'Echo' in a.status_text, (assistants.NAMES, a.status_text))
+        a.settings_dialog()
+        dialog = a.popups.pop()
+        field = next(f for f in dialog.fields if f.label.startswith('AI assistant'))
+        check('assistants: it can be chosen in Settings', 'Echo Bot' in field.choices and field.choices[-1].endswith('Echo Bot'), field.choices)
+        field.choice = field.choices.index('Echo Bot')
+        err = dialog.on_ok([f.value for f in dialog.fields])
+        check('assistants: chosen', not err and a.ai_tabs() == ('Echo',) and 'Echo' in a.visible_bottom_tabs(), (err, a.ai_tabs()))
+        labels = [it[0] for _, items in a.menus() for it in items if it]
+        check('assistants: the menus name it', 'Ask Echo…' in labels, [x for x in labels if 'Ask' in x])
+        a.open_file(d.path('a.py'))
+        a.ask_claude('please edit the file')
+        ch = a.claude_chat()
+        check('assistants: it answers in its window', pump(a, lambda: not ch.busy and any(e[0] == 'assistant' for e in ch.snapshot()), 20) and
+              'Echo: please edit the file' in str(ch.snapshot()), ch.snapshot())
+        check('assistants: its edits are shown and offered for review', pump(a, lambda: d.read('a.py') == b'x = 2\n' and a.buf.lines[0] == 'x = 2', 10) and
+              ('Echo' in a.status_text or a.popups), (a.status_text, a.popups and a.popups[-1].title))
+        a.popups.clear()
+        got = []
+        a.ai_oneshot('one question', lambda t, e: got.append((t, e)))
+        check('assistants: one question without a chat', pump(a, lambda: got, 15) and 'Echo: one question' in got[0][0], got)
+        check('assistants: a tab icon of its own', '◎ Echo' in screen_text(a) or a.bottom_tab != 'Echo')
+    finally:
+        updater.save_settings({**updater.settings(), 'assistant': old_setting or 'claude'})
+        try:
+            os.remove(config_path())
+        except OSError:
+            pass
+        assistants.reload()
+        a.stop_services()
+
+def hover_tests():
+    """What the mouse is over is highlighted: menus, buttons, rows of the tree; not the text of the editor."""
+    from tidea import term as cur
+    from tidea.widgets import ConfirmDialog
+    d = Dir()
+    d.write('a.py', b'print(1)\n' * 30)
+    a = make_app(d.root, ['a.py'])
+
+    def hover(y, x):
+        a.handle_mouse(cur.Mouse(x, y, cur.HOVER))
+        check_dirty = a.dirty
+        a.draw()
+        return check_dirty
+
+    def bgs(y, x1, x2):
+        return {a.screen.cells[y][i][1][1] for i in range(x1, x2)}
+    a.draw()
+    row = ''.join(c[0] for c in a.screen.cells[0])
+    x = row.index('Edit')
+    check('hover: moving the mouse redraws', hover(0, x + 1))
+    check('hover: a menu of the menu bar', bgs(0, x, x + 4) == {'hover_bg'}, bgs(0, x, x + 4))
+    hover(0, 0)
+    check('hover: and back', 'hover_bg' not in bgs(0, x, x + 4))
+    py, px, ph, pw = a.r_project
+    hover(py + 1 + len(a.tree_nodes) - 1, px + 3)
+    check('hover: a row of the project tree', bgs(py + len(a.tree_nodes), px, px + pw) == {'hover_bg'})
+    ty, tx, th, tw = a.text_rect
+    hover(ty + 3, tx + 4)
+    check('hover: not the text of the editor', 'hover_bg' not in bgs(ty + 3, tx, tx + tw))
+    a.open_menu(1)
+    a.draw()
+    y0, x0, h, w = a.popups[-1].rect
+    hover(y0 + 2, x0 + 4)
+    check('hover: in a menu the mouse chooses the item', a.popups[-1].sel == 1 and bgs(y0 + 2, x0 + 1, x0 + w - 1) == {'popup_sel'})
+    a.popups.clear()
+    a.popups.append(ConfirmDialog('Q', 'Sure?', [('Yes', None), ('No', None)]))
+    a.draw()
+    dlg = a.popups[-1]
+    b1, b2 = dlg.btn_pos[1]
+    hover(dlg.rect[0] + dlg.rect[2] - 2, b1 + 1)
+    check('hover: a button of a dialog', bgs(dlg.rect[0] + dlg.rect[2] - 2, b1, b2) == {'hover_bg'})
+    a.popups.clear()
+    a.stop_services()
+
 
 def main():
     for title, fn in (('Files on disk', format_tests), ('Changes by other programs', conflict_tests), ('Crash recovery', recovery_tests),
                       ('Project-wide edits', project_edit_tests), ('Git and encodings', git_encoding_tests), ('Undo', undo_tests), ('JSON, YAML, TOML, CSS, HTML', markup_tests), ('Vim mode', vim_tests),
-                      ('Interactive rebase', rebase_tests), ('Speed', speed_tests), ('Big projects', index_tests), ('Program output and terminal', output_tests), ('Settings', settings_tests), ('Project panel', project_panel_tests), ('Moving files', move_tests), ('Indentation and .editorconfig', editorconfig_tests), ('Cloning', clone_tests), ('Trusted projects', trust_tests), ('Tests on save', tests_on_save_tests), ('Running programs', live_debug_tests), ('SQL', sql_tests), ('Worktrees and bisect', worktree_tests), ('Notebooks', notebook_tests), ('Several folders', folder_tests), ('Databases', database_tests), ('Search everywhere', search_tests),
+                      ('Interactive rebase', rebase_tests), ('Speed', speed_tests), ('Big projects', index_tests), ('Program output and terminal', output_tests), ('Settings', settings_tests), ('Project panel', project_panel_tests), ('Moving files', move_tests), ('Indentation and .editorconfig', editorconfig_tests), ('Cloning', clone_tests), ('Trusted projects', trust_tests), ('Tests on save', tests_on_save_tests), ('Running programs', live_debug_tests), ('SQL', sql_tests), ('Worktrees and bisect', worktree_tests), ('Notebooks', notebook_tests), ('Debugging notebooks', notebook_debug_tests), ('Kernels of Jupyter', jupyter_kernel_tests), ('Several folders', folder_tests), ('Big files and logs', big_file_tests), ('Containers window', containers_window_tests), ('Restart Frame, watchpoints, recording', debugger_more_tests), ('New code in a Python program', python_new_code_tests), ('Java threads and memory', java_monitor_tests), ('Sessions over SSH', session_tests), ('Spelling', spelling_tests), ('More AI assistants', assistant_registry_tests), ('Mouse hover', hover_tests), ('Databases', database_tests), ('Search everywhere', search_tests),
                       ('Assembly', assembly_editor_tests), ('Debugger connections', connection_tests), ('Compilers', toolchain_tests),
-                      ('AI assistants', assistant_tests), ('Language servers', server_tests), ('Clipboard and terminal', terminal_tests), ('Containers', container_tests), ('Projects on a server', ssh_tests), ('Docker', real_container_test), ('Debugging one test', test_debug_tests), ('Files before the edits of OpenCode', snapshot_tests),
+                      ('AI assistants', assistant_tests), ('Language servers', server_tests), ('Clipboard and terminal', terminal_tests), ('Containers', container_tests), ('Projects on a server', ssh_tests), ('Docker', real_container_test), ('Containers window with Docker', real_containers_window_test), ('Debugging one test', test_debug_tests), ('Files before the edits of OpenCode', snapshot_tests),
                       ('Russian', lambda: translation_tests.run(check))):
         print(title)
         try:

@@ -7,6 +7,7 @@ import queue
 import re
 import shutil
 import subprocess
+import sys
 import threading
 
 from . import buildsys, debugplace
@@ -101,9 +102,54 @@ class JavaLive(Live, JavaBackend):
         super()._event(f)
 
 
+def python_of(how):
+    """The interpreter of a Python process: its program (resolved on the PATH when it was started by name)."""
+    exe = how.get('exe') or ''
+    if exe and not os.path.isabs(exe) and sys.platform == 'darwin' and how.get('pid'):
+        try:          # ps shows the program as it was started; lsof knows the file
+            out = subprocess.run(['lsof', '-a', '-p', str(how['pid']), '-d', 'txt', '-Fn'], capture_output=True, text=True, timeout=10).stdout
+            exe = next((line[1:] for line in out.splitlines() if line.startswith('n') and os.path.basename(line[1:]).lower().startswith('python')), exe)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    if exe and not os.path.isabs(exe):
+        exe = shutil.which(exe) or ''
+    return exe if exe and os.path.isfile(exe) else None
+
+
+def python_version(exe):
+    try:
+        out = subprocess.run([exe, '-I', '-c', 'import sys; print(*sys.version_info[:2])'], capture_output=True, text=True, timeout=20,
+                             stdin=subprocess.DEVNULL, **({'creationflags': 0x08000000} if WINDOWS else {})).stdout.split()
+        return tuple(int(x) for x in out[:2]) if len(out) >= 2 else None
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        return None
+
+
+def remote_exec_ready(how):
+    """-> (interpreter, None) when sys.remote_exec of Python 3.14 can attach to the process, else (None, why)."""
+    exe = python_of(how)
+    if not exe:
+        return None, 'its Python is not found'
+    version = python_version(exe)
+    if not version:
+        return None, 'its Python does not start'
+    if version < (3, 14):
+        return None, ('it is Python %d.%d; attaching without gdb needs Python 3.14 or newer' if sys.platform.startswith('linux') else
+                      'it is Python %d.%d; attaching needs Python 3.14 or newer') % version
+    return exe, None
+
+
 class PythonLive(Live, PythonBackend):
     def attach(self, console, on_exit):
         self.program = AttachedProgram(self.app, console, on_exit, lambda: self.wfile and self._req('detach', timeout=3))
+        if not elsewhere(self.app):
+            exe, why = remote_exec_ready(self.rc)
+            if exe:
+                return self.attach_remote_exec(exe)
+            if WINDOWS or not sys.platform.startswith('linux'):
+                raise DebugError(why)
+            if not shutil.which('gdb'):
+                raise DebugError(why)
         if elsewhere(self.app):
             relay, port, helper = debugplace.python_relay(self.app, self.HELPER)
             self.wfile, rfile = io.TextIOWrapper(relay.stdin, encoding='utf-8'), io.TextIOWrapper(relay.stdout, encoding='utf-8')
@@ -149,6 +195,68 @@ class PythonLive(Live, PythonBackend):
             self.program.finished(0)
         threading.Thread(target=read, daemon=True).start()
         return self.program
+
+    def attach_remote_exec(self, exe):
+        """Python 3.14+: sys.remote_exec runs the helper in the process when its main thread is at a safe point (any system)."""
+        import socket
+        import tempfile
+        srv = socket.socket()
+        srv.bind(('127.0.0.1', 0))
+        srv.listen(1)
+        srv.settimeout(30)
+        port, helper = srv.getsockname()[1], self.HELPER
+        fd, script = tempfile.mkstemp(prefix='tidea-attach-', suffix='.py')
+        with os.fdopen(fd, 'w', encoding='utf-8') as f:
+            f.write('exec(compile(open(%r, encoding="utf-8").read(), %r, "exec"), {"__name__": "tidea_live", "__file__": %r, "PORT": %d})\n'
+                    % (helper, helper, helper, port))
+        cmd = [exe, '-I', '-c', 'import sys; sys.remote_exec(%d, %r)' % (self.rc['pid'], script)]
+        try:
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL, **({'creationflags': 0x08000000} if WINDOWS else {}))
+            if r.returncode and sys.platform == 'darwin' and explain_remote_exec(r.stderr).startswith('macOS'):
+                # only root may do it on macOS: the same command with sudo in the Terminal, where the password can be typed
+                import shlex
+                line = 'sudo ' + ' '.join(shlex.quote(c) for c in cmd)
+                self.app.post(lambda: (self.app.run_in_terminal(line),
+                                       self.app.status('macOS lets only root attach to a process: type your password in the Terminal')))
+                srv.settimeout(180)
+            elif r.returncode:
+                srv.close()
+                raise DebugError(explain_remote_exec(r.stderr))
+            try:
+                conn, _ = srv.accept()
+            except OSError:
+                raise DebugError('the program does not answer: its main thread is busy outside Python (or it disabled remote debugging)')
+            finally:
+                srv.close()
+        except subprocess.TimeoutExpired:
+            srv.close()
+            raise DebugError('Python did not answer')
+        finally:
+            try:
+                os.remove(script)
+            except OSError:
+                pass
+        conn.settimeout(None)
+        self.wfile, rfile = conn.makefile('w', encoding='utf-8'), conn.makefile('r', encoding='utf-8')
+
+        def read():
+            self._read(rfile)
+            self.program.finished(0)
+        threading.Thread(target=read, daemon=True).start()
+        return self.program
+
+
+def explain_remote_exec(error):
+    text = (error or '').strip()
+    if 'PermissionError' in text or 'Operation not permitted' in text or 'denied' in text.lower():
+        if sys.platform == 'darwin':
+            return 'macOS lets only root attach to another process: run the IDE with sudo, or start the program from the IDE'
+        if not WINDOWS:
+            return 'the system does not allow it: sudo sysctl kernel.yama.ptrace_scope=0'
+        return 'Windows does not allow it: the program runs as another user'
+    if 'disable' in text.lower() and 'remote' in text.lower():
+        return 'the program has remote debugging turned off (PYTHON_DISABLE_REMOTE_DEBUG or -X disable_remote_debug)'
+    return (text.splitlines() or ['sys.remote_exec failed'])[-1][-200:]
 
 
 class GdbLive(Live, GdbBackend):
@@ -260,7 +368,7 @@ def program_kind(pid, exe, args, roots):
         m = re.search(r'jdwp=\S*address=(?:([\w.*-]+):)?(\d+)', line)
         return {'lang': 'java', 'pid': pid, 'host': '127.0.0.1', 'port': int(m.group(2)) if m else 0}
     if re.fullmatch(r'python[\d.]*w?|pypy[\d.]*', name):
-        return {'lang': 'python', 'pid': pid}
+        return {'lang': 'python', 'pid': pid, 'exe': exe}
     if name in ('node', 'nodejs'):
         m = re.search(r'--inspect(?:-brk)?=(?:[\w.]+:)?(\d+)', line)
         return {'lang': 'javascript', 'pid': pid, 'port': int(m.group(1)) if m else 0}
@@ -321,8 +429,8 @@ class LiveDebugMixin:
         if lang == 'java' and not how['port']:
             self.status('Start this program with -agentlib:jdwp=transport=dt_socket,server=y,suspend=n,address=5005', error=True)
             return
-        if lang == 'python' and (WINDOWS or not (self.there_is('gdb') if elsewhere(self) else shutil.which('gdb'))):
-            self.status('Attaching to Python needs gdb and Linux', error=True)
+        if lang == 'python' and elsewhere(self) and not self.there_is('gdb'):
+            self.status('Attaching to Python there needs gdb', error=True)
             return
         if self.debug and self.debug.active:
             self.debug.stop()
@@ -371,7 +479,54 @@ class LiveDebugMixin:
         if then is None and self.debug and self.debug.active and type(self.debug.backend) in (JavaBackend, JavaLive):
             self.reload_classes()
             return None
+        if then is None and self.debug and self.debug.active and isinstance(self.debug.backend, PythonBackend):
+            self.reload_python()
+            return None
         return super().action_build(then)
+
+    def reload_python(self):
+        """The changed functions of the saved Python files get their new code in the running program."""
+        session = self.debug
+        self.save_all(quiet=True)
+        paths = [b.path for b in self.buffers if b.path and b.path.endswith('.py')]
+        stamps = getattr(self, '_py_reloaded', {})
+        changed = [p for p in paths if os.path.exists(p) and os.path.getmtime(p) != stamps.get(p, getattr(session, 'started_at', 0))]
+        if not changed:
+            changed = paths
+        there = [self.there(p) for p in changed] if elsewhere(self) else changed
+
+        def work():
+            try:
+                rows = session.backend._req('reload', paths=there)
+                error = None
+            except DebugError as e:
+                rows, error = [], str(e)
+            self.post(lambda: done(rows, error))
+
+        def done(rows, error):
+            if error:
+                self.status('The code was not replaced: %s' % error, error=True)
+                return
+            for p in changed:
+                if os.path.exists(p):
+                    stamps[p] = os.path.getmtime(p)
+            self._py_reloaded = stamps
+            n = sum(r[1] for r in rows)
+            added = [x for r in rows for x in r[2]]
+            kept = [x for r in rows for x in r[3]]
+            if not rows:
+                self.status('These files are not used by the running program')
+            elif not n and not added:
+                self.status('The running program has this code already' + ('; %s needs a restart' % ', '.join(kept) if kept else ''))
+            else:
+                from .i18n import trm
+                msg = trm('The running program has the new code: %d functions changed' % n)
+                if added:
+                    msg += trm('; new: %s' % ', '.join(added[:5]))
+                if kept:
+                    msg += trm('; %s keep the old code (restart for them)' % ', '.join(kept[:3]))
+                self.status(msg + trm('; calls that have begun end with the old code'))
+        threading.Thread(target=work, daemon=True).start()
 
     def reload_classes(self):
         """Compile next to the classes the program runs from, then replace the ones that differ."""
@@ -428,14 +583,16 @@ class LiveDebugMixin:
         for title, items in menus:
             if title == 'Run':
                 at = next(i for i, it in enumerate(items) if it and it[0] == 'Debug')
-                items[at + 1:at + 1] = [('Attach to Process…', '', self.attach_dialog), ('Replace Code While Debugging (Java)', 'Ctrl+F9', self.replace_code)]
+                items[at + 1:at + 1] = [('Attach to Process…', '', self.attach_dialog), ('Replace Code While Debugging', 'Ctrl+F9', self.replace_code)]
         return menus
 
     def replace_code(self):
         if self.debug and self.debug.active and type(self.debug.backend) in (JavaBackend, JavaLive):
             self.reload_classes()
+        elif self.debug and self.debug.active and isinstance(self.debug.backend, PythonBackend):
+            self.reload_python()
         else:
-            self.status('Start a Java program with the debugger first (Shift+F9)')
+            self.status('Start a Java or Python program with the debugger first (Shift+F9)')
 
 
 def read(path):

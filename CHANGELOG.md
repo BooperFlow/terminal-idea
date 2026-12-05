@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+- **Big files and logs**: files of any size open for reading; follow the end of a log (tail -f), also on a server; show only some lines (text, warnings, errors); colours for `.log` files.
+- **Containers window** (View → Containers): containers of Docker and Podman, Docker Compose projects and Kubernetes pods; logs, a terminal inside, start, stop, remove, port forwarding, the debugger for Java and Node.js in them.
+- **Several terminals**: tabs in the Terminal window; `+` opens another shell.
+- **Mouse hover**: menus, their items, buttons, tabs, rows of the tree and of the tool windows are highlighted under the mouse; in a menu the mouse chooses the item.
+- **More AI assistants**: any program that answers a prompt (Gemini CLI, Codex, Aider, Ollama…) is added in File → AI Assistants…; the assistants are one list in the code, so new ones need no changes elsewhere.
+- **Spelling** (Russian, English) in comments, strings, Markdown and commit messages; Alt+Enter corrects it.
+- **Sessions over SSH**: a dropped connection does not end the IDE and its programs; `tidea` shows it again.
+- **Java threads and memory** (Run menu): a thread dump that finds deadlocks, the memory by class; also on servers and in containers.
+- **Several folders**: builds and tests run in the folder of the file; Git works in its repository.
+- **Notebooks**: R, Julia, Kotlin and other languages in their Jupyter kernels (Run → Notebook Kernel…); the debugger in Python cells (Shift+F9); Export to HTML; Stop keeps the variables on Windows too.
+- **New code in a running Python program**: Ctrl+F9 while debugging.
+- Fixed: a breakpoint set while a Python program ran under the debugger without breakpoints did not stop it.
+- **Attach to Python 3.14** and newer on Linux, macOS and Windows, without gdb.
+- **Debugger**: Restart Frame (Java, Python, Node.js, and C, C++, Rust, Go in a recording); memory watchpoints for C, C++, Rust and Go; going back (Step Back, Continue Backwards) with gdb's recording or rr.
+
 ## 2.13.0
 - **Java in containers and on servers**: programs are compiled for the Java version there.
 - **Jupyter notebooks**: cells are edited like Python and run with F5; results, tables and pictures are beside them.
