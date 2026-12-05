@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.16.0
 - **AI Effort** (File menu): how hard the assistant thinks, chosen separately for the chat, code completion, edits, commit messages and reviews (`--effort` of Claude Code, `--variant` of OpenCode, any arguments for the assistants of `assistants.json`).
 - The spelling of a commit message is checked in the background: the window no longer stops for up to five seconds.
 - Fixed: closing the commit window while the spelling or the AI review was checked still made the commit.
