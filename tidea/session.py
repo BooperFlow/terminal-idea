@@ -119,6 +119,7 @@ def serve(sock_path, argv, env, rows, cols, where):
     from .term import SETUP
     pid, master = pty.fork()
     if pid == 0:
+        signal.signal(signal.SIGHUP, signal.SIG_DFL)    # the server ignores it; the IDE must not
         os.environ.clear()
         os.environ.update(env)
         try:

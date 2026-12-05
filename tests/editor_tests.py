@@ -3318,6 +3318,7 @@ def containers_window_tests():
         check('removing asks first', a.popups and 'Remove the container old?' in a.popups[-1].message)
         press(a, 'Remove')
         check('and removes', wait(lambda: 'old is removed' in a.status_text) and wait(lambda: row('old') is None), a.status_text)
+        wait(lambda: row('shop'))
         a.cw_do(row('shop'), 'stop')
         check('a Compose project is stopped', wait(lambda: 'shop is stopped' in a.status_text) and 'compose -p shop stop' in calls())
         row('worker-1')
@@ -3764,6 +3765,27 @@ def session_tests():
         check('session: tidea shows it again', 'Edit' in text and 'a.py' in text, text[-500:])
         client(15, keys=[(2, b'\x1b[1;5Q'), (4, b'\x11')], hang_up=False)            # Ctrl+F2 stops the program, Ctrl+Q ends the IDE
         check('session: Ctrl+Q ends it', pump_until(lambda: not session.sessions(), 10), session.sessions())
+        client(12)                                       # a new session, then its server is killed: its IDE must not go on alone
+        socks = [x[0] for x in session.sessions()]
+        ide = subprocess.run(['pgrep', '-f', 'tidea %s' % d.path('a.py')], capture_output=True, text=True).stdout.split()
+        subprocess.run(['pkill', '-f', 'session-serve %s' % socks[0]], capture_output=True) if socks else None
+        check('session: without its server the IDE ends', ide and pump_until(lambda: not any(os.path.exists('/proc/%s' % p) or
+                                                                                               subprocess.run(['kill', '-0', p], capture_output=True).returncode == 0
+                                                                                               for p in ide), 15), ide)
+        # a terminal that is closed while hang-ups are ignored: the IDE ends instead of spinning
+        pid, fd = pty.fork()
+        if pid == 0:
+            sig.signal(sig.SIGHUP, sig.SIG_IGN)
+            os.execve(sys.executable, [sys.executable, '-m', 'tidea', '--no-session', d.path('a.py')], env)
+        end = time.time() + 8
+        while time.time() < end:
+            if sel.select([fd], [], [], 0.2)[0]:
+                try:
+                    os.read(fd, 65536)
+                except OSError:
+                    break
+        os.close(fd)
+        check('a closed terminal ends the IDE', pump_until(lambda: os.waitpid(pid, os.WNOHANG)[0] != 0, 10))
     finally:
         for sock in socks:
             if os.path.exists(sock):
