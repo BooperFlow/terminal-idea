@@ -14,7 +14,7 @@ from collections import OrderedDict
 from itertools import accumulate
 
 from .buffer import Buffer
-from .widgets import Field, InputDialog
+from .widgets import Field, InputDialog, ListItem, ListPopup
 
 STEP = 128                      # the start of every STEP-th line is kept
 CHUNK = 4 << 20                 # bytes read at once while the lines are counted or searched
@@ -84,6 +84,7 @@ class LineIndex:
     def __init__(self, path):
         self.path = path
         self.lock = threading.Lock()
+        self.scanning = threading.Lock()        # one scan at a time: two would count the same lines twice
         self.reset()
 
     def reset(self):
@@ -104,6 +105,10 @@ class LineIndex:
 
     def scan(self, progress=None, stop=None):
         """Read what was added to the file. -> 'grown', 'same' or 'rotated' (the file was replaced or cut: read again)."""
+        with self.scanning:
+            return self._scan(progress, stop)
+
+    def _scan(self, progress=None, stop=None):
         size, ident = self.stat()
         rotated = self.ident is not None and (ident != self.ident or size < self.size)
         if rotated:
@@ -200,6 +205,7 @@ class BigLines:
         self.cache = OrderedDict()
         self.shown = None                   # array of line numbers when a filter is on
         self.file = None
+        self.transform = None               # what is shown of a line (a JSON log as a table)
 
     def __len__(self):
         return max(1, len(self.shown)) if self.shown is not None else self.index.lines     # the editor needs a line
@@ -242,6 +248,8 @@ class BigLines:
                 lines = read_lines(f, start, n)
         except (OSError, ValueError):
             lines = [''] * n
+        if self.transform:
+            lines = [cut(self.transform(x)) for x in lines]
         self.cache[block] = (end is not None and n == STEP, gen, lines)
         if len(self.cache) > CACHE_BLOCKS:
             self.cache.popitem(last=False)
@@ -344,6 +352,7 @@ class BigBuffer(Buffer):
         self.missing = False
         self.search_gen = 0
         self.filter_done, self.filter_pending = True, None
+        self.table = self.header = None
         self.seen = 1                           # lines when the caret was last placed: at the end means following
 
     # ---------- what the editor asks
@@ -490,8 +499,14 @@ class BigBuffer(Buffer):
             self.version += 1
             self.hl.invalidate(0)
             return None
-        rx = compile_query(text, regex, case) if text else None
-        self.filter = (text, regex, case, level, rx)
+        field = None
+        if text and not regex:
+            from .logtable import field_filter, is_json_log
+            field = field_filter(text)
+            if field and not is_json_log(self.raw_head(50)):
+                field = None                    # key=value in an ordinary log is text
+        rx = compile_query(text, regex, case) if text and not field else None
+        self.filter = (text, regex, case, level, rx, field)
         self.lines.shown = array('q')
         self.row, self.col, self.anchor = 0, 0, None
         self.version += 1
@@ -503,16 +518,25 @@ class BigBuffer(Buffer):
         """Add the lines from first on that match the filter (in a thread when there are many)."""
         self.search_gen += 1
         gen = self.search_gen
-        text, regex, case, level, rx = self.filter
+        text, regex, case, level, rx, field = self.filter
         lv = LEVELS[level]
         shown = self.lines.shown
         if shown and shown[-1] >= first:            # the last line was still being written: test it again
             while shown and shown[-1] >= first:
                 shown.pop()
 
-        finder = re.compile(rx.pattern, rx.flags | re.M) if rx is not None else LEVEL_HINTS[level]
+        finder = re.compile(rx.pattern, rx.flags | re.M) if rx is not None else LEVEL_HINTS[level] if not field else None
         low = re.compile(re.escape(text.lower()), re.M) if rx is not None and not regex and not case else None
         test = lv.search if lv is not None else None
+        if field:                               # user_id=42: the value finds the lines, the field decides
+            from .logtable import matches, parse
+            key, op, value = field
+            finder = re.compile(re.escape(value), re.I | re.M) if op != '!=' and value else re.compile('^', re.M)
+            low = None
+            level_test = test
+
+            def test(line):
+                return matches(parse(line), key, op, value) and (level_test is None or level_test(line))
 
         def work():
             placed = keep is None
@@ -652,6 +676,32 @@ class BigBuffer(Buffer):
                     m = ms[0] if d > 0 else ms[-1]
                     return base + j, m.start(), m.end()
         return None
+
+    def raw_head(self, n):
+        """The first lines of the file as they are (not as a table)."""
+        try:
+            with open(self.path, 'rb') as f:
+                return read_lines(f, 0, min(n, self.index.lines))
+        except OSError:
+            return []
+
+    def set_table(self, on):
+        """A JSON log as a table (True), or as it is. -> the Table, or None when the log is no JSON."""
+        from .logtable import Table, is_json_log
+        if on:
+            sample = self.raw_head(400)
+            if not is_json_log(sample):
+                return None
+            self.table = Table(sample)
+            self.header = self.table.header()
+            self.lines.transform = self.table.row
+        else:
+            self.table = self.header = None
+            self.lines.transform = None
+        self.lines.cache.clear()
+        self.hl.invalidate(0)
+        self.version += 1
+        return self.table
 
     def visible_matches(self, rx, top, height):
         out = []
@@ -841,6 +891,9 @@ class BigFileMixin:
         def done(m, wrapped):
             if gen != self._find_gen or b is not self.buf:
                 return
+            if m is not None and b.table:                 # the columns of the table are not those of the file
+                hit = rx.search(b.lines[m[0]])
+                m = (m[0], hit.start(), hit.end()) if hit else (m[0], 0, 0)
             if m is None:
                 self.status('No matches')
             else:
@@ -899,7 +952,7 @@ class BigFileMixin:
             if b is None or not getattr(b, 'big', False):
                 return
         levels = ['every line', 'warnings and errors', 'errors only']
-        cur = b.filter or ('', False, False, 'all', None)
+        cur = b.filter or ('', False, False, 'all', None, None)
         fields = [Field('Show only lines with (empty = all):', cur[0]), Field('Level:', choices=levels),
                   Field('Text is:', choices=['plain text', 'regular expression']), Field('Case:', choices=['ignored', 'matters'])]
         fields[1].choice = ['all', 'warn', 'error'].index(cur[3])
@@ -919,7 +972,82 @@ class BigFileMixin:
             self.status('All lines are shown' if not b.filter else 'Only the lines that match are shown; their numbers are those in the file')
             return None
         self.popups.append(InputDialog('Filter Lines of %s' % b.name, fields, ok, width=76,
-                                       hint='Errors: ERROR, FATAL, CRITICAL, SEVERE, Traceback… · Warnings: WARN, WARNING'))
+                                       hint='JSON logs: field=value, field!=value, field~part (user_id=42) · Errors: ERROR, FATAL, CRITICAL… · Warnings: WARN'))
+
+    def toggle_table(self):
+        b = self.buf
+        if b is None or not getattr(b, 'big', False):
+            self.open_as_log()
+            b = self.buf
+            if b is None or not getattr(b, 'big', False):
+                return
+            if b.loading < 1.0:
+                b.index.scan()
+                b.loading = 1.0
+        if b.table:
+            b.set_table(False)
+            self.status('The log is shown as it is')
+        elif b.set_table(True):
+            self.status('Columns: %s; Filter Lines… takes field=value (user_id=42, level!=info, msg~timeout)' % ', '.join(b.table.columns))
+        else:
+            self.status('This log is not written as JSON (one object a line)', error=True)
+
+    def errors_over_time(self):
+        """Errors and warnings of the log by time; Enter goes to the first of a moment."""
+        b = self.buf
+        if b is None or not getattr(b, 'big', False):
+            self.open_as_log()
+            b = self.buf
+            if b is None or not getattr(b, 'big', False):
+                return
+            if b.loading < 1.0:
+                b.index.scan()
+                b.loading = 1.0
+        from .logtable import bar, buckets, severity, time_of
+        table = b.table
+        self.status('Counting the errors…')
+
+        def work():
+            items, untimed = [], 0
+            hint = re.compile(r'error|warn|fatal|crit|severe|panic|emerg|alert|traceback|exception|"level"|level=|"severity"', re.I)
+            for num, text in b.chunks(0):
+                for j, line in b.matching_lines(text, hint):
+                    kind = severity(line, table)
+                    if kind:
+                        t = time_of(line, table)
+                        if t is None:
+                            untimed += 1
+                        else:
+                            items.append((t, kind, num + j))
+            self.post(lambda: show(items, untimed))
+
+        def show(items, untimed):
+            if not items:
+                self.status('No errors or warnings with a time in this log (%d without a time)' % untimed if untimed else 'No errors or warnings with a time in this log')
+                return
+            import time as _t
+            rows = buckets(items)
+            top = max(r[2] + r[3] for r in rows)
+            day = _t.strftime('%Y-%m-%d', _t.localtime(rows[0][0])) != _t.strftime('%Y-%m-%d', _t.localtime(rows[-1][1]))
+            fmt = '%m-%d %H:%M' if day else '%H:%M:%S'
+            out = []
+            for start, end, errors, warnings, first in rows:
+                label = '%s–%s' % (_t.strftime(fmt, _t.localtime(start)), _t.strftime(fmt, _t.localtime(end)))
+                detail = ('%d errors' % errors if errors else '') + (', ' if errors and warnings else '') + ('%d warnings' % warnings if warnings else '')
+                out.append(ListItem('%s %s' % (label, bar(errors + warnings, top)), detail, first, 'error' if errors else 'warning' if warnings else None))
+            total_e, total_w = sum(r[2] for r in rows), sum(r[3] for r in rows)
+
+            def go(it):
+                if it.value is None:
+                    return
+                if b.filter:
+                    b.set_filter('', level='all')
+                b.row, b.col, b.anchor = it.value, 0, None
+                self.follow_caret = True
+            self.status('%d errors and %d warnings (%d without a time are not counted)' % (total_e, total_w, untimed) if untimed else
+                        '%d errors and %d warnings' % (total_e, total_w))
+            self.popups.append(ListPopup('Errors over Time — %s' % b.name, out, go, filterable=False, width=96))
+        threading.Thread(target=work, daemon=True).start()
 
     def show_all_lines(self):
         b = self.buf
@@ -933,7 +1061,9 @@ class BigFileMixin:
         b = self.buf
         big = b is not None and getattr(b, 'big', False)
         entries = [('Follow the End of File (tail -f)' if not (big and b.follow) else 'Stop Following the End of File', '', self.toggle_follow),
-                   ('Filter Lines…', '', self.filter_lines_dialog)]
+                   ('Filter Lines…', '', self.filter_lines_dialog),
+                   ('Show the Log as Text' if big and b.table else 'Show a JSON Log as a Table', '', self.toggle_table),
+                   ('Errors over Time…', '', self.errors_over_time)]
         if big and b.filter:
             entries.append(('Show All Lines', '', self.show_all_lines))
         for title, items in menus:

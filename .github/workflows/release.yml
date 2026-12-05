@@ -177,6 +177,7 @@ jobs:
         run: |
           sudo apt-get update && sudo apt-get install -y gdb tmux nasm
           sudo apt-get install -y --no-install-recommends hunspell hunspell-en-us hunspell-ru || echo "no hunspell"
+          sudo apt-get install -y --no-install-recommends python3-pandas || echo "no pandas"      # the table viewer of notebooks
           sudo apt-get install -y --no-install-recommends libzmq5 python3-ipykernel r-cran-irkernel || \
             sudo apt-get install -y --no-install-recommends libzmq5 python3-ipykernel || echo "no Jupyter kernels from apt"
           [ -e /usr/share/jupyter/kernels/python3 ] || python3 -m ipykernel install --user || true

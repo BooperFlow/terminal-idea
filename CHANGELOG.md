@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+- **AI review before a commit** (a setting, off by default): the assistant reads the diff, possible bugs are marked on their lines and in Problems; committing again commits anyway.
+- **Notebooks**: View → Notebook Variables lists the variables of the kernel; a table (DataFrame of pandas or polars, NumPy array, list of dicts) opens in a viewer that sorts, filters and scrolls page by page.
+- **Profiling a running program** (Run → Profile a Running Program…): Java through a Flight Recording started by jcmd, Python 3.14 through `sys.remote_exec`; CPU and memory, for as many seconds as you choose.
+- **Containers**: images, volumes and networks; `up`, `up --build` and `down` of the project's compose file; live CPU and memory of containers and pods.
+- **Several programs under the debugger at once** (a server and its client, services), and the Python programs a debugged program starts.
+- **Logpoints** print without stopping the program (Java, Python, Node.js, C, C++, Rust, Go); **Smart Step Into** (Shift+F7) chooses the call of the line.
+- **JSON logs**: shown as a table, filtered by a field (`user_id=42`), errors and warnings over time; also for containers and pods.
+- Fixed: two scans of the same log at once counted its lines twice.
+- **Windows**: sessions that survive a closed console or a dropped SSH connection; spelling with the spell checker of Windows.
+- **Two people in one session**: `tidea --join` watches a session; the owner lets guests type and shares it with another user (File menu).
+- **Remote projects without sshfs**: the project is copied over ssh and kept in step both ways (Windows and macOS too); editing and searching do not wait for the server.
+
 ## 2.14.1
 - Fixed: a kernel of Jupyter that ended at once (a port taken meanwhile) left the cell waiting; now it is started again, and one that cannot start says why in the cell.
 - Fixed: an IDE whose terminal was closed while it ignored hang-ups went on reading nothing and used a whole processor.

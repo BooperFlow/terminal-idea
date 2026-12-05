@@ -873,7 +873,7 @@ class RunningMixin:
         session.pane = 'console'
 
         def exited(prog):
-            if self.debug is session:
+            if session.active:                          # also one of several programs that are debugged
                 session.on_terminated(prog.exit_code)
         try:
             self.run_session = backend.launch(cmd, cwd, console, env, exited)

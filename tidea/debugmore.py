@@ -41,6 +41,41 @@ class DebugMoreMixin:
         if s.restart_frame():
             self.status('%s starts again' % (f.name.split(':')[0] if f else 'The function'))
 
+    NOT_CALLS = frozenset('if for while switch return catch elif sizeof typeof new not and or in is with assert await yield print_function'.split())
+
+    def calls_on_line(self):
+        """The functions called on the line where the program stopped, in order: name( or obj.name("""
+        import re
+        s = self.debug
+        loc = s.location if s else None
+        b = next((x for x in self.buffers if loc and x.path == loc[0]), None)
+        if b is None or not 0 <= loc[1] < len(b.lines):
+            return []
+        line = re.sub(r'"(?:[^"\\]|\\.)*"|\'(?:[^\'\\]|\\.)*\'', '""', b.lines[loc[1]])     # not what strings say
+        line = re.split(r'\s(?:#|//)', line)[0]
+        found = []
+        for m in re.finditer(r'(?<![\w$])(new\s+)?([A-Za-z_$][\w$]*)\s*\(', line):
+            name = m.group(2)
+            if m.group(1) or name in self.NOT_CALLS or name in found:
+                continue
+            found.append(name)
+        return found
+
+    def smart_step_into(self):
+        """Shift+F7: which of the calls of the line to step into."""
+        s = self.debug
+        if not (s and s.suspended):
+            self.status('Stop the program first (a breakpoint, or Pause)')
+            return
+        calls = self.calls_on_line()
+        if not calls:
+            s.step('into')
+            return
+        if len(calls) == 1:
+            s.smart_step(calls[0])
+            return
+        self.popups.append(ListPopup('Step Into', [ListItem(c + '()', '', c, 'method') for c in calls], lambda it: s.smart_step(it.value), width=50))
+
     def step_back(self, kind):
         s = self.debug
         if not (s and s.active):
@@ -137,6 +172,11 @@ class DebugMoreMixin:
                 return
         return super().debug_key(k)
 
+    def extra_keys(self):
+        keys = super().extra_keys()
+        keys['S-F7'] = self.smart_step_into
+        return keys
+
     def menus_base(self):
         menus = super().menus_base()
         s = self.debug
@@ -146,7 +186,7 @@ class DebugMoreMixin:
             at = next((i for i, it in enumerate(items) if it and it[0] == 'Step Out'), None)
             if at is None:
                 continue
-            extra = [('Restart Frame', 'r in Debug', self.restart_frame_action)]
+            extra = [('Smart Step Into', 'Shift+F7', self.smart_step_into), ('Restart Frame', 'r in Debug', self.restart_frame_action)]
             if s and s.active and s.reversible:
                 extra += [('Step Back', 'b in Debug', lambda: self.step_back('over')), ('Step Back Into', '', lambda: self.step_back('into')),
                           ('Step Back Out', '', lambda: self.step_back('out')), ('Continue Backwards', 'B in Debug', lambda: self.step_back('continue'))]

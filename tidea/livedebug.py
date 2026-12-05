@@ -445,7 +445,7 @@ class LiveDebugMixin:
         self.show_bottom('Debug', focus=False)
 
         def exited(prog):
-            if self.debug is session:
+            if session.active:
                 session.on_terminated()
 
         def work():

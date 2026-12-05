@@ -549,14 +549,21 @@ class ToolsMixin:
 
     # ================================================================ remote projects over SSH
     def open_remote_dialog(self):
+        ways = ['copied here and kept in step (only ssh is needed)', 'mounted with sshfs']
+
         def ok(vals):
             target = vals[0].strip()
             m = re.match(r'^([\w.@-]+):(/.*)$', target)
             if not m:
                 return 'Use user@host:/absolute/path'
+            host, path = m.group(1), m.group(2)
+            if vals[1] == ways[0]:
+                if not shutil.which('ssh'):
+                    return 'ssh is needed: install OpenSSH'
+                self.open_remote_copy(host, path)
+                return None
             if not shutil.which('sshfs'):
                 return 'sshfs is needed to mount the remote folder: sudo apt install sshfs'
-            host, path = m.group(1), m.group(2)
             mount = os.path.join(CACHE_HOME, 'remote', re.sub(r'[^\w.-]', '_', host + path))
             os.makedirs(mount, exist_ok=True)
             self.status('Connecting to %s…' % host)
@@ -573,14 +580,14 @@ class ToolsMixin:
                 self.post(lambda: self.status('Not connected: log in without a password first (ssh-copy-id %s). %s' % (host, error), error=True) if error
                           else self.open_remote(host, path, mount))
             threading.Thread(target=work, daemon=True).start()
-        self.popups.append(InputDialog('Open Remote Project (SSH)', [Field('user@host:/path/to/project:', '')], ok, width=72,
-                                       hint='Files are mounted with sshfs; Run and the Terminal execute on the server through ssh'))
+        self.popups.append(InputDialog('Open Remote Project (SSH)', [Field('user@host:/path/to/project:', ''), Field('Files:', choices=ways)], ok, width=80,
+                                       hint='Run, builds, tests and the Terminal execute on the server through ssh'))
 
-    def open_remote(self, host, path, mount):
+    def open_remote(self, host, path, mount, sync=False):
         self.open_project(mount)
         if self.project is None or self.project.root != os.path.realpath(mount):
             return                          # unsaved files: the other project stays open
-        self.project.config['remote'] = {'host': host, 'path': path, 'mount': mount}
+        self.project.config['remote'] = dict({'host': host, 'path': path, 'mount': mount}, **({'sync': True} if sync else {}))
         self.project.save_config()
         languages.elsewhere = True
         self.learn_java()
@@ -588,6 +595,8 @@ class ToolsMixin:
 
     def remote(self):
         r = self.project.config.get('remote') if self.project else None
+        if r and r.get('sync'):                 # a copy kept in step (remotesync.py)
+            return r if os.path.isdir(r.get('mount', '')) else None
         return r if r and os.path.ismount(r.get('mount', '')) else None
 
     def remote_command(self, r, cmd, cwd, env, mark=None, tty=False):
@@ -601,11 +610,14 @@ class ToolsMixin:
         line = 'cd %s && %sexec %s%s' % (shlex.quote(there(cwd or r['mount'])), 'echo $$ > %s && ' % mark if mark else '',
                                          'env %s ' % ' '.join(shlex.quote('%s=%s' % (k, there(v))) for k, v in env.items()) if env else '',
                                          ' '.join(shlex.quote(there(a)) for a in cmd))
-        return ['ssh', '-o', 'BatchMode=yes'] + (['-q', '-tt'] if tty else []) + [r['host'], 'exec sh -lc ' + shlex.quote(line)]        # a login shell knows cargo, go, node…
+        from .remotesync import ssh_options
+        if r.get('sync') and hasattr(self, 'sync_before_command'):
+            self.sync_before_command(r)         # what you have saved is there before it runs
+        return ['ssh'] + ssh_options() + (['-q', '-tt'] if tty else []) + [r['host'], 'exec sh -lc ' + shlex.quote(line)]        # a login shell knows cargo, go, node…
 
     def unmount_remote(self):
         r = self.remote()
-        if r:
+        if r and not r.get('sync'):
             tool = shutil.which('fusermount3') or shutil.which('fusermount') or shutil.which('umount')
             if tool:
                 subprocess.run([tool, '-u', r['mount']] if 'fusermount' in tool else [tool, r['mount']], capture_output=True)

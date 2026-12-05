@@ -107,6 +107,8 @@ class DebugSession:
         except DebugError as e:
             self.frames = []
             self.app.status('Debugger: %s' % e, error=True)
+        if self.smart and self._smart_next(path, line, reason):
+            return                                      # on the way to the chosen function: not shown
         self.frame_idx = 0
         self.sel['frames'] = 0
         # stop in user code: skip frames without sources (e.g. inside the JDK) when the reason is an exception
@@ -229,6 +231,52 @@ class DebugSession:
 
     def stop(self):
         self._call(self.backend.stop)
+
+    smart = None
+
+    @staticmethod
+    def function_of(frame):
+        """The name of the function of a frame: 'add:7, rec.c' -> add; 'Main.twice:4' -> twice."""
+        return re.split(r'[:,( ]', frame.name.strip())[0].split('.')[-1] if frame else ''
+
+    def smart_step(self, target):
+        """Step into the call of target on this line, past the other calls (they are stepped over)."""
+        if not self.suspended or not self.frames:
+            return
+        if hasattr(self.backend, 'smart_step'):         # the debugger itself knows how
+            thread = self.thread
+            self._running()
+            self._call(lambda: self.backend.smart_step(thread, target))
+            return
+        self.smart = {'target': target, 'line': self.location, 'depth': len(self.frames), 'left': 80}
+        self.step('into')
+
+    def _smart_next(self, path, line, reason):
+        sm, frames = self.smart, self.frames
+        sm['left'] -= 1
+        here = (path, line - 1) if path else None
+        depth = len(frames)
+        done = None
+        if reason in ('breakpoint', 'exception') or sm['left'] <= 0 or not frames:
+            done = 'stopped'
+        elif depth > sm['depth'] and self.function_of(frames[0]) == sm['target']:
+            done = 'arrived'
+        elif depth > sm['depth']:
+            thread = self.thread
+            self._running()
+            self._call(lambda: self.backend.step(thread, 'out'))        # another call of the line: back out of it
+            return True
+        elif depth == sm['depth'] and here == sm['line']:
+            thread = self.thread
+            self._running()
+            self._call(lambda: self.backend.step(thread, 'into'))       # the next call of the line
+            return True
+        else:
+            done = 'missed'
+        self.smart = None
+        if done == 'missed':
+            self.app.status('%s was not called on that line' % sm['target'], error=True)
+        return False
 
     def restart_frame(self):
         """The selected function starts again: its call is made again and the program stops at its start."""
@@ -476,6 +524,9 @@ class JavaBackend:
             path = self._bp_paths.get((f[1], f[2], int(f[3]))) if hasattr(self, '_bp_paths') else None
             if path:
                 s.on_bp_state(path, int(f[3]) - 1, f[4])
+        elif kind == 'LOG' and hasattr(self.app, 'logpoint_line'):
+            path = self.app.resolve_source(f[1]) if f[1] else None
+            self.app.logpoint_line(path, int(f[2]) if f[2].isdigit() else 0, f[3])
         elif kind == 'KAREL':
             self.app.post(lambda: self.app.karel_frame(f[1], f[2]))
         elif kind == 'KARELWORLD':
@@ -499,7 +550,8 @@ class JavaBackend:
         if not hasattr(self, '_bp_paths'):
             self._bp_paths = {}
         self._bp_paths[(name, pkg, row + 1)] = path
-        self._req('BP', name, pkg, str(row + 1), cond or '')
+        log = self.app.logpoint(path, row) if hasattr(self.app, 'logpoint') else None
+        self._req('BP', name, pkg, str(row + 1), cond or '', log or '')
 
     def set_breakpoint(self, path, row, cond):
         self._bp(path, row, cond)
@@ -609,6 +661,8 @@ class PythonBackend:
         srv.listen(1)
         srv.settimeout(30)
         port = srv.getsockname()[1]
+        if getattr(self.app, 'debug_child_processes', True) and hasattr(self.app, 'debug_child'):
+            env = self.follow_children(env)
         self.program = RunSession(self.app, self._with_helper(cmd, self.HELPER, port), cwd, console, on_exit, env=env)
         self.program.start()
 
@@ -625,6 +679,39 @@ class PythonBackend:
             self._read(conn.makefile('r', encoding='utf-8'))
         threading.Thread(target=accept, daemon=True).start()
         return self.program
+
+    def follow_children(self, env):
+        """Python programs this one starts connect to a socket of the IDE, each a debug session of its own."""
+        import socket
+        kids = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        kids.bind(('127.0.0.1', 0))
+        kids.listen(8)
+        self.kids = kids
+        env = dict(env if env is not None else os.environ)
+        here = os.path.join(os.path.dirname(self.HELPER), 'pychild')
+        env['PYTHONPATH'] = here + (os.pathsep + env['PYTHONPATH'] if env.get('PYTHONPATH') else '')
+        env['TIDEA_DEBUG_CHILD_PORT'] = str(kids.getsockname()[1])
+        env['TIDEA_DEBUG_HELPER'] = self.HELPER
+
+        def accept():
+            while True:
+                try:
+                    conn, _ = kids.accept()
+                except OSError:
+                    return                              # closed: the program has ended
+                conn.settimeout(None)
+                self.app.post(lambda conn=conn: self.app.debug_child(self, conn))
+        threading.Thread(target=accept, daemon=True).start()
+        return env
+
+    def close_children(self):
+        kids = getattr(self, 'kids', None)
+        if kids is not None:
+            self.kids = None
+            try:
+                kids.close()
+            except OSError:
+                pass
 
     @staticmethod
     def _with_helper(cmd, helper, port):
@@ -679,9 +766,10 @@ class PythonBackend:
             def boot():
                 try:
                     for (path, row), cond in self.app.all_breakpoints('python'):
-                        self._req('bp', path=self.app.there(path), line=row + 1, cond=cond or '')
+                        self.set_breakpoint(path, row, cond)
                     self._req('excbp', on=self.app.break_on_exceptions, names=list(getattr(self.app, 'exception_classes', [])))
                     self._req('run')
+                    self.app.post(lambda: s.state == 'starting' and s._running())    # it runs now
                 except DebugError as ex:
                     s.on_error(str(ex))
             threading.Thread(target=boot, daemon=True).start()
@@ -689,9 +777,12 @@ class PythonBackend:
             s.on_suspended('main', self.app.here(m['path']), m['line'], m['reason'], m.get('desc', ''))
         elif e == 'bpstate':
             s.on_bp_state(self.app.here(m['path']), m['line'] - 1, m['state'])
+        elif e == 'log' and hasattr(self.app, 'logpoint_line'):
+            self.app.logpoint_line(self.app.here(m['path']), m['line'], m['text'])
 
     def set_breakpoint(self, path, row, cond):
-        self._req('bp', path=self.app.there(path), line=row + 1, cond=cond or '')
+        log = self.app.logpoint(path, row) if hasattr(self.app, 'logpoint') else None
+        self._req('bp', path=self.app.there(path), line=row + 1, cond=cond or '', log=log or '')
 
     def remove_breakpoint(self, path, row):
         self._req('bpdel', path=self.app.there(path), line=row + 1)
@@ -701,6 +792,9 @@ class PythonBackend:
 
     def step(self, thread, kind):
         self._req('step', kind=kind)
+
+    def smart_step(self, thread, target):
+        self._req('step', kind='into:' + target)        # the helper steps until that function is called from the line
 
     def restart_frame(self, thread, frame):
         self._req('restart', frame=frame)
@@ -736,7 +830,7 @@ class PythonBackend:
         self._req('set', frame=frame, name=name, expr=expr)
 
     def close(self):
-        pass
+        self.close_children()
 
 
 # ====================================================================== C / C++ (gdb MI)
@@ -896,6 +990,9 @@ class ConsoleProgram(PtyProgram):
         pass
 
 
+LOG_MARK = '@@tidea-log@@'              # what gdb prints for a logpoint begins with it (ASCII: MI escapes the rest)
+
+
 class GdbBackend:
     pausing = False
     recording = False           # gdb's process record, or a replay of rr: the program can go back
@@ -978,6 +1075,13 @@ class GdbBackend:
             token, kind, cls, res = rec
             if kind == '&' and ('Process record' in cls or 'record' in cls and 'not support' in cls):
                 self.record_error = cls.strip()
+            if kind == '~' and (cls.startswith(LOG_MARK) or getattr(self, 'log_line', None) is not None):
+                self.log_line = (getattr(self, 'log_line', None) or '') + cls       # what a logpoint prints comes in pieces
+                if '\n' in self.log_line:
+                    line, self.log_line = self.log_line.split('\n', 1)[0], None
+                    m = re.match(re.escape(LOG_MARK) + r' (\S+):(\d+) (.*)', line)
+                    if m and hasattr(self.app, 'logpoint_line'):          # gdb drops the space at the end of an echo
+                        self.app.logpoint_line(m.group(1), int(m.group(2)), re.sub(r' =(?=\S)', ' = ', m.group(3), count=1))
             if kind == '^' and token in self.pending:
                 self.pending.pop(token).put((cls, res))
             elif kind == '*' and cls == 'stopped':
@@ -1137,6 +1241,11 @@ class GdbBackend:
         res = self._req('-break-insert -f %s%s' % ('-c %s ' % self._q(cond) if cond else '', self._q('%s:%d' % (self.app.there(path), row + 1))))
         bk = res.get('bkpt', {})
         self.bp_numbers[(path, row)] = bk.get('number')
+        log = self.app.logpoint(path, row) if hasattr(self.app, 'logpoint') else None
+        if log and bk.get('number'):          # a logpoint: gdb prints and goes on by itself
+            mark = '%s %s:%d %s = ' % (LOG_MARK, os.path.basename(path), row + 1, log)
+            self._req('-break-commands %s "silent" %s %s "echo \\n" "continue"' % (
+                bk['number'], self._q('echo ' + mark.replace('\\', '\\\\')), self._q('output ' + self._expr(log))))
         self.session.on_bp_state(path, row, 'pending' if bk.get('pending') else 'verified')
 
     def remove_breakpoint(self, path, row):

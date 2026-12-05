@@ -132,6 +132,8 @@ class Debugger(bdb.Bdb):
         self.started = threading.Event()
         self.stop_on_uncaught = True
         self.exc_names = set()
+        self.logpoints = {}                     # (path, line) -> expression printed without stopping
+        self.step_target = None                 # (function, frame, line) of a smart step into
         self.first = True
         threading.Thread(target=self._reader, daemon=True).start()
 
@@ -196,6 +198,7 @@ class Debugger(bdb.Bdb):
         path, line = self.canonic(req['path']), int(req['line'])
         if cmd == 'bpdel':
             self.clear_break(path, line)
+            self.logpoints.pop((path, line), None)
             return []
         self.clear_break(path, line)
         import linecache
@@ -203,6 +206,10 @@ class Debugger(bdb.Bdb):
             self.send({'event': 'bpstate', 'path': path, 'line': line, 'state': 'invalid'})
             return []
         self.set_break(path, line, cond=req.get('cond') or None)
+        if req.get('log'):
+            self.logpoints[(path, line)] = req['log']
+        else:
+            self.logpoints.pop((path, line), None)
         self.send({'event': 'bpstate', 'path': path, 'line': line, 'state': 'verified'})
         self.retrace()
         return []
@@ -240,8 +247,39 @@ class Debugger(bdb.Bdb):
             if not self.break_here(frame):
                 self.set_continue()
                 return
+        target = self.step_target
+        if target and not self.break_here(frame):
+            name, origin, line = target
+            if frame.f_code.co_name == name and frame.f_back is origin:
+                self.step_target = None                 # there: it stops at the first line
+            elif frame is origin and frame.f_lineno == line or frame is not origin and self._called_from(frame, origin):
+                self.set_step()                         # still the line, or a call it makes on the way
+                return
+            else:
+                self.step_target = None                 # it was not called: it stops where it is
+        else:
+            self.step_target = None
+        key = (self.canonic(frame.f_code.co_filename), frame.f_lineno)
+        if key in self.logpoints and self.get_break(*key):
+            expr = self.logpoints[key]
+            try:
+                value = _repr.repr(eval(expr, frame.f_globals, frame.f_locals))
+            except Exception as e:  # noqa: BLE001 - the error is what is logged
+                value = '%s: %s' % (type(e).__name__, e)
+            self.send({'event': 'log', 'path': key[0], 'line': key[1], 'text': '%s = %s' % (expr, value)})
+            if not self.stop_here(frame):
+                return                                  # a logpoint: the program goes on
         reason = 'breakpoint' if self.break_here(frame) or self.get_break(self.canonic(frame.f_code.co_filename), frame.f_lineno) else 'step'
         self.interaction(frame, None, reason, '')
+
+    @staticmethod
+    def _called_from(frame, origin):
+        f = frame.f_back
+        while f is not None:
+            if f is origin:
+                return True
+            f = f.f_back
+        return False
 
     def user_return(self, frame, value):
         pass
@@ -299,7 +337,10 @@ class Debugger(bdb.Bdb):
                     kind = req.get('kind')
                     f = self.stack[0] if self.stack else frame
                     self.reply(req, [])
-                    if kind == 'into':
+                    if kind.startswith('into:'):        # into that call of the line, past the others
+                        self.step_target = (kind[5:], f, f.f_lineno)
+                        self.set_step()
+                    elif kind == 'into':
                         self.set_step()
                     elif kind == 'out':
                         self.set_return(f)
@@ -499,6 +540,24 @@ def attach(port):
     dbg.send({'event': 'started'})
 
 
+def attach_child(port):
+    """Before the program begins: it tells the IDE who it is and waits for its breakpoints."""
+    import socket
+    sock = socket.create_connection(('127.0.0.1', port), timeout=30)
+    sock.settimeout(None)
+    dbg = LiveDebugger(sock.makefile('r', encoding='utf-8'), sock.makefile('w', encoding='utf-8'))
+    dbg.trace_everything()
+
+    def forked():                               # a copy made by fork is not debugged: it would share the connection
+        sys.settrace(None)
+        threading.settrace(None)
+    if hasattr(os, 'register_at_fork'):
+        os.register_at_fork(after_in_child=forked)
+    argv = getattr(sys, 'orig_argv', sys.argv)
+    dbg.send({'event': 'started', 'pid': os.getpid(), 'argv': argv})
+    dbg.started.wait(30)
+
+
 def main():
     import socket
     sock = socket.create_connection(('127.0.0.1', int(sys.argv[1])), timeout=30)
@@ -548,3 +607,5 @@ if __name__ == '__main__':
     main()
 elif __name__ == 'tidea_live':            # put into a running program by gdb
     attach(globals()['PORT'])
+elif __name__ == 'tidea_child':           # a Python program started by the one that is debugged
+    attach_child(globals()['PORT'])

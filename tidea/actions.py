@@ -162,8 +162,10 @@ class ActionsMixin(EditingMixin, PanelsMixin, FixesMixin, RunningMixin, VcsMixin
                   Field(self.ai('Claude completions while typing (gray text, Tab accepts; uses your Claude plan):'), choices=['off', 'on']),
                   Field('Editor tab limit (older unmodified tabs close):', choices=['20', '10', '30', 'unlimited']),
                   Field('AI assistant:', choices=[label for label, _ in assistants.choices()]),
-                  Field('The project tree follows the editor:', choices=['on', 'off'])]
+                  Field('The project tree follows the editor:', choices=['on', 'off']),
+                  Field(self.ai('Claude reviews the changes before a commit (marks possible bugs):'), choices=['off', 'on'])]
         fields[12].choice = 0 if st.get('tree_follow', True) else 1
+        fields[13].choice = 1 if st.get('ai_review_commit') else 0
         values = [v for _, v in assistants.choices()]
         fields[11].choice = values.index(st['assistant']) if st.get('assistant') in values else (len(values) - 1 if st.get('assistant') == 'all' else 0)
         fields[9].choice = 1 if st.get('claude_completions') else 0
@@ -177,7 +179,7 @@ class ActionsMixin(EditingMixin, PanelsMixin, FixesMixin, RunningMixin, VcsMixin
         fields[6].choice = modes.index(st['update_mode'])
 
         def ok(vals):
-            lang, cstd, cxxstd, py, cflags, preview, upd, theme, ui, ghost, tabs, assistant, follow = vals
+            lang, cstd, cxxstd, py, cflags, preview, upd, theme, ui, ghost, tabs, assistant, follow, review = vals
             if py.strip() and not os.path.isfile(os.path.expanduser(py.strip())):
                 return 'Python interpreter not found: %s' % py
             old = (cfg.get('lang'), cfg.get('preview', True))
@@ -194,6 +196,7 @@ class ActionsMixin(EditingMixin, PanelsMixin, FixesMixin, RunningMixin, VcsMixin
             s2['claude_completions'] = ghost == 'on'
             s2['assistant'] = dict(assistants.choices())[assistant]
             s2['tree_follow'] = follow == 'on'
+            s2['ai_review_commit'] = review == 'on'
             s2['tab_limit'] = 0 if tabs == 'unlimited' else int(tabs)
             updater.save_settings(s2)
             from .i18n import set_lang
