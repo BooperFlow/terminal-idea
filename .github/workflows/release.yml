@@ -187,6 +187,7 @@ jobs:
       - name: Tests (all languages)
         run: python3 tests/run_tests.py
       - name: Real servers (OpenSSH with sshfs, PostgreSQL, MySQL)
+        if: success() || failure()
         timeout-minutes: 10
         env:
           TIDEA_NEED_SERVERS: '1'

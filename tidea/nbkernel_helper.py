@@ -105,7 +105,7 @@ def shell(line):
     p = subprocess.Popen(line, shell=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
                          env={k: v for k, v in os.environ.items() if k != 'MPLBACKEND'})
     for raw in p.stdout:
-        sys.stdout.write(raw.decode('utf-8', 'replace'))
+        sys.stdout.write(raw.decode('utf-8', 'replace').replace('\r\n', '\n'))
     p.wait()
 
 

@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import traceback
 
 from harness import HOME, keys, make_app, screen_text, typed
 
@@ -1308,7 +1309,7 @@ def tests_on_save_tests():
     a.bottom_visible = False
 
     def save(text):
-        a.buf.lines = [text, '']
+        a.buf.lines = text.split('\n') + ['']
         a.buf.touch()
         a.save_buffer(a.buf)
 
@@ -1329,7 +1330,7 @@ def tests_on_save_tests():
     save('module.exports = (a, b) => a - b;')
     check('a failed test opens the window', ticked(lambda: a.test_results) and a.bottom_visible and a.bottom_tab == 'Tests' and a.failed_tests(), getattr(a, 'test_results', None))
     a.open_file(d.path('b.test.js'))
-    save("const test = require('node:test'); test('other', () => {});")
+    save("const test = require('node:test');\ntest('other', () => {});")
     old = a.test_results
     check('the failed test runs again with the next save', ticked(lambda: a.test_results is not old) and a.failed_tests() and 'other' in str(a.test_results), a.test_results)
     a.toggle_tests_on_save()
@@ -1508,6 +1509,7 @@ def worktree_tests():
     def git(*args):
         return subprocess.run(['git', '-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false'] + list(args), cwd=repo, capture_output=True, text=True, check=True).stdout
     git('init', '-q', '-b', 'main')
+    git('config', 'core.autocrlf', 'false')
     for i in range(12):
         d.write('repo/a.txt', b'number %d\n' % i)
         d.write('repo/.gitignore', b'.tidea\n')
@@ -1538,6 +1540,12 @@ def worktree_tests():
         press(a, 'Show It')
         check('bisect: the commit is shown', 'commit 7' in str(a.popups[-1].lines) and git('branch', '--show-current').strip() == 'main')
         a.popups.clear()
+    begin()
+    for _ in range(20):
+        if a.popups:
+            press(a, 'Cannot')
+    check('bisect: only skipped commits', not a.popups and 'Only skipped' in a.status_text, a.status_text)
+    a.bisect_reset(a.git)
     a.buf.lines[0] = 'mine'
     a.buf.touch()
     a.git_bisect()
@@ -2820,7 +2828,11 @@ def main():
                       ('AI assistants', assistant_tests), ('Language servers', server_tests), ('Clipboard and terminal', terminal_tests), ('Containers', container_tests), ('Projects on a server', ssh_tests), ('Docker', real_container_test), ('Debugging one test', test_debug_tests), ('Files before the edits of OpenCode', snapshot_tests),
                       ('Russian', lambda: translation_tests.run(check))):
         print(title)
-        fn()
+        try:
+            fn()
+        except Exception:               # the other tests still say something
+            traceback.print_exc(file=sys.stdout)
+            check('%s: no exception' % title, False)
     shutil.rmtree(HOME, ignore_errors=True)
     print('\n%s' % ('EDITOR TESTS PASSED' if not FAILS else 'FAILED: %s' % ', '.join(FAILS)))
     return 1 if FAILS else 0

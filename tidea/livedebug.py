@@ -19,7 +19,7 @@ from .widgets import Field, InputDialog, ListItem, ListPopup
 # one line per process of the user: number, program, arguments (tabs between them)
 PROCESSES = r'''if [ -d /proc/self ]; then
 for p in /proc/[0-9]*; do e=$(readlink $p/exe 2>/dev/null) && [ -n "$e" ] && printf '%s\t%s\t%s\n' "${p#/proc/}" "$e" "$(tr '\0\n' '\t ' < $p/cmdline 2>/dev/null)"; done
-else ps -xo pid=,comm=,args= | sed 's/^ *\([0-9]*\)  *\([^ ]*\) */\1	\2	/'; fi'''
+else ps -x -o pid= -o comm= -o args= | sed 's/^ *\([0-9]*\)  *\([^ ]*\) */\1	\2	/'; fi'''
 WINDOWS_PROCESSES = ('[Console]::OutputEncoding = [Text.Encoding]::UTF8; Get-CimInstance Win32_Process | Where-Object ExecutablePath | '
                      'ForEach-Object { "{0}`t{1}`t{2}" -f $_.ProcessId, $_.ExecutablePath, $_.CommandLine }')
 # Python: its code must not run while the interpreter is in the middle of something. With the GIL it waits for a safe moment, without it the thread sleeps

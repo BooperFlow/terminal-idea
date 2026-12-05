@@ -117,15 +117,15 @@ class GitMoreMixin:
         g.refresh_head()
         self.check_external_changes()
         self.git_refresh()
-        m = re.search(r'^([0-9a-f]{40}) is the first (?:bad|new) commit', out, re.M)
+        m = re.search(r'^([0-9a-f]{40}) is the first \'?(?:bad|new)\'? commit', out, re.M)              # newer Git has quotes
         if m:
             sha = m.group(1)
             about = g.run(['log', '-1', '--date=short', '--format=%h  %an, %ad%n%s', sha])[1].strip()
             self.popups.append(ConfirmDialog('The mistake came with this commit', about, [('Show It', lambda: self.bisect_show(g, sha)), ('Back to My Branch', lambda: self.bisect_reset(g))]))
+        elif 'commit could be any of' in out + err:
+            self.status('Only skipped commits are left: the mistake came with one of them', error=True)
         elif rc != 0:
             self.status('Bisect: %s' % ((err or out).strip().splitlines() or ['failed'])[-1][-200:], error=True)
-        elif 'only skipped commits left' in out.lower() + err.lower():
-            self.status('Only skipped commits are left: the mistake came with one of them', error=True)
         else:
             self.bisect_question(g, out)
 
