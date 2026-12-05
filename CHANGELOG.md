@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.14.0
 - **Big files and logs**: files of any size open for reading; follow the end of a log (tail -f), also on a server; show only some lines (text, warnings, errors); colours for `.log` files.
 - **Containers window** (View → Containers): containers of Docker and Podman, Docker Compose projects and Kubernetes pods; logs, a terminal inside, start, stop, remove, port forwarding, the debugger for Java and Node.js in them.
 - **Several terminals**: tabs in the Terminal window; `+` opens another shell.
