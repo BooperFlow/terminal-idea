@@ -1,6 +1,9 @@
 # Changelog
 
-## 2.16.0
+## 2.16.1
+- Fixed, on Python 3.8 to 3.10: new code in a running Python program (Ctrl+F9) missed the methods of classes; debugging a notebook cell failed; a child Python program under the debugger had a wrong name.
+- Fixed: Java did not compile with JDK 17.
+- Tests run on Python 3.8 and JDK 17 too, the oldest the IDE supports.
 - **AI Effort** (File menu): how hard the assistant thinks, chosen separately for the chat, code completion, edits, commit messages and reviews (`--effort` of Claude Code, `--variant` of OpenCode, any arguments for the assistants of `assistants.json`).
 - The spelling of a commit message is checked in the background: the window no longer stops for up to five seconds.
 - Fixed: closing the commit window while the spelling or the AI review was checked still made the commit.
