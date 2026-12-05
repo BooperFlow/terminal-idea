@@ -3355,7 +3355,8 @@ def real_containers_window_test():
         check('Docker: the window lists the containers', wait(lambda: row(names[0]) and row(names[1])), screen_text(a)[-1200:])
         a.cw_logs(row(names[0]))
         b = a.buf
-        check('Docker: their logs, with stderr', wait(lambda: len(b.lines) >= 5) and [b.lines[i] for i in range(4)] == ['line 1', 'line 2', 'line 3', 'oops'],
+        check('Docker: their logs, with stderr', wait(lambda: len(b.lines) >= 5) and          # docker sends stdout and stderr apart: any order
+              sorted(b.lines[i] for i in range(4)) == ['line 1', 'line 2', 'line 3', 'oops'],
               [b.lines[i] for i in range(len(b.lines))])
         a.close_tab(a.cur)
         a.cw_terminal(row(names[0]))
