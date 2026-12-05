@@ -3831,7 +3831,7 @@ if 'edit' in q:
         ch = a.claude_chat()
         check('assistants: it answers in its window', pump(a, lambda: not ch.busy and any(e[0] == 'assistant' for e in ch.snapshot()), 20) and
               'Echo: please edit the file' in str(ch.snapshot()), ch.snapshot())
-        check('assistants: its edits are shown and offered for review', pump(a, lambda: d.read('a.py') == b'x = 2\n' and a.buf.lines[0] == 'x = 2', 10) and
+        check('assistants: its edits are shown and offered for review', pump(a, lambda: d.read('a.py').replace(b'\r\n', b'\n') == b'x = 2\n' and a.buf.lines[0] == 'x = 2', 10) and
               ('Echo' in a.status_text or a.popups), (a.status_text, a.popups and a.popups[-1].title))
         a.popups.clear()
         got = []

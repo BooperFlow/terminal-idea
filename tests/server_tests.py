@@ -360,6 +360,7 @@ def kubernetes_tests():
               'Cannot attach' not in a.status_text, (a.status_text, a.run_console.snapshot()[-5:]))
         if a.debug and a.debug.active:
             a.debug.stop()
+        a.show_bottom('Containers')                     # the debugger has shown its own window
         a.cw_command(row('tidea-node'), 'remove')
         check('Kubernetes: a pod is deleted', wait_ui(lambda: row('tidea-node') is None, 120), editor_tests.screen_text(a)[-800:])
     finally:

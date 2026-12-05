@@ -197,7 +197,9 @@ def run_debug(code, m):
     sock = socket.create_connection(('127.0.0.1', int(m['debug'])), timeout=30)
     sock.settimeout(None)
     dbg = mod.Debugger(sock.makefile('r', encoding='utf-8'), sock.makefile('w', encoding='utf-8'))
-    linecache.cache[path] = (len(text), None, [line + '\n' for line in text.split('\n')], path)     # the notebook as the editor shows it
+    lines = [line + '\n' for line in text.split('\n')]
+    for name in {path, os.path.normcase(os.path.abspath(path))}:        # bdb looks it up as it spells paths (lower case on Windows)
+        linecache.cache[name] = (len(text), None, lines, name)              # the notebook as the editor shows it
     tree = ast.parse(code, path)
     ast.increment_lineno(tree, first - 1)
     last = tree.body and isinstance(tree.body[-1], ast.Expr) and not code.rstrip().endswith(';')

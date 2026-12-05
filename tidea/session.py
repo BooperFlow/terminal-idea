@@ -19,13 +19,17 @@ DETACHED = b'\x1b]777;tidea-detached\x07'      # sent by the server to the termi
 
 
 def folder():
+    """Where the sockets are: a path to a socket may have about 100 characters (104 on macOS), so a long cache folder is not used."""
     from .project import CACHE_HOME
     d = os.path.join(CACHE_HOME, 'sessions')
+    if len(d) > 70:
+        d = os.path.join('/tmp', 'tidea-%d' % os.getuid())
     os.makedirs(d, mode=0o700, exist_ok=True)
-    try:
+    st = os.stat(d)
+    if st.st_uid != os.getuid():
+        raise OSError('%s belongs to another user' % d)
+    if st.st_mode & 0o077:
         os.chmod(d, 0o700)
-    except OSError:
-        pass
     return d
 
 
