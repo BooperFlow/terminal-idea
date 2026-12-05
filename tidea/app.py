@@ -269,6 +269,12 @@ class App(AssistantFileMixin, SpellMixin, SessionMixin, JavaMonitorMixin, DebugM
         except Exception:  # noqa: BLE001
             self.log_error()
         while not self.quit:
+            if getattr(self.term, 'gone', False):           # the terminal was closed: what is edited is saved, the IDE ends
+                try:
+                    self.save_all(quiet=True)
+                except Exception:  # noqa: BLE001
+                    self.log_error()
+                break
             try:
                 self.process_queue()
                 self.periodic()

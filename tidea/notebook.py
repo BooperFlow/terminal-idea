@@ -438,6 +438,14 @@ class ForeignKernel(Kernel):
     def stop(self):
         self.jk.stop()
 
+    def ended(self):
+        if self.running is not None and not self.jk.stopping:
+            said = ''.join(self.jk.output[-8:]).strip()
+            if said:                                    # why it has ended, as far as it said
+                add_output(self.running, {'event': 'stream', 'name': 'stderr', 'text': said + '\n'})
+            self.app.status('%s has ended' % self.name, error=True)
+        super().ended()
+
 
 class CellProgram:
     """A cell under the debugger, as the IDE sees a program: Stop ends the cell, the variables of the notebook stay."""

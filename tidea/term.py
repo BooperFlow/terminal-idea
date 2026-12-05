@@ -370,6 +370,12 @@ class Terminal:
             data = os.read(self.in_fd, 65536)
         except (InterruptedError, BlockingIOError):
             return ''
+        except OSError:                                 # EIO: the terminal has gone
+            data = b''
+        if not data:
+            self.gone = True                            # end of input: the IDE ends instead of waiting for keys forever
+            time.sleep(0.05)
+            return ''
         return self._utf8.decode(data)
 
     # ------------------------------------------------------------ Windows console

@@ -1780,6 +1780,8 @@ def jupyter_kernel_tests():
             print('  skip  the stand-in kernel needs libzmq')
         else:
             fake_kernel_test()
+        if ctypes.util.find_library('zmq') or os.path.exists('/usr/lib/x86_64-linux-gnu/libzmq.so.5'):
+            dying_kernel_test(j)
         python_kernel = next((s for s in jupyter.kernelspecs().values() if any('ipykernel' in a for a in s['argv'])), None)
         if python_kernel:
             ipykernel_test(python_kernel)
@@ -1847,6 +1849,38 @@ def fake_kernel_test():
         check('jupyter: back to Python: the marks become those of Python', b.lines[0] == '# %%' and b.language == 'python', b.lines[:3])
         proc = kernel().proc if a.kernels else None
         check('jupyter: the old kernel ends', proc is None or pump(a, lambda: proc.poll() is not None, 10))
+    finally:
+        a.stop_services()
+
+def dying_kernel_test(j):
+    """A kernel that ends at once is started again; one that always ends says why in the cell."""
+    from tidea import notebook
+    d = Dir()
+    flag = d.path('died')
+    fake = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'fake_kernel.py')
+    d.write('dying.py', ('import os, sys, runpy\nif not os.path.exists(%r):\n    open(%r, "w").write("x")\n    print("cannot bind", flush=True)\n'
+                         '    sys.exit(3)\nrunpy.run_path(%r, run_name="__main__")\n' % (flag, flag, fake)).encode())
+    j.write('kernels/dying/kernel.json', json.dumps({'argv': [sys.executable, d.path('dying.py'), '{connection_file}'], 'display_name': 'Dying',
+                                                     'language': 'kotlin'}).encode())
+    nb = {'cells': [{'cell_type': 'code', 'metadata': {}, 'outputs': [], 'execution_count': None, 'source': ['print hello']}],
+          'metadata': {'kernelspec': {'name': 'dying', 'language': 'kotlin'}}, 'nbformat': 4, 'nbformat_minor': 5}
+    d.write('k.ipynb', json.dumps(nb).encode())
+    a = make_app(d.root, ['k.ipynb'])
+
+    def out():
+        return [line for o in a.buf.cells()[0][0]['outputs'] for line in notebook.output_text(o)]
+    try:
+        a.buf.move_to(1, 0)
+        a.run_cells('one')
+        k = next(iter(a.kernels.values()))
+        check('jupyter: a kernel that ends at once is started again', pump(a, lambda: not k.busy, 30) and out() == ['hello'] and k.jk.starts == 2,
+              (out(), k.jk.starts))
+        j.write('kernels/dying/kernel.json', json.dumps({'argv': [sys.executable, '-c', 'print("boom: a module is missing"); raise SystemExit(1)',
+                                                                  '{connection_file}'], 'display_name': 'Dying', 'language': 'kotlin'}).encode())
+        a.restart_notebook()
+        a.run_cells('one')
+        check('jupyter: one that always ends says why', pump(a, lambda: not a.kernels or not next(iter(a.kernels.values())).busy, 30) and
+              'boom: a module is missing' in out() and 'has ended' in a.status_text, (out(), a.status_text))
     finally:
         a.stop_services()
 
@@ -3284,6 +3318,7 @@ def containers_window_tests():
         check('removing asks first', a.popups and 'Remove the container old?' in a.popups[-1].message)
         press(a, 'Remove')
         check('and removes', wait(lambda: 'old is removed' in a.status_text) and wait(lambda: row('old') is None), a.status_text)
+        wait(lambda: row('shop'))
         a.cw_do(row('shop'), 'stop')
         check('a Compose project is stopped', wait(lambda: 'shop is stopped' in a.status_text) and 'compose -p shop stop' in calls())
         row('worker-1')
@@ -3730,6 +3765,46 @@ def session_tests():
         check('session: tidea shows it again', 'Edit' in text and 'a.py' in text, text[-500:])
         client(15, keys=[(2, b'\x1b[1;5Q'), (4, b'\x11')], hang_up=False)            # Ctrl+F2 stops the program, Ctrl+Q ends the IDE
         check('session: Ctrl+Q ends it', pump_until(lambda: not session.sessions(), 10), session.sessions())
+        reaper = False
+        if sys.platform.startswith('linux'):           # orphans come to this process: a zombie the server left would show
+            import ctypes
+            reaper = ctypes.CDLL(None).prctl(36, 1, 0, 0, 0) == 0       # PR_SET_CHILD_SUBREAPER
+        client(12)                                       # a new session, then its server is killed: its IDE must not go on alone
+        socks = [x[0] for x in session.sessions()]
+        ide = subprocess.run(['pgrep', '-f', 'tidea %s' % d.path('a.py')], capture_output=True, text=True).stdout.split()
+        servers = subprocess.run(['pgrep', '-f', 'session-serve %s' % socks[0]], capture_output=True, text=True).stdout.split() if socks else []
+        subprocess.run(['pkill', '-f', 'session-serve %s' % socks[0]], capture_output=True) if socks else None
+        def running(p):
+            state = subprocess.run(['ps', '-o', 'stat=', '-p', p], capture_output=True, text=True).stdout.strip()
+            return bool(state) and not state.startswith('Z')        # a zombie has ended (a container may have nobody to reap it)
+        check('session: without its server the IDE ends', ide and pump_until(lambda: not any(running(p) for p in ide), 15), ide)
+        if reaper:
+            def reap():
+                for p in servers:                          # the server itself became our child; the IDE must not
+                    try:
+                        os.waitpid(int(p), os.WNOHANG)
+                    except ChildProcessError:
+                        pass
+                return True
+            def left():
+                reap()
+                return [p for p in ide if subprocess.run(['ps', '-o', 'stat=', '-p', p], capture_output=True, text=True).stdout.strip()]
+            check('session: the server waits for its IDE (no zombie)', pump_until(lambda: not left(), 15), left())
+            ctypes.CDLL(None).prctl(36, 0, 0, 0, 0)
+        # a terminal that is closed while hang-ups are ignored: the IDE ends instead of spinning
+        pid, fd = pty.fork()
+        if pid == 0:
+            sig.signal(sig.SIGHUP, sig.SIG_IGN)
+            os.execve(sys.executable, [sys.executable, '-m', 'tidea', '--no-session', d.path('a.py')], env)
+        end = time.time() + 8
+        while time.time() < end:
+            if sel.select([fd], [], [], 0.2)[0]:
+                try:
+                    os.read(fd, 65536)
+                except OSError:
+                    break
+        os.close(fd)
+        check('a closed terminal ends the IDE', pump_until(lambda: os.waitpid(pid, os.WNOHANG)[0] != 0, 10))
     finally:
         for sock in socks:
             if os.path.exists(sock):

@@ -119,6 +119,7 @@ def serve(sock_path, argv, env, rows, cols, where):
     from .term import SETUP
     pid, master = pty.fork()
     if pid == 0:
+        signal.signal(signal.SIGHUP, signal.SIG_DFL)    # the server ignores it; the IDE must not
         os.environ.clear()
         os.environ.update(env)
         try:
@@ -210,10 +211,28 @@ def serve(sock_path, argv, env, rows, cols, where):
                 pass
         if client:
             client.close()
+        end_ide(pid, master)
+
+
+def end_ide(pid, master):
+    """The server ends (the IDE has ended, or the server was told to end): the IDE loses its terminal, saves and ends;
+    then it is waited for, so no zombie is left even where nobody else would collect it (a container without init)."""
+    try:
+        os.close(master)                                # the IDE gets a hang-up and the end of its input
+    except OSError:
+        pass
+    for _ in range(100):
         try:
-            os.waitpid(pid, 0)
-        except OSError:
-            pass
+            if os.waitpid(pid, os.WNOHANG)[0]:
+                return
+        except ChildProcessError:
+            return
+        time.sleep(0.1)
+    try:
+        os.kill(pid, signal.SIGKILL)
+        os.waitpid(pid, 0)
+    except OSError:
+        pass
 
 
 def peek(conn):
@@ -254,8 +273,13 @@ def start(path, ide_args):
     return sock
 
 
+def _terminated(*_):
+    raise SystemExit(0)                                 # through the finally of serve(): the IDE is ended and waited for
+
+
 def serve_main(sock, rows, cols, where, ide_args):
     signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    signal.signal(signal.SIGTERM, _terminated)
     serve(sock, self_command() + ide_args, dict(os.environ, TIDEA_SESSION=sock), int(rows), int(cols), '' if where == '-' else where)
     return 0
 
