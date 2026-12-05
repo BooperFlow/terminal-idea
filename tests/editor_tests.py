@@ -3765,14 +3765,32 @@ def session_tests():
         check('session: tidea shows it again', 'Edit' in text and 'a.py' in text, text[-500:])
         client(15, keys=[(2, b'\x1b[1;5Q'), (4, b'\x11')], hang_up=False)            # Ctrl+F2 stops the program, Ctrl+Q ends the IDE
         check('session: Ctrl+Q ends it', pump_until(lambda: not session.sessions(), 10), session.sessions())
+        reaper = False
+        if sys.platform.startswith('linux'):           # orphans come to this process: a zombie the server left would show
+            import ctypes
+            reaper = ctypes.CDLL(None).prctl(36, 1, 0, 0, 0) == 0       # PR_SET_CHILD_SUBREAPER
         client(12)                                       # a new session, then its server is killed: its IDE must not go on alone
         socks = [x[0] for x in session.sessions()]
         ide = subprocess.run(['pgrep', '-f', 'tidea %s' % d.path('a.py')], capture_output=True, text=True).stdout.split()
+        servers = subprocess.run(['pgrep', '-f', 'session-serve %s' % socks[0]], capture_output=True, text=True).stdout.split() if socks else []
         subprocess.run(['pkill', '-f', 'session-serve %s' % socks[0]], capture_output=True) if socks else None
         def running(p):
             state = subprocess.run(['ps', '-o', 'stat=', '-p', p], capture_output=True, text=True).stdout.strip()
             return bool(state) and not state.startswith('Z')        # a zombie has ended (a container may have nobody to reap it)
         check('session: without its server the IDE ends', ide and pump_until(lambda: not any(running(p) for p in ide), 15), ide)
+        if reaper:
+            def reap():
+                for p in servers:                          # the server itself became our child; the IDE must not
+                    try:
+                        os.waitpid(int(p), os.WNOHANG)
+                    except ChildProcessError:
+                        pass
+                return True
+            def left():
+                reap()
+                return [p for p in ide if subprocess.run(['ps', '-o', 'stat=', '-p', p], capture_output=True, text=True).stdout.strip()]
+            check('session: the server waits for its IDE (no zombie)', pump_until(lambda: not left(), 15), left())
+            ctypes.CDLL(None).prctl(36, 0, 0, 0, 0)
         # a terminal that is closed while hang-ups are ignored: the IDE ends instead of spinning
         pid, fd = pty.fork()
         if pid == 0:
