@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.14.1
 - Fixed: a kernel of Jupyter that ended at once (a port taken meanwhile) left the cell waiting; now it is started again, and one that cannot start says why in the cell.
 - Fixed: an IDE whose terminal was closed while it ignored hang-ups went on reading nothing and used a whole processor.
 - A session that is told to end (SIGTERM) ends its IDE, which saves its files, and waits for it: no process is left behind, also in containers without init.
