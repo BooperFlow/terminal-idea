@@ -3801,10 +3801,15 @@ def session_tests():
         return re.sub(rb'\x1b\[[0-9;?<>]*[A-Za-z~]|\x1b\][^\x07]*\x07', b'', out).decode('utf-8', 'replace')
 
     def count():
-        try:
-            return int(d.read('count.txt') or b'0')
-        except (OSError, ValueError):
-            return -1
+        for _ in range(20):                 # the program writes the file again and again: it may be empty just then
+            try:
+                text = d.read('count.txt').strip()
+                if text:
+                    return int(text)
+            except (OSError, ValueError):
+                pass
+            time.sleep(0.02)
+        return -1
     socks = []
     try:
         text = client(25, keys=[(5, b'\x1b[15~')], until=lambda out: count() > 3)
@@ -3814,7 +3819,8 @@ def session_tests():
         check('session: it is there after the connection dropped', len(socks) == 1, session.sessions())
         before = count()
         time.sleep(2)
-        check('session: its program goes on', before > 0 and count() > before, (before, count()))
+        after = count()
+        check('session: its program goes on', before > 0 and after > before, (before, after))
         listed = subprocess.run([sys.executable, '-m', 'tidea', '--sessions'], capture_output=True, text=True, env=env, cwd=root).stdout
         check('session: tidea --sessions lists it', d.root in listed, listed)
         text = client(8)
@@ -4054,10 +4060,15 @@ def windows_session_tests():
         return p, text
 
     def count():
-        try:
-            return int(d.read('count.txt') or b'0')
-        except (OSError, ValueError):
-            return -1
+        for _ in range(20):                 # the program writes the file again and again: it may be empty just then
+            try:
+                text = d.read('count.txt').strip()
+                if text:
+                    return int(text)
+            except (OSError, ValueError):
+                pass
+            time.sleep(0.02)
+        return -1
     p = None
     try:
         p, text = console(['--session', d.path('a.py')], 40, keys=[(10, '\x1b[15~')], until=lambda: count() > 3)
@@ -4067,7 +4078,8 @@ def windows_session_tests():
         check('windows session: it is there after its console has gone', session.sessions(), os.listdir(session.folder()))
         before = count()
         time.sleep(2)
-        check('windows session: its program goes on', before > 0 and count() > before, (before, count()))
+        after = count()
+        check('windows session: its program goes on', before > 0 and after > before, (before, after))
         p, text = console(['--session', d.path('a.py')], 25, until=lambda: False)
         check('windows session: tidea --session shows it again', 'a.py' in text, text[-400:])
     finally:
