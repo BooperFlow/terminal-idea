@@ -279,12 +279,27 @@ class RunMixin:
             nr = max(row, r + delta) if r > row else r
             props[(p, nr)] = v
 
+    def logpoint(self, path, row):
+        """The expression of a breakpoint that only logs (the debugger prints it and goes on), or None."""
+        pr = self._bp_props().get((path, row)) or {}
+        if pr.get('log') and not pr.get('suspend', True) and pr.get('enabled', True) and not pr.get('pass'):
+            return pr['log']
+        return None
+
+    def logpoint_line(self, path, line, text):
+        """What a logpoint has printed, in the console of the program."""
+        def show():
+            if self.run_console:
+                self.run_console.write('⚑ %s:%d  %s\n' % (os.path.basename(path or '?'), line, text), 'sys')
+            self.dirty = True
+        self.post(show)
+
     def start_debug(self, rc):
         self.bp_hits = {}
         return super().start_debug(rc)
 
     def debug_suspended(self, s):
-        if s is self.debug and s.reason == 'breakpoint' and s.location:
+        if s.active and s.reason == 'breakpoint' and s.location:
             key = s.location
             pr = self._bp_props().get(key)
             if pr:

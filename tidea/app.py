@@ -29,10 +29,15 @@ from .javamon import JavaMonitorMixin
 from .session import SessionMixin
 from .spell import SpellMixin
 from .assistant import AssistantFileMixin
+from .remotesync import RemoteSyncMixin
 from .sqlhelp import SqlMixin
 from .trust import TrustMixin
 from .testdebug import TestDebugMixin, test_rows
 from .runx import RunMixin
+from .multidebug import MultiDebugMixin
+from .liveprofile import LiveProfileMixin
+from .nbvars import NotebookVarsMixin
+from .aireview import AiReviewMixin
 from .langx import LangMixin
 from .debugx import DebugMixin
 from .tools import ToolsMixin
@@ -66,11 +71,11 @@ TOKSTYLE = {
     'self': ('constant', ''), 'builtin': ('builtin', ''),
     'log_error': ('error', 'b'), 'log_warn': ('warning', 'b'), 'log_info': ('green', ''), 'log_debug': ('dim', ''), 'log_time': ('comment', ''),
 }
-BOTTOM_TABS = ['Run', 'Debug', 'Karel', 'Build', 'Tests', 'Coverage', 'Profiler', 'Problems', 'Find', 'TODO', 'Git', 'HTTP', 'Database', 'Containers',
+BOTTOM_TABS = ['Run', 'Debug', 'Karel', 'Build', 'Tests', 'Coverage', 'Profiler', 'Problems', 'Find', 'TODO', 'Git', 'HTTP', 'Database', 'Containers', 'Variables',
                'Terminal']        # then those of the assistants (AI_TABS)
-OPTIONAL_TABS = ('Karel', 'Coverage', 'Profiler', 'HTTP', 'Database', 'Containers')
+OPTIONAL_TABS = ('Karel', 'Coverage', 'Profiler', 'HTTP', 'Database', 'Containers', 'Variables')
 BOTTOM_ICONS = {'Run': '▶', 'Build': '⚙', 'Problems': '●', 'Find': '⌕', 'TODO': '☑', 'Terminal': '$', 'Claude': '✦', 'OpenCode': '◈', 'Debug': '✱',
-                'Git': '⎇', 'Karel': '◆', 'Tests': '✓', 'Coverage': '◔', 'HTTP': '⇄', 'Database': '◇', 'Profiler': '⏱', 'Containers': '▣'}
+                'Git': '⎇', 'Karel': '◆', 'Tests': '✓', 'Coverage': '◔', 'HTTP': '⇄', 'Database': '◇', 'Profiler': '⏱', 'Containers': '▣', 'Variables': '▦'}
 LINK_RE = re.compile(r'\(([\w$]+\.java):(\d+)\)|^([^\s:]+\.java):(\d+)')
 
 
@@ -123,7 +128,7 @@ class FindBar:
         return self.matches
 
 
-class App(AssistantFileMixin, SpellMixin, SessionMixin, JavaMonitorMixin, DebugMoreMixin, ContainersWindowMixin, TerminalTabsMixin, BigFileMixin, NotebookMixin, FoldersMixin, AutoTestMixin, LiveDebugMixin, SqlMixin, GitMoreMixin, TrustMixin, TreeMixin, ContainersMixin, TestDebugMixin, ServersMixin, VimMixin, RebaseMixin, OverlayMixin, RemoteMixin, MoreWiringMixin, MoreMixin, WiringMixin, ExtrasMixin, ToolsMixin, FeaturesMixin, DebugMixin, LangMixin, RunMixin, GitMixin, ActionsMixin):
+class App(RemoteSyncMixin, LiveProfileMixin, NotebookVarsMixin, AiReviewMixin, AssistantFileMixin, SpellMixin, SessionMixin, JavaMonitorMixin, DebugMoreMixin, ContainersWindowMixin, TerminalTabsMixin, BigFileMixin, NotebookMixin, FoldersMixin, AutoTestMixin, LiveDebugMixin, SqlMixin, GitMoreMixin, TrustMixin, TreeMixin, ContainersMixin, TestDebugMixin, ServersMixin, VimMixin, RebaseMixin, OverlayMixin, RemoteMixin, MoreWiringMixin, MoreMixin, WiringMixin, ExtrasMixin, ToolsMixin, FeaturesMixin, DebugMixin, LangMixin, RunMixin, MultiDebugMixin, GitMixin, ActionsMixin):
     def __init__(self, scr, path=None):
         self.term = scr
         threading.excepthook = self.thread_error
@@ -165,7 +170,7 @@ class App(AssistantFileMixin, SpellMixin, SessionMixin, JavaMonitorMixin, DebugM
         self.run_scroll = 0
         self.run_input = ''
         self.run_history = []
-        self.lists = {'Build': [], 'Problems': [], 'Find': [], 'TODO': [], 'Git': [], 'Tests': [], 'Coverage': [], 'Database': [], 'Profiler': [], 'Containers': []}
+        self.lists = {'Build': [], 'Problems': [], 'Find': [], 'TODO': [], 'Git': [], 'Tests': [], 'Coverage': [], 'Database': [], 'Profiler': [], 'Containers': [], 'Variables': []}
         self.list_sel = {k: 0 for k in self.lists}
         self.list_top = {k: 0 for k in self.lists}
         self.find_title = ''
@@ -348,6 +353,9 @@ class App(AssistantFileMixin, SpellMixin, SessionMixin, JavaMonitorMixin, DebugM
         self.big_tick()
         self.containers_tick()
         self.git_follow()
+        self.sync_tick()
+        self.multidebug_tick()
+        self.session_tick()
         b = self.buf
         if b and b.lang and self.text_rect[2]:
             self.request_lsp_inlays(b, b.top, b.top + self.text_rect[2])
@@ -825,6 +833,12 @@ class App(AssistantFileMixin, SpellMixin, SessionMixin, JavaMonitorMixin, DebugM
                 cursor = c
         ty = y0 + 1 + fb_h
         th = h - 1 - fb_h
+        header = getattr(b, 'header', None) if b else None
+        if header:                                      # the columns of a log shown as a table
+            gwidth = len(str(b.number(len(b.lines) - 1) if getattr(b, 'big', False) else len(b.lines))) + 5
+            self.put(ty, x0, ' ' * w, t.attr('bright', 'header_bg', 'b'))
+            self.put(ty, x0 + gwidth, header[b.hscroll:], t.attr('bright', 'header_bg', 'b'), w=w - gwidth - 1)
+            ty, th = ty + 1, th - 1
         if not b:
             self.draw_empty_editor(ty, x0, th, w)
             return cursor
@@ -1756,6 +1770,8 @@ class App(AssistantFileMixin, SpellMixin, SessionMixin, JavaMonitorMixin, DebugM
             self.click.append((y0, px, px + len(name) + 2, lambda k=key: (setattr(s, 'pane', k), self.set_focus('bottom'))))
             px += len(name) + 3
         body_y, body_h = y0 + 1, h - 1
+        if self.draw_debug_tabs(body_y, x0, w):     # several programs are debugged
+            body_y, body_h = body_y + 1, body_h - 1
         focused = self.focus == 'bottom'
         if s.pane == 'console':
             return self.draw_console((body_y, x0, body_h, w))
@@ -2164,6 +2180,8 @@ class App(AssistantFileMixin, SpellMixin, SessionMixin, JavaMonitorMixin, DebugM
                 if name == 'Coverage' and not getattr(self, 'coverage', None):
                     continue
                 if name == 'Profiler' and not self.lists.get('Profiler'):
+                    continue
+                if name == 'Variables' and not self.lists.get('Variables'):
                     continue
                 if name == 'HTTP' and self.http_console is None:
                     continue

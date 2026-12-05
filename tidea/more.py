@@ -18,6 +18,13 @@ from .widgets import ConfirmDialog, Field, InputDialog, LineEdit, ListItem, List
 
 
 # ====================================================================== commit tool window
+
+def human_bytes(n):
+    for unit in ('B', 'kB', 'MB', 'GB'):
+        if n < 1000 or unit == 'GB':
+            return ('%d %s' if unit == 'B' else '%.1f %s') % (n, unit)
+        n /= 1000.0
+
 class CommitPopup(Popup):
     translate = False
 
@@ -143,11 +150,18 @@ class CommitPopup(Popup):
             self.note = 'Write a commit message (Tab moves to it)'
             self.focus = 'message'
             return
-        err = self.app.git_commit_with(paths, msg, self.amend, push)
-        if err:
-            self.note = err
-        else:
-            self.done = True
+        def go():
+            err = self.app.git_commit_with(paths, msg, self.amend, push)
+            if err:
+                self.note = err
+            else:
+                self.done = True
+        if getattr(self, 'reviewing', False):
+            return                                      # the review is not done yet
+        if hasattr(self.app, 'ai_review_on') and self.app.ai_review_on():
+            self.app.ai_review_before_commit(self, paths, go)
+            return
+        go()
 
     def _review(self):
         g = self.app.git
@@ -986,13 +1000,18 @@ class MoreMixin:
             return
         self.show_bottom('Run', focus=True)
 
-    def _profile_show(self, title, rows):
+    def _profile_show(self, title, rows, more=()):
+        """more: other parts of the profile, [(title, rows)] (memory, for example)."""
         def show():
-            items = [([(title, 'bright', 'b'), ('   Enter: go to the function', 'dim', '')], None)]
-            for pct, label, extra, target in rows[:300]:
-                bar = '█' * int(pct / 5) + '░' * (20 - int(pct / 5))
-                items.append(([('%5.1f%% ' % pct, 'yellow' if pct > 10 else 'fg', 'b'), (bar + ' ', 'accent', ''), (label, 'fg', ''),
-                               ('  ' + extra, 'dim', '')], target))
+            items = []
+            for n, (head, part) in enumerate([(title, rows)] + list(more)):
+                if n:
+                    items.append(([('', 'dim', '')], None))
+                items.append(([(head, 'bright', 'b'), ('   Enter: go to the function' if not n else '', 'dim', '')], None))
+                for pct, label, extra, target in part[:300]:
+                    bar = '█' * int(pct / 5) + '░' * (20 - int(pct / 5))
+                    items.append(([('%5.1f%% ' % pct, 'yellow' if pct > 10 else 'fg', 'b'), (bar + ' ', 'accent', ''), (label, 'fg', ''),
+                                   ('  ' + extra, 'dim', '')], target))
             self.lists['Profiler'] = items
             self.list_sel['Profiler'] = 1 if len(items) > 1 else 0
             self.show_bottom('Profiler', focus=True)
@@ -1019,7 +1038,47 @@ class MoreMixin:
                          (f, max(0, l - 1), 0)))
         self._profile_show('Python profile (cumulative time, project code)', rows)
 
-    def _profile_jfr(self, jfr, java):
+    def _java_target(self, cls, line):
+        for name, q, f, t, info in self.project.classes():
+            if q == cls or (info.package + '.' + t.binary if info.package else t.binary) == cls:
+                return (f, max(0, line - 1), 0)
+        return None
+
+    def _java_owner_known(self, method):
+        known = self.__dict__.setdefault('_java_known', {})
+        cls = method.split('(')[0].rsplit('.', 1)[0]
+        if cls not in known:
+            known[cls] = self._java_target(cls, 1) is not None
+        return known[cls]
+
+    def _jfr_memory(self, jfr, java):
+        """The allocations a recording has sampled: [(share, class, where, target)], biggest first."""
+        jfr_tool = os.path.join(os.path.dirname(java), 'jfr')
+        try:
+            r = subprocess.run([jfr_tool, 'print', '--events', 'jdk.ObjectAllocationSample', jfr], capture_output=True, text=True, timeout=120)
+        except (OSError, subprocess.TimeoutExpired):
+            return []
+        units = {'bytes': 1, 'byte': 1, 'kB': 1e3, 'MB': 1e6, 'GB': 1e9}
+        sizes, total = {}, 0.0
+        for block in r.stdout.split('jdk.ObjectAllocationSample')[1:]:
+            c = re.search(r'objectClass = ([^\s(]+)', block)
+            w = re.search(r'weight = ([\d.,]+)\s*(bytes?|kB|MB|GB)', block)
+            if not c or not w:
+                continue
+            size = float(w.group(1).replace(',', '')) * units[w.group(2)]
+            stack = re.findall(r'^\s+(\S[^\n]*?\))\s+line:\s*(\d+)', block.split('stackTrace = [', 1)[-1], re.M)
+            frame = next((f for f in stack if self._java_owner_known(f[0])), stack[0] if stack else None)     # the place in the project
+            key = (c.group(1), frame[0].strip() if frame else '', int(frame[1]) if frame else 0)
+            sizes[key] = sizes.get(key, 0) + size
+            total += size
+        rows = []
+        for (cls, method, line), size in sorted(sizes.items(), key=lambda kv: -kv[1])[:200]:
+            owner = method.rsplit('.', 1)[0] if '.' in method.split('(')[0] else ''
+            rows.append((100.0 * size / max(total, 1), cls, '%s · in %s line %d' % (human_bytes(size), method or '?', line),
+                         self._java_target(owner, line) if owner else None))
+        return rows
+
+    def _profile_jfr(self, jfr, java, memory=False):
         jfr_tool = os.path.join(os.path.dirname(java), 'jfr')
         try:
             r = subprocess.run([jfr_tool, 'print', '--events', 'jdk.ExecutionSample', jfr], capture_output=True, text=True, timeout=120)
@@ -1033,19 +1092,17 @@ class MoreMixin:
                 total += 1
                 key = (m.group(1).strip(), int(m.group(2)))
                 counts[key] = counts.get(key, 0) + 1
-        if not total:
+        self.__dict__.pop('_java_known', None)
+        mem = self._jfr_memory(jfr, java) if memory else []
+        if not total and not mem:
             self.post(lambda: self.status('No samples (the program ran too briefly for the profiler)', error=True))
             return
         rows = []
         for (method, line), n in sorted(counts.items(), key=lambda kv: -kv[1]):
             cls = method.rsplit('.', 1)[0] if '.' in method.split('(')[0] else ''
-            target = None
-            for name, q, f, t, info in self.project.classes():
-                if q == cls or (info.package + '.' + t.binary if info.package else t.binary) == cls:
-                    target = (f, max(0, line - 1), 0)
-                    break
-            rows.append((100.0 * n / total, method, '%d samples · line %d' % (n, line), target))
-        self._profile_show('Java profile (CPU samples, top frame)', rows)
+            rows.append((100.0 * n / total, method, '%d samples · line %d' % (n, line), self._java_target(cls, line)))
+        self._profile_show('Java profile (CPU samples, top frame)', rows,
+                           [('Memory allocated (sampled), by class and place', mem)] if memory else ())
 
     def _profile_perf(self, data):
         try:

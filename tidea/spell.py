@@ -25,7 +25,8 @@ sql src stdin stdout stderr str struct sudo svg tcp todo tuple ui uri url urls u
 javascript typescript nodejs postgres postgresql mysql mariadb sqlite docker podman kubernetes kubectl jupyter ipynb tidea macos ios
 lambda lambdas getter setter getters setters boolean namespace namespaces middleware frontend backend runtime runtimes subprocess
 filename filenames username timestamp timestamps hostname offline online plugin plugins readme changelog'''.split())
-INSTALL = 'sudo apt install hunspell hunspell-en-us hunspell-ru (or brew install hunspell)'
+INSTALL = ('add the language in the settings of Windows (Time & Language)' if os.name == 'nt' else
+           'sudo apt install hunspell hunspell-en-us hunspell-ru (or brew install hunspell)')
 
 
 def script_of(word):
@@ -66,7 +67,41 @@ def aspell_has(lang):
     return lang in out or any(d.startswith(lang + '_') for d in out)
 
 
+TAGS = {'en': 'en-US', 'ru': 'ru-RU'}
+
+
+def winspell_command(tag):
+    """The helper that asks the spell checker of Windows (a process of its own: a crash there does not end the IDE)."""
+    if getattr(sys, 'frozen', False):
+        return [sys.executable, '--winspell', tag]
+    return [sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), 'winspell_helper.py'), tag]
+
+
+def winspell_env():
+    from .project import CACHE_HOME
+    os.makedirs(CACHE_HOME, exist_ok=True)
+    return dict(os.environ, TIDEA_WINSPELL_LOG=os.path.join(CACHE_HOME, 'winspell.log'), PYTHONIOENCODING='utf-8')
+
+
+_WINDOWS_HAS = {}
+
+
+def windows_has(lang):
+    if os.name != 'nt':
+        return False
+    if lang not in _WINDOWS_HAS:
+        try:
+            r = subprocess.run(winspell_command(TAGS[lang]) + ['--probe'], capture_output=True, timeout=30, stdin=subprocess.DEVNULL,
+                               env=winspell_env(), creationflags=0x08000000)
+            _WINDOWS_HAS[lang] = r.returncode == 0
+        except (OSError, subprocess.TimeoutExpired):
+            _WINDOWS_HAS[lang] = False
+    return _WINDOWS_HAS[lang]
+
+
 def checker_command(lang):
+    if os.name == 'nt' and not shutil.which('hunspell') and not shutil.which('aspell'):
+        return winspell_command(TAGS[lang]) if windows_has(lang) else None
     if shutil.which('hunspell'):
         d = hunspell_dict(lang)
         if d:
@@ -83,9 +118,10 @@ class Checker:
         cmd = checker_command(lang)
         if not cmd:
             raise OSError('no dictionary for %s' % lang)
-        kw = {'creationflags': 0x08000000} if os.name == 'nt' else {}
+        kw = {'creationflags': 0x08000000, 'env': winspell_env()} if os.name == 'nt' else {}
         self.proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, **kw)
-        self.proc.stdout.readline()                         # the banner
+        if not self.proc.stdout.readline():                 # the banner
+            raise OSError('the spell checker has ended')
         self.lock = threading.Lock()
 
     def check(self, word):
@@ -95,7 +131,10 @@ class Checker:
             self.proc.stdin.flush()
             result = None
             while True:
-                line = self.proc.stdout.readline().decode('utf-8', 'replace').rstrip('\n')
+                raw = self.proc.stdout.readline()
+                if not raw:                                 # it has ended: spelling of this language is off
+                    raise OSError('the spell checker has ended')
+                line = raw.decode('utf-8', 'replace').rstrip('\r\n')
                 if not line:
                     return result
                 if line[0] == '&':
@@ -205,7 +244,7 @@ class SpellMixin:
         st['spell'] = not self.spell_on()
         save_settings(st)
         if st['spell'] and not checker_command('en') and not checker_command('ru'):
-            self.status('Spelling needs hunspell or aspell with dictionaries: %s' % INSTALL, error=True)
+            self.status('Spelling needs a dictionary: %s' % INSTALL, error=True)
         else:
             self.status('Spelling is checked' if st['spell'] else 'Spelling is not checked')
         self.dirty = True

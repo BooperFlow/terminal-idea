@@ -7,11 +7,15 @@ import random
 import re
 import shutil
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
 import time
 import traceback
+
+import faulthandler
+faulthandler.enable()                   # a crash in C code (ctypes, COM) shows where it was
 
 from harness import HOME, keys, make_app, screen_text, typed
 
@@ -2953,9 +2957,8 @@ def snapshot_tests():
 
 FAKE_SSH = r"""#!/bin/sh
 # the "server" is another folder of this computer; sshfs is replaced by copying before and after
-shift 2
 tty=no
-while :; do case "$1" in -q) shift ;; -tt) tty=yes; shift ;; *) break ;; esac; done
+while :; do case "$1" in -o) shift 2 ;; -q) shift ;; -tt) tty=yes; shift ;; *) break ;; esac; done
 echo "$*" >> "$FAKE_SSH_LOG"
 cp -au "$FAKE_MOUNT/." "$FAKE_SERVER/" 2>/dev/null
 export IN_SSH=yes HOME="$FAKE_HOME"
@@ -3244,8 +3247,8 @@ def big_file_tests():
     check('log colours', [k for _, _, k in tokenize_log('Dec  5 10:00:01 host app[1]: level=warn x')[0]] == ['log_time', 'log_warn'])
     a.close_tab(a.cur)
 
-FAKE_DOCKER_PS = "#!/usr/bin/env python3\nimport sys, json, time, os, subprocess\na = sys.argv[1:]\nlog = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'calls.log')\nopen(log, 'a').write(' '.join(a) + '\\n')\nstate = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'state.json')\nst = json.load(open(state)) if os.path.exists(state) else {'web': 'running', 'db': 'running', 'old': 'exited'}\ndef save(): json.dump(st, open(state, 'w'))\nC = {'web': ('nginx:1.27', 'shop', 'web', '0.0.0.0:8080->80/tcp, 0.0.0.0:5005->5005/tcp'), 'db': ('postgres:16', 'shop', 'db', ''), 'old': ('alpine', '', '', '')}\nif a[:2] == ['ps', '-a']:\n    for n, (img, proj, svc, ports) in C.items():\n        if n not in st: continue\n        up = st[n] == 'running'\n        labels = 'com.docker.compose.project=%s,com.docker.compose.service=%s' % (proj, svc) if proj else ''\n        print(json.dumps({'ID': n[:3] + '123', 'Names': 'shop-%s-1' % n if proj else n, 'Image': img, 'State': st[n], 'Status': 'Up 3 hours' if up else 'Exited (0) 2 days ago',\n                          'Ports': ports if up else '', 'Labels': labels}))\nelif a[0] == 'logs' or (a[0] == 'compose' and 'logs' in a):\n    for i in range(3):\n        print('2026-12-05 10:00:0%d INFO hello %d' % (i, i), flush=True)\n    print('2026-12-05 10:00:09 ERROR on stderr', file=sys.stderr, flush=True)\n    time.sleep(120)\nelif a[0] in ('stop', 'start', 'restart', 'rm'):\n    key = {'web123': 'web', 'db123': 'db', 'old123': 'old'}.get(a[-1], a[-1])\n    if key not in st: print('Error: No such container: %s' % a[-1], file=sys.stderr); sys.exit(1)\n    if a[0] == 'rm': del st[key]\n    else: st[key] = 'exited' if a[0] == 'stop' else 'running'\n    save(); print(a[-1])\nelif a[0] == 'exec':\n    os.execvp('sh', ['sh'])\nelif a[0] == 'inspect':\n    print('172.17.0.5 ')\nelif a[0] == 'compose':\n    print('ok')\n"
-FAKE_KUBECTL = '#!/usr/bin/env python3\nimport sys, json, time, os, socket\na = sys.argv[1:]\nopen(os.path.join(os.path.dirname(os.path.abspath(__file__)), \'calls.log\'), \'a\').write(\'kubectl \' + \' \'.join(a) + \'\\n\')\nif a[:2] == [\'config\', \'current-context\']:\n    print(\'kind-dev\')\nelif a[:2] == [\'get\', \'pods\']:\n    pod = lambda n, phase, ready, rc, waiting=None: {\'metadata\': {\'name\': n, \'namespace\': \'default\'}, \'spec\': {\'containers\': [{\'name\': \'app\'}]},\n        \'status\': {\'phase\': phase, \'containerStatuses\': [{\'name\': \'app\', \'ready\': ready, \'restartCount\': rc, \'state\': {\'waiting\': {\'reason\': waiting}} if waiting else {\'running\': {}}}]}}\n    print(json.dumps({\'items\': [pod(\'api-7d9f\', \'Running\', True, 0), pod(\'worker-1\', \'Running\', False, 7, \'CrashLoopBackOff\')]}))\nelif a[0] == \'logs\':\n    print(\'api line 1\', flush=True); time.sleep(120)\nelif a[0] == \'port-forward\':\n    local, inner = a[-1].split(\':\')\n    s = socket.socket(); s.bind((\'127.0.0.1\', int(local or 0))); s.listen(1)\n    print(\'Forwarding from 127.0.0.1:%d -> %s\' % (s.getsockname()[1], inner), flush=True)\n    time.sleep(120)\nelif a[0] == \'delete\':\n    print(\'pod "%s" deleted\' % a[2])\nelif a[0] == \'exec\':\n    os.execvp(\'sh\', [\'sh\'])\n'
+FAKE_DOCKER_PS = "#!/usr/bin/env python3\nimport sys, json, time, os, subprocess\na = sys.argv[1:]\nlog = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'calls.log')\nopen(log, 'a').write(' '.join(a) + '\\n')\nstate = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'state.json')\nst = json.load(open(state)) if os.path.exists(state) else {'web': 'running', 'db': 'running', 'old': 'exited'}\ndef save(): json.dump(st, open(state, 'w'))\nC = {'web': ('nginx:1.27', 'shop', 'web', '0.0.0.0:8080->80/tcp, 0.0.0.0:5005->5005/tcp'), 'db': ('postgres:16', 'shop', 'db', ''), 'old': ('alpine', '', '', '')}\nif a[:2] == ['ps', '-a']:\n    for n, (img, proj, svc, ports) in C.items():\n        if n not in st: continue\n        up = st[n] == 'running'\n        labels = 'com.docker.compose.project=%s,com.docker.compose.service=%s' % (proj, svc) if proj else ''\n        print(json.dumps({'ID': n[:3] + '123', 'Names': 'shop-%s-1' % n if proj else n, 'Image': img, 'State': st[n], 'Status': 'Up 3 hours' if up else 'Exited (0) 2 days ago',\n                          'Ports': ports if up else '', 'Labels': labels}))\nelif a[0] == 'logs' or (a[0] == 'compose' and 'logs' in a):\n    for i in range(3):\n        print('2026-12-05 10:00:0%d INFO hello %d' % (i, i), flush=True)\n    print('2026-12-05 10:00:09 ERROR on stderr', file=sys.stderr, flush=True)\n    time.sleep(120)\nelif a[0] in ('stop', 'start', 'restart', 'rm'):\n    key = {'web123': 'web', 'db123': 'db', 'old123': 'old'}.get(a[-1], a[-1])\n    if key not in st: print('Error: No such container: %s' % a[-1], file=sys.stderr); sys.exit(1)\n    if a[0] == 'rm': del st[key]\n    else: st[key] = 'exited' if a[0] == 'stop' else 'running'\n    save(); print(a[-1])\nelif a[0] == 'exec':\n    os.execvp('sh', ['sh'])\nelif a[0] == 'inspect':\n    print('172.17.0.5 ')\nelif a[0] == 'compose':\n    print('compose ran', ' '.join(a), flush=True)\nelif a[0] == 'stats':\n    print(json.dumps({'Name': 'shop-web-1', 'ID': 'web123', 'CPUPerc': '12.50%', 'MemUsage': '48.2MiB / 7.6GiB'}))\nelif a[0] == 'images':\n    imgs = st.get('images', ['nginx:1.27', 'postgres:16'])\n    for i in imgs: print(json.dumps({'Repository': i.split(':')[0], 'Tag': i.split(':')[1], 'ID': 'sha256:' + str(abs(hash(i)))[:12], 'Size': '187MB', 'CreatedSince': '2 weeks ago'}))\nelif a[0] == 'rmi':\n    imgs = st.get('images', ['nginx:1.27', 'postgres:16'])\n    imgs.remove(a[1]); st['images'] = imgs; save(); print('Untagged:', a[1])\nelif a[:2] == ['volume', 'ls']:\n    for v in st.get('volumes', ['shop_data', 'cache']): print(json.dumps({'Name': v, 'Driver': 'local'}))\nelif a[:2] == ['volume', 'rm']:\n    vs = st.get('volumes', ['shop_data', 'cache']); vs.remove(a[2]); st['volumes'] = vs; save(); print(a[2])\nelif a[:2] == ['network', 'ls']:\n    for n in ('bridge', 'host', 'shop_default'): print(json.dumps({'Name': n, 'Driver': 'bridge', 'ID': n[:4] + 'abcdef01'}))\nelif a[:2] == ['network', 'rm']:\n    print('Error response from daemon: %s is a pre-defined network and cannot be removed' % a[2], file=sys.stderr); sys.exit(1)\nelif a[0] == 'run':\n    st['made'] = a; save(); print('f00dcafe1234')\n"
+FAKE_KUBECTL = '#!/usr/bin/env python3\nimport sys, json, time, os, socket\na = sys.argv[1:]\nopen(os.path.join(os.path.dirname(os.path.abspath(__file__)), \'calls.log\'), \'a\').write(\'kubectl \' + \' \'.join(a) + \'\\n\')\nif a[:2] == [\'config\', \'current-context\']:\n    print(\'kind-dev\')\nelif a[:2] == [\'get\', \'pods\']:\n    pod = lambda n, phase, ready, rc, waiting=None: {\'metadata\': {\'name\': n, \'namespace\': \'default\'}, \'spec\': {\'containers\': [{\'name\': \'app\'}]},\n        \'status\': {\'phase\': phase, \'containerStatuses\': [{\'name\': \'app\', \'ready\': ready, \'restartCount\': rc, \'state\': {\'waiting\': {\'reason\': waiting}} if waiting else {\'running\': {}}}]}}\n    print(json.dumps({\'items\': [pod(\'api-7d9f\', \'Running\', True, 0), pod(\'worker-1\', \'Running\', False, 7, \'CrashLoopBackOff\')]}))\nelif a[0] == \'logs\':\n    print(\'api line 1\', flush=True); time.sleep(120)\nelif a[0] == \'port-forward\':\n    local, inner = a[-1].split(\':\')\n    s = socket.socket(); s.bind((\'127.0.0.1\', int(local or 0))); s.listen(1)\n    print(\'Forwarding from 127.0.0.1:%d -> %s\' % (s.getsockname()[1], inner), flush=True)\n    time.sleep(120)\nelif a[0] == \'delete\':\n    print(\'pod "%s" deleted\' % a[2])\nelif a[0] == \'exec\':\n    os.execvp(\'sh\', [\'sh\'])\nelif a[:2] == [\'top\', \'pods\']:\n    print(\'api-7d9f   3m   41Mi\')\n'
 
 
 def containers_window_tests():
@@ -3343,6 +3346,59 @@ def containers_window_tests():
         keys(a, 'Delete')
         press(a, 'Remove')
         check('a pod is deleted', wait(lambda: 'delete pod api-7d9f' in calls()))
+        # live usage, images, volumes, networks, the compose file of the project
+        a.cw_namespace = None
+        a.cw_refresh()
+        check('CPU and memory of a running container and a pod', wait(lambda: 'CPU 12.50% · 48.2MiB' in screen_text(a) and 'CPU 3m · 41Mi' in screen_text(a)),
+              screen_text(a)[-1500:])
+        d.write('compose.yaml', b'services:\n  web:\n    image: nginx\n')
+        a.cw_refresh()
+        check('the compose file of the project is offered', wait(lambda: row(d.path('compose.yaml'))) and 'compose.yaml' in screen_text(a))
+        keys(a, 'Enter')
+        check('with up, down and build', a.popups and [it.value for it in a.popups[-1].items] == ['up', 'build', 'down', 'logs'])
+        a.popups.clear()
+        a.cw_do(row(d.path('compose.yaml')), 'build')
+        check('up --build runs in a terminal tab', a.terminal and a.terminal.label == 'compose up' and
+              wait(lambda: 'compose -f %s up -d --build' % d.path('compose.yaml') in calls()), calls()[-300:])
+        a.close_all_terminals()
+        a.show_bottom('Containers', focus=True)
+        keys(a, 'v')
+        check('images are listed', wait(lambda: row('nginx:1.27')) and '187MB' in screen_text(a) and 'Images' in screen_text(a), screen_text(a)[-800:])
+        row('nginx:1.27')
+        keys(a, 'Enter')
+        check('an image is run, pulled or removed', a.popups and [it.value for it in a.popups[-1].items] == ['run', 'pull', 'remove'])
+        a.popups.clear()
+        a.cw_do(row('nginx:1.27'), 'run')
+        dlg = a.popups[-1]
+        typed(a, 'web2')
+        keys(a, 'Tab')
+        typed(a, '8081:80')
+        keys(a, 'Enter')
+        check('a container of it is started', wait(lambda: 'run -d --name web2 -p 8081:80 nginx:1.27' in calls()) and
+              wait(lambda: getattr(a, 'cw_view', '') == 'containers'), (calls()[-300:], a.status_text))
+        a.cw_view = 'images'
+        a.cw_refresh()
+        wait(lambda: row('postgres:16'))
+        row('postgres:16')
+        keys(a, 'Delete')
+        check('removing an image asks first', a.popups and 'Remove the image postgres:16?' in a.popups[-1].message)
+        press(a, 'Remove')
+        check('and removes it', wait(lambda: 'rmi postgres:16' in calls()) and wait(lambda: row('postgres:16') is None and row('nginx:1.27')))
+        keys(a, 'v')
+        check('volumes', wait(lambda: row('shop_data')) and 'local' in screen_text(a))
+        row('cache')
+        keys(a, 'Delete')
+        check('removing a volume says its data is lost', a.popups and 'data is lost' in a.popups[-1].message)
+        press(a, 'Remove')
+        check('a volume is removed', wait(lambda: 'volume rm cache' in calls()) and wait(lambda: row('cache') is None))
+        keys(a, 'v')
+        check('networks', wait(lambda: row('shop_default')) and row('bridge'))
+        row('bridge')
+        keys(a, 'Delete')
+        press(a, 'Remove')
+        check('a network that cannot be removed says why', wait(lambda: 'pre-defined network' in a.status_text), a.status_text)
+        keys(a, 'v')
+        check('and back to the containers', wait(lambda: row('shop-web-1')) and dlg is not None)
     finally:
         os.environ['PATH'] = old_path
         a.stop_services()
@@ -3811,6 +3867,226 @@ def session_tests():
                 subprocess.run(['pkill', '-f', sock], capture_output=True)
 
 
+class PtyClient:
+    """A program in a terminal of its own (Linux, macOS), as a user would start it."""
+
+    def __init__(self, argv, env, rows=30, cols=110):
+        import fcntl
+        import pty
+        import termios
+        self.pid, self.fd = pty.fork()
+        if self.pid == 0:
+            os.execve(argv[0], argv, env)
+        fcntl.ioctl(self.fd, termios.TIOCSWINSZ, struct.pack('HHHH', rows, cols, 0, 0))
+        self.out = b''
+    def pump(self, secs=0.3):
+        import select
+        end = time.time() + secs
+        while time.time() < end:
+            if select.select([self.fd], [], [], 0.1)[0]:
+                try: self.out += os.read(self.fd, 65536)
+                except OSError: return False
+        return True
+    def text(self):
+        return re.sub(r'\x1b\[[0-9;?<>]*[A-Za-z~]|\x1b\][^\x07]*\x07|\x1b[()][A-Z0-9]', '', self.out.decode('utf-8', 'replace'))
+    def wait_for(self, s, secs=20):
+        end = time.time() + secs
+        while time.time() < end:
+            if s in self.text(): return True
+            if not self.pump(0.3): break
+        return s in self.text()
+    def send(self, b): os.write(self.fd, b)
+    def clear(self): self.out = b''
+    def close(self, hangup=True):
+        import signal
+        if hangup:
+            try: os.kill(self.pid, signal.SIGHUP)
+            except OSError: pass
+        try: os.close(self.fd)
+        except OSError: pass
+        try: os.waitpid(self.pid, 0)
+        except OSError: pass
+
+
+def session_guest_tests():
+    """Two people in one session: a guest watches, types only when the owner lets him, and another user joins a shared session."""
+    if os.name == 'nt':
+        print('  skip  sessions are for Linux and macOS')
+        return
+    from tidea import session, trust
+    d = Dir()
+    d.write('a.py', b'x = 1\n')
+    trust.set_trust(d.root, True)
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    env = dict(os.environ, SSH_CONNECTION='10.0.0.1 5000 10.0.0.2 22', TERM='xterm-256color', PYTHONPATH=root)
+    env.pop('TIDEA_SESSION', None)
+    py = sys.executable
+    owner = guest = other = None
+    try:
+        owner = PtyClient([py, '-m', 'tidea', d.path('a.py')], env)
+        check('guests: the owner runs the IDE', owner.wait_for('Edit'))
+        guest = PtyClient([py, '-m', 'tidea', '--join'], env)
+        check('guests: tidea --join shows the same IDE', guest.wait_for('a.py') and guest.wait_for('Edit'), guest.text()[-300:])
+        sock = session.sessions()[0][0]
+        check('guests: the session counts the guest', pump_until(lambda: json.load(open(sock[:-5] + '.guests'))['guests'] == 1, 10))
+        guest.send(b'QQQ')
+        owner.clear()
+        owner.pump(1.5)
+        check('guests: a guest cannot type at first', 'QQQ' not in owner.text())
+        owner.send(b'\x1bf')                         # File
+        owner.pump(1)
+        owner.send(b'\x1b[A\x1b[A')                  # Up wraps to Exit, Up again: Guests May Type
+        owner.pump(0.5)
+        check('guests: the owner\'s menu offers it', 'Guests May Type' in owner.text())
+        owner.send(b'\r')
+        owner.pump(1)
+        guest.clear()
+        guest.send(b'WWW')
+        check('guests: when the owner lets him, he types', guest.wait_for('WWW', 10) and owner.wait_for('WWW', 10), owner.text()[-300:])
+        guest.send(b'\x1d')                           # Ctrl+] leaves
+        check('guests: Ctrl+] leaves, the session goes on', guest.wait_for('You have left', 10) and session.sessions())
+        guest.close()
+        guest = None
+        sock = session.sessions()[0][0]
+        from tidea.session import Hub
+        st = json.load(open(sock[:-5] + '.guests'))
+        check('guests: the session knows nobody watches now', pump_until(lambda: json.load(open(sock[:-5] + '.guests'))['guests'] == 0, 5), st)
+        # sharing with another user: here the same user, through the socket of sharing (the user is checked when he connects)
+        import pwd
+        me = pwd.getpwuid(os.getuid()).pw_name
+        owner.send(b'\x1bf')
+        owner.pump(1)
+        owner.send(b'\x1b[A\x1b[A\x1b[A\r')            # File, Up ×3: Share Session…
+        owner.pump(1)
+        owner.send(me.encode() + b'\r')
+        check('guests: shared', pump_until(lambda: json.load(open(sock[:-5] + '.guests')).get('share'), 10), open(sock[:-5] + '.guests').read())
+        share = json.load(open(sock[:-5] + '.guests'))['share']
+        check('guests: only the chosen user may connect', oct(os.stat(os.path.dirname(share)).st_mode)[-3:] == '711')
+        other = PtyClient([py, '-m', 'tidea', '--join', share], env)
+        check('guests: the user it was shared with joins', other.wait_for('Edit', 15), other.text()[-300:])
+        check('guests: Hub knows peers', Hub is not None and session.peer_uid is not None)
+    finally:
+        for c in (owner, guest, other):
+            if c:
+                c.close()
+        for sock, _, _ in session.sessions():
+            subprocess.run(['pkill', '-f', sock], capture_output=True)
+
+def spell_helper_crash_tests():
+    """A spell checker that ends (a crash of the one of Windows, for example) turns spelling off for its language; the IDE goes on."""
+    from tidea import spell
+    real = spell.checker_command
+    spell.checker_command = lambda lang: [sys.executable, '-c', 'import sys; print("@(#) banner", flush=True); sys.stdin.readline(); sys.exit(3)']
+    try:
+        c = spell.Checker('en')
+        try:
+            c.check('word')
+            ended = False
+        except OSError:
+            ended = True
+        check('a spell checker that ends says so', ended)
+        sp = spell.Speller()
+        done = []
+        sp.ask(['first', 'second'], lambda: done.append(1))
+        end = time.time() + 10
+        while 'en' not in sp.missing and time.time() < end:
+            time.sleep(0.05)
+        check('and its language is left unchecked', 'en' in sp.missing and sp.result('second') in (None, 'unknown'), (sp.missing, sp.result('second')))
+        sp.close() if hasattr(sp, 'close') else None
+    finally:
+        spell.checker_command = real
+
+
+def windows_session_tests():
+    """Windows: a session in ConPTY that survives its console, shown again by tidea --session; spelling with Windows itself."""
+    if os.name != 'nt':
+        print('  skip  for Windows')
+        return
+    from tidea import spell
+    for lang, word, right in (('en', 'teh', 'the'), ('ru', 'карова', 'корова')):
+        if spell.windows_has(lang):
+            got = spell.Checker(lang).check(word)
+            check('windows spelling: %s' % lang, got and right in got and spell.Checker(lang).check(right) is None, got)
+        else:
+            log = spell.winspell_env()['TIDEA_WINSPELL_LOG']
+            print('  skip  Windows has no dictionary for %s %s' % (lang, open(log).read()[-800:] if os.path.exists(log) else ''))
+    try:
+        from winpty import PtyProcess
+    except ImportError:
+        print('  skip  sessions on Windows: pywinpty is not installed')
+        return
+    import queue
+    import threading
+    from tidea import session, trust
+    d = Dir()
+    d.write('a.py', b'import time\nfor i in range(100000):\n    open("count.txt", "w").write(str(i))\n    time.sleep(0.1)\n')
+    trust.set_trust(d.root, True)
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    env = dict(os.environ, PYTHONPATH=root)
+    env.pop('TIDEA_SESSION', None)
+
+    def console(args, secs, until=None, keys=()):
+        p = PtyProcess.spawn([sys.executable, '-m', 'tidea'] + args, env=env, dimensions=(30, 110))
+        q, out = queue.Queue(), []
+
+        def read():
+            while True:
+                try:
+                    q.put(p.read(65536))
+                except Exception:  # noqa: BLE001
+                    q.put(None)
+                    return
+        threading.Thread(target=read, daemon=True).start()
+        end, todo = time.time() + secs, list(keys)
+        while time.time() < end:
+            try:
+                chunk = q.get(timeout=0.2)
+            except queue.Empty:
+                chunk = ''
+            if chunk is None:
+                break
+            out.append(chunk)
+            if todo and time.time() > end - secs + todo[0][0]:
+                p.write(todo.pop(0)[1])
+            if until and until():
+                break
+        text = re.sub(r'\x1b\[[0-9;?<>:]*[A-Za-z~]|\x1b\][^\x07]*\x07', '', ''.join(out))
+        return p, text
+
+    def count():
+        try:
+            return int(d.read('count.txt') or b'0')
+        except (OSError, ValueError):
+            return -1
+    p = None
+    try:
+        p, text = console(['--session', d.path('a.py')], 40, keys=[(10, '\x1b[15~')], until=lambda: count() > 3)
+        check('windows session: the IDE runs in it', 'Edit' in text.replace(' ', '') or count() > 3, text[-400:])
+        p.terminate(force=True)                          # the console is closed
+        time.sleep(2)
+        check('windows session: it is there after its console has gone', session.sessions(), os.listdir(session.folder()))
+        before = count()
+        time.sleep(2)
+        check('windows session: its program goes on', before > 0 and count() > before, (before, count()))
+        p, text = console(['--session', d.path('a.py')], 25, until=lambda: False)
+        check('windows session: tidea --session shows it again', 'a.py' in text, text[-400:])
+    finally:
+        if p is not None:
+            try:
+                p.terminate(force=True)
+            except Exception:  # noqa: BLE001
+                pass
+        for sock, _, _ in session.sessions():
+            try:
+                c = session.connect(sock, timeout=3)
+                c.sendall(session.frame(b'w', struct.pack('>HH', 30, 110)) + session.frame(b'd', b'\x1b[1;5Q\x11'))   # Ctrl+F2, Ctrl+Q
+                time.sleep(3)
+                c.close()
+            except OSError:
+                pass
+
+
+
 def pump_until(cond, secs):
     end = time.time() + secs
     while time.time() < end:
@@ -3908,7 +4184,8 @@ if 'edit' in q:
         check('assistants: it answers in its window', pump(a, lambda: not ch.busy and any(e[0] == 'assistant' for e in ch.snapshot()), 20) and
               'Echo: please edit the file' in str(ch.snapshot()), ch.snapshot())
         check('assistants: its edits are shown and offered for review', pump(a, lambda: d.read('a.py').replace(b'\r\n', b'\n') == b'x = 2\n' and a.buf.lines[0] == 'x = 2', 10) and
-              ('Echo' in a.status_text or a.popups), (a.status_text, a.popups and a.popups[-1].title))
+              ('Echo' in a.status_text or a.popups or any(os.path.realpath(p) == os.path.realpath(d.path('a.py')) for p in getattr(ch, 'preimages', {}))),
+              (a.status_text, a.popups and a.popups[-1].title, list(getattr(ch, 'preimages', {}))))     # the status may already say it was reloaded
         a.popups.clear()
         got = []
         a.ai_oneshot('one question', lambda t, e: got.append((t, e)))
@@ -3967,11 +4244,513 @@ def hover_tests():
     a.popups.clear()
     a.stop_services()
 
+FAKE_SSH_COPY = """import os, sys
+args = sys.argv[1:]
+i = 0
+while i < len(args) and args[i].startswith('-'):
+    i += 2 if args[i] in ('-o', '-p', '-i', '-F', '-l') else 1
+os.execvp('sh', ['sh', '-c', ' '.join(args[i + 1:])])
+"""
+
+
+def remote_copy_tests():
+    """A remote project copied and kept in step over ssh (a stand-in ssh: the server is this computer)."""
+    if os.name == 'nt':
+        print('  skip  the stand-in ssh is a script for Linux and macOS')
+        return
+    from tidea.remotesync import Mirror
+    bins = Dir()
+    os.chmod(bins.write('ssh', ('#!%s\n' % sys.executable + FAKE_SSH_COPY).encode()), 0o755)
+    old_path = os.environ['PATH']
+    os.environ['PATH'] = bins.root + os.pathsep + old_path
+    srv = Dir()
+    srv.write('hello.py', b'import os\nprint("on server", os.getcwd())\n')
+    srv.write('node_modules/m/x.js', b'1')
+    srv.write('run.sh', b'echo hi\n')
+    os.chmod(srv.path('run.sh'), 0o755)
+    a = make_app(Dir().root)
+
+    def tick(cond, secs=15):
+        end = time.time() + secs
+        while time.time() < end:
+            a._sync_time = 0
+            a.process_queue()
+            a.periodic()
+            if cond():
+                return True
+            time.sleep(0.1)
+        return False
+
+    def text():
+        return ''.join(t for line in a.run_console.snapshot() for _, t in line)
+    try:
+        a.open_remote_dialog()
+        check('remote copy: the dialog offers it first', a.popups[-1].fields[1].value.startswith('copied here'))
+        a.popups[-1].fields[0].edit.text = 'me@server:' + srv.root
+        keys(a, 'Enter')
+        check('remote copy: opened', pump(a, lambda: a.remote(), 20) and a.remote().get('sync'), a.status_text)
+        root = a.project.root
+        check('remote copy: the files are here, not what tools make', os.path.isfile(os.path.join(root, 'hello.py')) and
+              not os.path.exists(os.path.join(root, 'node_modules')) and os.access(os.path.join(root, 'run.sh'), os.X_OK), os.listdir(root))
+        from tidea import trust
+        trust.set_trust(root, True)
+        a.project.trusted = True
+        b = a.open_file(os.path.join(root, 'hello.py'))
+        b.lines[1] = 'print("edited here", os.getcwd())'
+        b.touch()
+        a.save_buffer(b)
+        check('remote copy: a save goes to the server', tick(lambda: b'edited here' in srv.read('hello.py')))
+        time.sleep(1.1)
+        srv.write('made_there.txt', b'x\n')
+        with open(srv.path('hello.py'), 'a') as f:
+            f.write('# server line\n')
+        check('remote copy: changes there come here, an open file too', tick(lambda: os.path.exists(os.path.join(root, 'made_there.txt')) and
+                                                                         '# server line' in b.lines), b.lines)
+        os.remove(os.path.join(root, 'made_there.txt'))
+        check('remote copy: a file deleted here is deleted there', tick(lambda: not os.path.exists(srv.path('made_there.txt'))))
+        time.sleep(1.1)
+        srv.write('both.txt', b'theirs\n')
+        tick(lambda: os.path.exists(os.path.join(root, 'both.txt')))
+        time.sleep(1.1)
+        srv.write('both.txt', b'theirs again\n')
+        with open(os.path.join(root, 'both.txt'), 'w') as f:
+            f.write('mine\n')
+        check('remote copy: changed on both sides, yours is kept and theirs is beside it',
+              tick(lambda: srv.read('both.txt') == b'mine\n' and os.path.exists(os.path.join(root, 'both.txt' + Mirror.CONFLICT))) and
+              'both.txt' in a.status_text, a.status_text)
+        b.lines[1] = 'print("unsaved run", os.getcwd())'
+        b.touch()
+        a.open_file(os.path.join(root, 'hello.py'))
+        a.action_run()
+        check('remote copy: a program runs on the server, with what is not saved yet', pump(a, lambda: 'unsaved run ' + srv.root in text(), 20), text()[-300:])
+        os.environ['PATH'] = old_path                  # the server cannot be reached any more
+        os.environ['PATH'] = bins.root + '-gone' + os.pathsep + old_path
+        a._sync_error = None
+        a._sync_soon = True
+        tick(lambda: 'cannot be reached' in a.status_text, 10)
+        check('remote copy: a server that cannot be reached is said once', 'cannot be reached' in a.status_text, a.status_text)
+    finally:
+        os.environ['PATH'] = old_path
+        a.stop_services()
+
+def json_log_tests():
+    """A log written as JSON: a table, filters by a field, errors over time."""
+    import threading
+    from tidea.bigfile import LineIndex
+    d = Dir()
+    rows = []
+    for i in range(3000):
+        lv = 'error' if i % 97 == 0 else 'warn' if i % 41 == 0 else 'info'
+        rows.append(json.dumps({'time': '2026-12-05T10:%02d:%02dZ' % (i // 60 % 60, i % 60), 'level': lv, 'msg': 'request %d done' % i,
+                                'user_id': i % 50, 'route': '/api/%d' % (i % 3), 'extra': {'ms': i % 900}}))
+    d.write('app.log', ('\n'.join(rows) + '\nTraceback (most recent call last):\n  File "x.py", line 1\n').encode())
+    ix = LineIndex(d.path('app.log'))
+    scans = [threading.Thread(target=ix.scan) for _ in range(4)]
+    for t in scans:
+        t.start()
+    for t in scans:
+        t.join()
+    check('logs: lines counted once when scans meet', ix.lines == 3003, ix.lines)
+    a = make_app(d.root, ['app.log'])
+    try:
+        a.toggle_table()
+        b = a.buf
+        check('logs: a JSON log as a table', b.table and b.table.columns[:2] == ['time', 'level'] and b.table.columns[-1] == 'msg', b.table and b.table.columns)
+        screen = screen_text(a)
+        check('logs: a header and aligned columns', 'TIME' in screen and 'USER_ID' in screen and '│ info  │' in screen and '│   3001  Traceback' in screen)
+        a.filter_lines_dialog()
+        typed(a, 'user_id=42')
+        keys(a, 'Enter')
+        check('logs: field=value', pump(a, lambda: b.filter_done, 10) and len(b.lines.shown) == 60 and '│ 42 ' in b.lines[0], len(b.lines.shown))
+        for query, n in (('level!=info', sum(1 for i in range(3000) if i % 97 == 0 or i % 41 == 0)), ('route~api/2', 1000), ('extra.ms=899', 3)):
+            b.set_filter(query)
+            check('logs: %s' % query, pump(a, lambda: b.filter_done, 10) and len(b.lines.shown) == n, len(b.lines.shown))
+        b.set_filter('', level='all')
+        a.errors_over_time()
+        check('logs: errors over time', pump(a, lambda: a.popups, 20) and 'Errors over Time' in a.popups[-1].title and
+              sum(int(re.search(r'(\d+) errors', i.detail).group(1)) for i in a.popups[-1].items if 'errors' in i.detail) == 31, a.status_text)
+        a.popups[-1].on_select(next(i for i in a.popups[-1].items if i.value is not None))
+        a.popups.clear()
+        check('logs: Enter goes to the first of a moment', b.row == 0, b.row)
+        a.open_find(False)
+        a.findbar.find.set('request 1500 ')
+        a.focus = 'editor'
+        a.find_next(1)
+        check('logs: find marks the text in the table', pump(a, lambda: b.row == 1500, 10) and
+              b.lines[b.row][b.sel()[0][1]:b.sel()[1][1]] == 'request 1500 ', b.sel())
+        a.toggle_table()
+        check('logs: and back to the text', b.lines[0].startswith('{"time"') and b.header is None)
+        d.write('plain.log', b'2026-12-05 INFO user_id=42 hello\n' * 20)
+        a.open_file(d.path('plain.log'))
+        a.toggle_table()
+        check('logs: a log that is no JSON stays text', 'not written as JSON' in a.status_text, a.status_text)
+        a.buf.set_filter('user_id=42')
+        check('logs: key=value in an ordinary log is text', pump(a, lambda: a.buf.filter_done, 10) and len(a.buf.lines.shown) == 20)
+    finally:
+        a.stop_services()
+
+LOGPOINT_PROGRAMS = {
+    'python': ('p.py', b'def sq(v):\n    return v * v\n\ndef add(a, b):\n    return a + b\n\ntotal = 0\nfor i in range(3):\n    total = add(sq(i), sq(2))\nprint("total", total)\n', 8),
+    'javascript': ('n.js', b'function sq(v) { return v * v; }\nfunction add(a, b) {\n  return a + b;\n}\nlet total = 0;\nfor (let i = 0; i < 3; i++) {\n'
+                   b'  total = add(sq(i), sq(2));\n}\nconsole.log("total", total);\n', 6),
+    'c': ('c.c', b'#include <stdio.h>\nint sq(int v) { return v * v; }\nint add(int a, int b) {\n    return a + b;\n}\nint main(void) {\n    int total = 0;\n'
+          b'    for (int i = 0; i < 3; i++) {\n        total = add(sq(i), sq(2));\n    }\n    printf("total %d\\n", total);\n    return 0;\n}\n', 8),
+    'java': ('src/Main.java', b'public class Main {\n    static int sq(int v) { return v * v; }\n    static int add(int a, int b) {\n        return a + b;\n    }\n'
+             b'    public static void main(String[] args) {\n        int total = 0;\n        for (int i = 0; i < 3; i++) {\n            total = add(sq(i), sq(2));\n'
+             b'        }\n        System.out.println("total " + total);\n    }\n}\n', 8),
+}
+
+
+def logpoint_tests():
+    """Breakpoints that only log (the debugger prints and goes on), and Smart Step Into (which call of the line)."""
+    from tidea import languages
+    from tidea.javatools import java_bin
+    ready = {'python': languages.python_exe(), 'javascript': languages.node_exe(), 'java': java_bin(),
+             'c': shutil.which('gdb') and shutil.which('gcc') and sys.platform.startswith('linux')}
+    for lang, (name, text, row) in LOGPOINT_PROGRAMS.items():
+        if not ready[lang]:
+            print('  skip  logpoints: %s is not installed' % lang)
+            continue
+        d = Dir()
+        d.write(name, text)
+        a = make_app(d.root, [name], services=lang == 'java')
+        path = d.path(name)
+
+        def text_():
+            return ''.join(t for line in a.run_console.snapshot() for _, t in line)
+        try:
+            if lang == 'java':
+                pump(a, lambda: a.intel and a.intel.loaded, 60)
+            a.toggle_breakpoint(row)
+            a._bp_props()[(path, row)] = {'pass': 0, 'log': 'i * 10', 'suspend': False, 'enabled': True}
+            a.action_debug()
+            ended = pump(a, lambda: a.debug and a.debug.state == 'terminated' and text_().count('i * 10 = ') >= 3, 90)
+            check('%s: a logpoint prints and does not stop' % lang, ended and all('i * 10 = %d' % v in text_() for v in (0, 10, 20)) and 'total' in text_(),
+                  text_()[-400:])
+            a._bp_props().clear()
+            a.action_debug()
+            pump(a, lambda: a.debug and a.debug.suspended, 90)
+            check('%s: the calls of the line' % lang, a.calls_on_line() == ['add', 'sq'], a.calls_on_line())
+            a.debug.smart_step('add')
+            ok = pump(a, lambda: a.debug.suspended and a.debug.frames and a.debug.function_of(a.debug.frames[0]) == 'add', 30)
+            check('%s: Smart Step Into goes past sq into add' % lang, ok and {v.name: v.value for v in a.debug.vars}.get('b') == '4',
+                  (a.debug.frames and a.debug.frames[0].name, [(v.name, v.value) for v in a.debug.vars]))
+            a.action_stop()
+            pump(a, lambda: a.debug.state == 'terminated', 20)
+        finally:
+            a.stop_services()
+
+
+def multi_debug_tests():
+    """Two programs under the debugger at once, and a Python program started by the debugged one."""
+    from tidea import languages
+    if not languages.python_exe():
+        print('  skip  several programs: no Python')
+        return
+    d = Dir()
+    d.write('server.py', b'import time\nfor i in range(200):\n    time.sleep(0.05)\n    if i == 80:\n        print("server at", i, flush=True)\n')
+    d.write('client.py', b'x = 5\ny = x * 2\nprint("client", y)\n')
+    d.write('parent.py', b'import subprocess, sys\nr = subprocess.run([sys.executable, "child.py", "7"])\nprint("child said", r.returncode, flush=True)\n')
+    d.write('child.py', b'import sys\nn = int(sys.argv[1])\nm = n * 3\nprint("child", m, flush=True)\nsys.exit(m)\n')
+    a = make_app(d.root, ['server.py'])
+    try:
+        a.toggle_breakpoint(4)                                  # server: print, after a while
+        a.action_debug()
+        pump(a, lambda: False, 1.0)                              # it runs (a Python program says 'starting' until it stops)
+        server = a.debug
+        a.open_file(d.path('client.py'))
+        a.toggle_breakpoint(1)
+        a.action_debug()
+        ok = pump(a, lambda: a.debug is not server and a.debug and a.debug.suspended, 30)
+        check('the second program is debugged and the first goes on', ok and server.active and len(a.live_sessions()) == 2,
+              [(a.session_name(s), s.state) for s in a.debug_sessions])
+        check('the client stopped at its breakpoint', ok and a.debug.location == (d.path('client.py'), 1), a.debug and a.debug.location)
+        client = a.debug
+        ok = pump(a, lambda: a.debug is server and server.suspended, 30)
+        check('the server stopping at its breakpoint is shown', ok and server.location == (d.path('server.py'), 4) and client.suspended,
+              (a.session_name(a.debug), server.location))
+        a.show_bottom('Debug', focus=False)
+        check('the Debug window shows both programs', ok and 'server.py' in screen_text(a) and 'client.py' in screen_text(a), screen_text(a)[-600:])
+        a.switch_debug(client)
+        a.debug_command('resume')
+        ok = pump(a, lambda: not client.active, 20)
+        check('the client ends; the server is the one debugged', ok and a.debug is server and server.active, a.debug and a.session_name(a.debug))
+        a.debug_command('resume')
+        ok = pump(a, lambda: not server.active, 30)
+        check('the server ends too', ok and not a.live_sessions())
+        # a child Python process
+        a.breakpoints.clear()
+        a.open_file(d.path('child.py'))
+        a.toggle_breakpoint(3)
+        a.open_file(d.path('parent.py'))
+        a.action_debug()
+        ok = pump(a, lambda: a.debug and a.debug.suspended, 30)
+        check('a child Python process stops at its breakpoint', ok and a.debug.location == (d.path('child.py'), 3)
+              and {v.name: v.value for v in a.debug.vars}.get('m') == '21', a.debug and (a.debug.location, a.session_name(a.debug)))
+        check('it is a session of its own', ok and 'child.py [' in a.session_name(a.debug) and len(a.live_sessions()) == 2,
+              [(a.session_name(s), s.state) for s in a.debug_sessions])
+        a.debug_command('resume')
+        out = lambda: ''.join(t for line in a.run_console.snapshot() for _, t in line)
+        ok = pump(a, lambda: not a.live_sessions() and 'child said 21' in out(), 30)
+        check('the child and its parent end', ok, out()[-300:])
+    finally:
+        a.stop_services()
+
+
+def live_profile_tests():
+    """Profiling a program that runs already: Java through jcmd, Python 3.14 through sys.remote_exec (its sampler also in this process)."""
+    import harness
+    from tidea import livedebug
+    from tidea.javatools import java_bin, javac_cmd
+    d = Dir()
+    a = make_app(d.root)
+    busy_py = d.write('busy.py', b'import time\ndef crunch(n):\n    return sum(i * i for i in range(n))\ndef hoard():\n    return [str(i) * 20 for i in range(20000)]\n'
+                      b'keep = []\nend = time.time() + 90\nwhile time.time() < end:\n    crunch(200000)\n    keep = hoard()\n')
+    out = d.path('samples.json')
+    proc = subprocess.Popen([sys.executable, '-c', 'import sys, runpy; sys.path.insert(0, sys.argv[3]); from tidea import liveprofile; '
+                             'liveprofile.run_sampler_here(sys.argv[1], 1.5); runpy.run_path(sys.argv[2])', out, busy_py, harness.ROOT])
+    try:
+        ok = pump(a, lambda: os.path.exists(out), 30)
+    finally:
+        proc.kill()
+        proc.wait()
+    a.show_python_samples(out)
+    pump(a, lambda: a.lists.get('Profiler'), 5)
+    text = [''.join(c[0] for c in cells) for cells, _ in a.lists.get('Profiler', [])]
+    check('Python: the sampler finds where the time goes', ok and any('crunch()' in t for t in text) and any('hoard()' in t for t in text), text[:6])
+    check('Python: and where memory is allocated', any('Memory allocated' in t for t in text) and any('busy.py:5' in t for t in text), text)
+    target = next((t for cells, t in a.lists['Profiler'] if t and 'crunch' in ''.join(c[0] for c in cells)), None)
+    check('Python: a row leads to the function', target == (busy_py, 1, 0), target)
+    try:
+        with open('/proc/sys/kernel/yama/ptrace_scope') as f:
+            allowed = f.read().strip() == '0'
+    except OSError:
+        allowed = sys.platform != 'linux'
+    py314 = os.environ.get('TIDEA_PY314') or shutil.which('python3.14') or shutil.which('python3.15') or (sys.executable if sys.version_info >= (3, 14) else None)
+    if py314 and (livedebug.python_version(py314) or (0,)) >= (3, 14) and allowed and sys.platform != 'darwin':
+        a.lists['Profiler'] = []
+        proc = subprocess.Popen([py314, busy_py], stdin=subprocess.DEVNULL)
+        try:
+            pump(a, lambda: False, 1.0)
+            a.profile_process({'lang': 'python', 'pid': proc.pid, 'exe': py314}, 2, True)
+            ok = pump(a, lambda: a.lists.get('Profiler'), 60)
+            text = [''.join(c[0] for c in cells) for cells, _ in a.lists.get('Profiler', [])]
+            check('Python 3.14: a running program is profiled', ok and any('crunch()' in t for t in text), (a.status_text, text[:5]))
+            check('Python 3.14: it goes on running', proc.poll() is None)
+        finally:
+            proc.kill()
+            proc.wait()
+    else:
+        print('  skip  profiling a running Python 3.14: none here, or the system does not allow it')
+    if not java_bin():
+        print('  skip  profiling a running Java program: no JDK')
+        return
+    src = d.write('src/Busy.java', b'import java.util.*;\npublic class Busy {\n    static List<String> keep = new ArrayList<>();\n'
+                  b'    static long work(int n) {\n        long s = 0;\n        for (int i = 0; i < n; i++) { s += Integer.toString(i).hashCode(); }\n        return s;\n    }\n'
+                  b'    public static void main(String[] args) throws Exception {\n        long end = System.currentTimeMillis() + 90000;\n'
+                  b'        while (System.currentTimeMillis() < end) {\n            work(200000);\n            keep.add(new String(new char[1000]));\n'
+                  b'            if (keep.size() > 5000) keep.clear();\n        }\n    }\n}\n')
+    subprocess.run(javac_cmd() + ['-g', '-d', d.path('cls'), src], check=True)
+    a.project.refresh_index()
+    proc = subprocess.Popen([java_bin(), '-cp', d.path('cls'), 'Busy'], stdin=subprocess.DEVNULL)
+    a.lists['Profiler'] = []
+    try:
+        pump(a, lambda: False, 1.5)
+        found = a.processes()
+        how = next((h for _, h in found if h['pid'] == proc.pid), None)
+        check('Java: the running program is found', how and how['lang'] == 'java', found)
+        a.profile_process(how or {'lang': 'java', 'pid': proc.pid}, 3, True)
+        ok = pump(a, lambda: a.lists.get('Profiler'), 90)
+        text = [''.join(c[0] for c in cells) for cells, _ in a.lists.get('Profiler', [])]
+        check('Java: CPU samples of the running program', ok and any('Busy.work' in t for t in text), (a.status_text, text[:5]))
+        target = next((t for cells, t in a.lists['Profiler'] if t and 'Busy.work' in ''.join(c[0] for c in cells)), None)
+        check('Java: a row leads to the line', target == (src, 5, 0), target)
+        check('Java: and its allocations, placed in the project', any('Memory allocated' in t for t in text) and any('in Busy.work' in t or 'in Busy.main' in t for t in text),
+              text)
+        check('Java: it goes on running', proc.poll() is None)
+    finally:
+        proc.kill()
+        proc.wait()
+
+
+def notebook_vars_tests():
+    """The variables of the kernel of a notebook, and the viewer of tables: sorted, filtered, scrolled a page at a time."""
+    from tidea import languages
+    from tidea.nbvars import TableViewer
+    py = languages.python_exe()
+    if not py:
+        print('  skip  notebook variables: no Python')
+        return
+    has_pandas = subprocess.run([py, '-c', 'import pandas'], capture_output=True).returncode == 0
+    other = '/usr/bin/python3'
+    if not has_pandas and os.path.exists(other) and subprocess.run([other, '-c', 'import pandas'], capture_output=True).returncode == 0:
+        languages.set_python(other)                     # the Python of the system has pandas (CI installs python3-pandas)
+        py, has_pandas = other, True
+    cells = ['rows = [{"city": "c%d" % i, "people": (i * 37) % 1000, "big": i % 7 == 0} for i in range(1000)]\n',
+             'name = "Ada"\nnumbers = list(range(12))\nimport math\ndef f(): pass\n']
+    if has_pandas:
+        cells.append('import pandas as pd\ndf = pd.DataFrame(rows)\n')
+    nb = {'cells': [{'cell_type': 'code', 'execution_count': None, 'id': 'c%d' % i, 'metadata': {}, 'outputs': [], 'source': [c]} for i, c in enumerate(cells)],
+          'metadata': {'kernelspec': {'display_name': 'Python 3', 'language': 'python', 'name': 'python3'}}, 'nbformat': 4, 'nbformat_minor': 5}
+    d = Dir()
+    d.write('v.ipynb', json.dumps(nb).encode())
+    a = make_app(d.root, ['v.ipynb'])
+    try:
+        a.notebook_variables()
+        check('before a cell has run it says so', 'Run a cell' in a.status_text, a.status_text)
+        a.run_cells('all')
+        k = a.kernels.get(a.buf.uid)
+        pump(a, lambda: k and not k.busy and not k.waiting, 60)
+        a.notebook_variables()
+        ok = pump(a, lambda: len(a.lists.get('Variables', [])) > 2, 20)
+        text = screen_text(a)
+        names = [t['name'] for _, t in a.lists.get('Variables', []) if t]
+        check('the variables of the kernel are listed', ok and {'rows', 'name', 'numbers'} <= set(names) and 'math' not in names and 'f' not in names, names)
+        check('with their type and size', 'list' in text and '1000 items' in text and "'Ada'" in text, text[-1200:])
+        a.list_sel['Variables'] = next(i for i, (_, t) in enumerate(a.lists['Variables']) if t and t['name'] == 'name')
+        a.list_open('Variables')
+        check('a value that is not a table says so', 'not a table' in a.status_text)
+        a.list_sel['Variables'] = next(i for i, (_, t) in enumerate(a.lists['Variables']) if t and t['name'] == 'rows')
+        a.list_open('Variables')
+        v = a.popups[-1] if a.popups else None
+        check('a table opens in the viewer', isinstance(v, TableViewer) and pump(a, lambda: v.columns, 20) and v.columns == ['city', 'people', 'big'] and v.total == 1000,
+              v and (v.columns, v.total, v.error))
+        check('it shows its rows', 'c999' not in screen_text(a) and 'c1 ' in screen_text(a) and '1000 rows' in screen_text(a), screen_text(a)[:800])
+        keys(a, 'C-End')
+        check('scrolling to the end asks for that page', pump(a, lambda: 'c999' in screen_text(a), 20), screen_text(a)[-800:])
+        keys(a, 'Right')
+        keys(a, 's')
+        pump(a, lambda: v.asked is None and v.start == 0, 20)
+        keys(a, 'C-Home')
+        pump(a, lambda: False, 0.3)
+        check('sorted by a column', v.rows and v.rows[0][2] == '0' and int(v.rows[1][2]) <= int(v.rows[2][2]), v.rows[:3])
+        keys(a, 's')
+        pump(a, lambda: v.asked is None, 20)
+        check('and the other way', v.desc and v.rows[0][2] == '999', v.rows[:2])
+        keys(a, '/')
+        typed(a, 'big=true')
+        keys(a, 'Enter')
+        check('filtered by column=value', pump(a, lambda: v.asked is None and v.shown == 143, 20) and all(r[3] == 'True' for r in v.rows) and '143 of 1000 rows' in screen_text(a),
+              (v.shown, v.rows[:2]))
+        keys(a, 'Esc')
+        check('Esc closes it', not any(isinstance(p, TableViewer) for p in a.popups))
+        a.run_cells('all')
+        pump(a, lambda: not k.busy and not k.waiting, 60)
+        a.show_bottom('Variables', focus=True)
+        if has_pandas:
+            a.notebook_variables()
+            pump(a, lambda: any(t and t['name'] == 'df' for _, t in a.lists.get('Variables', [])), 20)
+            check('a DataFrame is listed with its shape', '1000 × 3' in screen_text(a), screen_text(a)[-1200:])
+            a.view_table('df')
+            v = a.popups[-1]
+            check('a DataFrame opens in the viewer', pump(a, lambda: v.columns, 20) and v.columns == ['city', 'people', 'big'] and v.total == 1000, (v.columns, v.error))
+            v.sort, v.desc = 1, True
+            v.ask(0)
+            check('and is sorted by the kernel', pump(a, lambda: v.asked is None, 20) and v.rows[0][2] == '999', v.rows[:2])
+            a.popups.clear()
+        else:
+            print('  skip  the DataFrame viewer: no pandas for %s' % py)
+    finally:
+        a.stop_services()
+        languages.set_python('')
+
+
+def ai_review_tests():
+    """The AI review before a commit: off unless it is turned on; when on, the commit waits and the lines are marked."""
+    from tidea import updater
+    from tidea.more import CommitPopup
+    d = Dir()
+    repo = os.path.join(d.root, 'repo')
+    os.makedirs(repo)
+
+    def git(*args):
+        return subprocess.run(['git', '-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false'] + list(args), cwd=repo,
+                              capture_output=True, text=True, check=True).stdout
+    git('init', '-q', '-b', 'main')
+    git('config', 'user.name', 't')
+    git('config', 'user.email', 't@t')
+    git('config', 'commit.gpgsign', 'false')
+    d.write('repo/.gitignore', b'.tidea\n')
+    d.write('repo/calc.py', b'def average(xs):\n    return sum(xs) / len(xs)\n')
+    git('add', '.')
+    git('commit', '-q', '-m', 'first')
+    a = make_app(repo, ['calc.py'])
+    a.resync_terminal = lambda: None
+    asked = []
+    answer = ['[{"file": "calc.py", "line": 3, "message": "divides by zero when xs is empty"}, {"file": "b/new.py", "line": 1, "message": "print left from debugging"}]']
+
+    def oneshot(prompt, on_done, timeout=240):
+        asked.append(prompt)
+        a.post(lambda: on_done(answer[0], None))
+    a.ai_oneshot = oneshot
+    try:
+        check('the review is off by default', not updater.settings().get('ai_review_commit') and not a.ai_review_on())
+        a.settings_dialog()
+        dialog = a.popups.pop()
+        field = next(f for f in dialog.fields if 'reviews the changes before a commit' in f.label)
+        check('Settings offer it, off', field.value == 'off')
+        d.write('repo/calc.py', b'def average(xs):\n    total = sum(xs)\n    return total / len(xs)\n')
+        d.write('repo/new.py', b'print("here")\nx = 1\n')
+        a.buf.reload() if hasattr(a.buf, 'reload') else None
+
+        def commit(msg):
+            a.git_refresh()
+            a.git_checked = {p for _, p in a.git_items}
+            a.git_commit_dialog()
+            pop = a.popups[-1]
+            pop.msg.set(msg) if hasattr(pop.msg, 'set') else setattr(pop.msg, 'text', msg)
+            pop._commit(push=False)
+            pump(a, lambda: False, 0.2)
+            return pop
+        pop = commit('off: no review')
+        check('off: it commits without asking', pop.done and not asked and 'off: no review' in git('log', '-1', '--format=%s'), (asked, pop.note))
+        d.write('repo/calc.py', b'def average(xs):\n    total = sum(xs)\n    return total / len(xs)  # mean\n')
+        d.write('repo/new2.py', b'debug_here = True\\n')
+        field.choice = 1
+        err = dialog.on_ok([f.value for f in dialog.fields])
+        check('turned on in Settings', not err and a.ai_review_on(), err)
+        pop = commit('second')
+        check('on: the assistant is asked about the diff', asked and 'calc.py' in asked[-1] and '+++ b/new2.py' in asked[-1] and '+debug_here' in asked[-1] and '# mean' in asked[-1], asked[-1:])
+        check('on: the commit waits', not pop.done and 'first' != git('log', '-1', '--format=%s') and 'second' not in git('log', '-1', '--format=%s'))
+        check('on: it says what it found', '2 possible bugs' in pop.note, pop.note)
+        calc = os.path.realpath(os.path.join(repo, 'calc.py'))
+        marks = [x for x in a.diagnostics.get(calc, []) if x.code == 'ai-review']
+        check('the line is marked in the editor', marks and marks[0].row == 2 and 'divides by zero' in marks[0].message and
+              any(x.code == 'ai-review' for x in a.buf.diags), [(x.row, x.message) for x in marks])
+        check('and in the Problems window', any('divides by zero' in ''.join(c[0] for c in cells) for cells, _ in a.lists.get('Problems', [])))
+        a.set_diagnostics([], 1)
+        check('the marks stay after an analysis', any(x.code == 'ai-review' for x in a.diagnostics.get(calc, [])))
+        pop._commit(push=False)
+        pump(a, lambda: False, 0.2)
+        check('committing again commits anyway', pop.done and git('log', '-1', '--format=%s').strip() == 'second' and len(asked) == 1, pop.note)
+        a.open_file(calc)
+        a.buf.move_to(0, 0)
+        a.buf.insert_text('# top\n') if hasattr(a.buf, 'insert_text') else a.buf.set_text('# top\n' + a.buf.text())
+        a.ai_marks_apply()
+        marks = [x for x in a.diagnostics.get(calc, []) if x.code == 'ai-review']
+        check('a mark follows its line', marks and marks[0].row == 3, [(x.row, x.message) for x in marks])
+        a.clear_ai_marks()
+        check('the marks can be cleared', not any(x.code == 'ai-review' for ds in a.diagnostics.values() for x in ds))
+        a.buf.set_text(a.buf.text().replace('# top\n', ''))
+        a.save_buffer(a.buf)
+        d.write('repo/calc.py', b'def average(xs):\n    return sum(xs) / max(1, len(xs))\n')
+        answer[0] = '[]'
+        pop = commit('third')
+        check('nothing found: it commits', pop.done and git('log', '-1', '--format=%s').strip() == 'third' and len(asked) == 2, pop.note)
+        d.write('repo/calc.py', b'x = 2\n')
+        answer[0] = 'I think it looks fine overall.'
+        pop = commit('fourth')
+        check('an answer that is not understood: it says so and waits', not pop.done and 'not understood' in pop.note, pop.note)
+    finally:
+        s = updater.settings()
+        s.pop('ai_review_commit', None)
+        updater.save_settings(s)
+
 
 def main():
     for title, fn in (('Files on disk', format_tests), ('Changes by other programs', conflict_tests), ('Crash recovery', recovery_tests),
                       ('Project-wide edits', project_edit_tests), ('Git and encodings', git_encoding_tests), ('Undo', undo_tests), ('JSON, YAML, TOML, CSS, HTML', markup_tests), ('Vim mode', vim_tests),
-                      ('Interactive rebase', rebase_tests), ('Speed', speed_tests), ('Big projects', index_tests), ('Program output and terminal', output_tests), ('Settings', settings_tests), ('Project panel', project_panel_tests), ('Moving files', move_tests), ('Indentation and .editorconfig', editorconfig_tests), ('Cloning', clone_tests), ('Trusted projects', trust_tests), ('Tests on save', tests_on_save_tests), ('Running programs', live_debug_tests), ('SQL', sql_tests), ('Worktrees and bisect', worktree_tests), ('Notebooks', notebook_tests), ('Debugging notebooks', notebook_debug_tests), ('Kernels of Jupyter', jupyter_kernel_tests), ('Several folders', folder_tests), ('Big files and logs', big_file_tests), ('Containers window', containers_window_tests), ('Restart Frame, watchpoints, recording', debugger_more_tests), ('New code in a Python program', python_new_code_tests), ('Java threads and memory', java_monitor_tests), ('Sessions over SSH', session_tests), ('Spelling', spelling_tests), ('More AI assistants', assistant_registry_tests), ('Mouse hover', hover_tests), ('Databases', database_tests), ('Search everywhere', search_tests),
+                      ('Interactive rebase', rebase_tests), ('Speed', speed_tests), ('Big projects', index_tests), ('Program output and terminal', output_tests), ('Settings', settings_tests), ('Project panel', project_panel_tests), ('Moving files', move_tests), ('Indentation and .editorconfig', editorconfig_tests), ('Cloning', clone_tests), ('Trusted projects', trust_tests), ('Tests on save', tests_on_save_tests), ('Running programs', live_debug_tests), ('SQL', sql_tests), ('Worktrees and bisect', worktree_tests), ('Notebooks', notebook_tests), ('Debugging notebooks', notebook_debug_tests), ('Kernels of Jupyter', jupyter_kernel_tests), ('Several folders', folder_tests), ('Big files and logs', big_file_tests), ('Logs in JSON', json_log_tests), ('Containers window', containers_window_tests), ('Restart Frame, watchpoints, recording', debugger_more_tests), ('Logpoints and Smart Step Into', logpoint_tests), ('Several programs under the debugger', multi_debug_tests), ('Profiling a running program', live_profile_tests), ('Notebook variables and tables', notebook_vars_tests), ('AI review before a commit', ai_review_tests), ('New code in a Python program', python_new_code_tests), ('Java threads and memory', java_monitor_tests), ('Sessions over SSH', session_tests), ('Guests in a session', session_guest_tests), ('Windows: sessions and spelling', windows_session_tests), ('A spell checker that ends', spell_helper_crash_tests), ('Spelling', spelling_tests), ('More AI assistants', assistant_registry_tests), ('Mouse hover', hover_tests), ('Remote projects without sshfs', remote_copy_tests), ('Databases', database_tests), ('Search everywhere', search_tests),
                       ('Assembly', assembly_editor_tests), ('Debugger connections', connection_tests), ('Compilers', toolchain_tests),
                       ('AI assistants', assistant_tests), ('Language servers', server_tests), ('Clipboard and terminal', terminal_tests), ('Containers', container_tests), ('Projects on a server', ssh_tests), ('Docker', real_container_test), ('Containers window with Docker', real_containers_window_test), ('Debugging one test', test_debug_tests), ('Files before the edits of OpenCode', snapshot_tests),
                       ('Russian', lambda: translation_tests.run(check))):

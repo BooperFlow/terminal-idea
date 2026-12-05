@@ -5,6 +5,7 @@ from PyInstaller.utils.hooks import collect_all
 root = os.path.abspath('.')
 datas = [(os.path.join(root, 'tidea', 'java'), os.path.join('tidea', 'java')),
          (os.path.join(root, 'tidea', 'pydebug_helper.py'), 'tidea'),
+         (os.path.join(root, 'tidea', 'pychild'), os.path.join('tidea', 'pychild')),
          (os.path.join(root, 'tidea', 'nbkernel_helper.py'), 'tidea'),
          (os.path.join(root, 'tidea', 'pycov_helper.py'), 'tidea')]
 binaries, hiddenimports = [], []

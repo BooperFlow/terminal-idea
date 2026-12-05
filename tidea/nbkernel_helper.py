@@ -23,9 +23,14 @@ NAMES = {'__name__': '__main__', '__builtins__': builtins, 'In': [''], 'Out': {}
 now = {'id': None, 'n': 0}
 
 
+SEND_LOCK = threading.Lock()
+
+
 def send(event, **kw):
-    OUT.write(json.dumps(dict(kw, event=event, id=now['id'])) + '\n')
-    OUT.flush()
+    line = json.dumps(dict(kw, event=event, id=now['id']), default=str) + '\n'
+    with SEND_LOCK:                     # the reader thread answers questions about variables too
+        OUT.write(line)
+        OUT.flush()
 
 
 class Stream(io.TextIOBase):
@@ -55,6 +60,8 @@ def read_messages():
             continue
         if m.get('interrupt'):
             _thread.interrupt_main()                # KeyboardInterrupt in the cell, as Ctrl+C would
+        elif m.get('inspect'):
+            inspect(m)                              # answered at once, also while a cell runs
         else:
             MESSAGES.put(m)
     MESSAGES.put(None)
@@ -66,6 +73,135 @@ def next_message():
             return MESSAGES.get(timeout=0.2)        # a timeout: the wait can be interrupted
         except queue.Empty:
             continue
+
+
+HIDDEN = {'In', 'Out', 'display', 'exit', 'quit', 'get_ipython'}
+
+
+def is_table(v):
+    t = type(v)
+    mod = t.__module__ or ''
+    if mod.startswith('pandas') and t.__name__ in ('DataFrame', 'Series'):
+        return True
+    if mod.startswith('polars') and t.__name__ == 'DataFrame':
+        return True
+    if mod.startswith('numpy') and t.__name__ == 'ndarray':
+        return getattr(v, 'ndim', 0) in (1, 2)
+    return isinstance(v, list) and len(v) > 0 and all(isinstance(r, (dict, list, tuple)) for r in v[:50])
+
+
+def summary(v):
+    """The size of a value: 1000 × 3, 12 items…"""
+    shape = getattr(v, 'shape', None)
+    if isinstance(shape, tuple) and shape and all(isinstance(n, int) for n in shape):
+        return ' × '.join(str(n) for n in shape)
+    if isinstance(v, (str, bytes, list, tuple, dict, set, frozenset)):
+        return '%d items' % len(v) if not isinstance(v, (str, bytes)) else '%d chars' % len(v)
+    return ''
+
+
+def short_repr(v):
+    import reprlib
+    if is_table(v) and not isinstance(v, list):
+        cols = getattr(v, 'columns', None)
+        return 'columns: ' + ', '.join(str(c) for c in list(cols)[:12]) if cols is not None else ''
+    r = reprlib.Repr()
+    r.maxstring, r.maxother, r.maxlist, r.maxdict = 80, 80, 8, 6
+    try:
+        return r.repr(v).replace('\n', ' ')[:160]
+    except Exception as e:  # noqa: BLE001 - a broken __repr__
+        return '<%s>' % type(e).__name__
+
+
+def variables():
+    import types
+    rows = []
+    for name, v in list(NAMES.items()):
+        if name.startswith('_') or name in HIDDEN or isinstance(v, (types.ModuleType, types.FunctionType, types.BuiltinFunctionType, type)):
+            continue
+        rows.append([name, type(v).__name__, summary(v), short_repr(v), is_table(v)])
+    return sorted(rows, key=lambda r: r[0].lower())
+
+
+TABLE_CACHE = {}
+
+
+def table_rows(v):
+    """-> (columns, rows as lists, labels of the rows) of any table."""
+    t = type(v)
+    mod = t.__module__ or ''
+    if mod.startswith('polars'):
+        v = v.to_pandas()
+        mod = 'pandas'
+        t = type(v)
+    if mod.startswith('pandas'):
+        if t.__name__ == 'Series':
+            v = v.to_frame()
+        cols = [str(c) for c in v.columns]
+        return cols, v.values.tolist(), [str(i) for i in v.index]
+    if mod.startswith('numpy'):
+        data = v.tolist()
+        if v.ndim == 1:
+            data = [[x] for x in data]
+        return [str(i) for i in range(len(data[0]) if data else 0)], data, [str(i) for i in range(len(data))]
+    if v and isinstance(v[0], dict):
+        cols = []
+        for r in v[:1000]:
+            for k in r:
+                if k not in cols:
+                    cols.append(k)
+        return [str(c) for c in cols], [[r.get(c) for c in cols] if isinstance(r, dict) else list(r) for r in v], [str(i) for i in range(len(v))]
+    width = max(len(r) for r in v)
+    return [str(i) for i in range(width)], [list(r) + [None] * (width - len(r)) for r in v], [str(i) for i in range(len(v))]
+
+
+def sort_key(x):
+    """Numbers before text, missing values last."""
+    if x is None or x != x:                     # None and NaN
+        return (2, 0, '')
+    if isinstance(x, (int, float)) and not isinstance(x, bool):
+        return (0, x, '')
+    return (1, 0, str(x))
+
+
+def table_page(m):
+    name = m['name']
+    v = NAMES.get(name)
+    if v is None or not is_table(v):
+        return {'error': '%s is not a table' % name}
+    key = (name, id(v), m.get('sort'), bool(m.get('desc')), m.get('filter') or '')
+    view = TABLE_CACHE.get('view') if TABLE_CACHE.get('key') == key else None
+    if view is None:
+        cols, rows, labels = table_rows(v)
+        order = list(range(len(rows)))
+        text = (m.get('filter') or '').strip().lower()
+        if text:
+            col, _, want = text.partition('=')
+            if want and col.strip() in [c.lower() for c in cols]:      # column=value
+                ci = [c.lower() for c in cols].index(col.strip())
+                order = [i for i in order if str(rows[i][ci]).lower() == want.strip()]
+            else:
+                order = [i for i in order if text in labels[i].lower() or any(text in str(x).lower() for x in rows[i])]
+        s = m.get('sort')
+        if s is not None and 0 <= s < len(cols):
+            order.sort(key=lambda i: sort_key(rows[i][s]), reverse=bool(m.get('desc')))
+        view = (cols, rows, labels, order)
+        TABLE_CACHE.update(key=key, view=view)
+    cols, rows, labels, order = view
+    start, count = max(0, int(m.get('start', 0))), max(1, min(500, int(m.get('count', 50))))
+    page = [[labels[i]] + ['' if x is None else str(x)[:80] for x in rows[i]] for i in order[start:start + count]]
+    return {'columns': cols, 'rows': page, 'start': start, 'shown': len(order), 'total': len(rows)}
+
+
+def inspect(m):
+    q = m.get('q')
+    try:
+        if m['inspect'] == 'vars':
+            send('vars', q=q, rows=variables())
+        else:
+            send('table', q=q, **table_page(m))
+    except Exception as e:  # noqa: BLE001 - told to the IDE
+        send('table', q=q, error='%s: %s' % (type(e).__name__, e))
 
 
 def ask(prompt=''):

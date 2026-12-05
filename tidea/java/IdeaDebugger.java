@@ -36,7 +36,7 @@ public class IdeaDebugger {
     static final String[] STEP_EXCLUDES = {"java.*", "javax.*", "sun.*", "jdk.*", "com.sun.*", "kotlin.*"};
 
     static final class Bp {
-        String file, pkg, condition; int line;
+        String file, pkg, condition, log; int line;
         final List<BreakpointRequest> requests = new ArrayList<>();
         boolean verified;
         String key() { return file + "|" + pkg + "|" + line; }
@@ -121,7 +121,7 @@ public class IdeaDebugger {
         String cmd = p[1];
         switch (cmd) {
             case "ATTACH" -> attach(p[2], p[3]);
-            case "BP" -> addBreakpoint(p[2], p[3], Integer.parseInt(p[4]), p.length > 5 ? p[5] : "");
+            case "BP" -> addBreakpoint(p[2], p[3], Integer.parseInt(p[4]), p.length > 5 ? p[5] : "", p.length > 6 ? p[6] : "");
             case "BPDEL" -> removeBreakpoint(p[2], p[3], Integer.parseInt(p[4]));
             case "EXCBP" -> { breakOnUncaught = p[2].equals("1"); updateExceptionRequest(); }
             case "RESUME" -> resume();
@@ -479,9 +479,9 @@ public class IdeaDebugger {
         return tpkg.equals(pkg);
     }
 
-    static void addBreakpoint(String file, String pkg, int line, String cond) {
+    static void addBreakpoint(String file, String pkg, int line, String cond, String log) {
         Bp bp = new Bp();
-        bp.file = file; bp.pkg = pkg; bp.line = line; bp.condition = cond.isBlank() ? null : cond;
+        bp.file = file; bp.pkg = pkg; bp.line = line; bp.condition = cond.isBlank() ? null : cond; bp.log = log.isBlank() ? null : log;
         Bp old = breakpoints.put(bp.key(), bp);
         if (old != null) for (BreakpointRequest r : old.requests) vm.eventRequestManager().deleteEventRequest(r);
         ClassPrepareRequest cpr = vm.eventRequestManager().createClassPrepareRequest();
@@ -577,6 +577,19 @@ public class IdeaDebugger {
                             } catch (Exception ex) {
                                 event("ERR", "Breakpoint condition '" + bp.condition + "' failed: " + ex.getMessage());
                             }
+                        }
+                        if (bp != null && bp.log != null) {   // a logpoint: what it prints, and the program goes on
+                            String text;
+                            try {
+                                Value v = new Eval(be.thread(), 0, bp.log).evaluate();
+                                text = bp.log + " = " + (v == null ? "null" : v instanceof StringReference s ? s.value() : v.toString());
+                            } catch (Exception ex) {
+                                text = bp.log + ": " + ex.getMessage();
+                            }
+                            String src = "";
+                            try { src = be.location().sourcePath(); } catch (AbsentInformationException ex) { /* no debug info */ }
+                            event("LOG", src, String.valueOf(be.location().lineNumber()), text);
+                            continue;
                         }
                         resume = false;
                         currentThread = be.thread();

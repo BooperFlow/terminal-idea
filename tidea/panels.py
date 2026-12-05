@@ -289,6 +289,8 @@ class PanelsMixin:
             return
         if tab == 'Containers' and self.containers_key(k):
             return
+        if tab == 'Variables' and self.variables_key(k):
+            return
         if tab == 'Problems' and self.problems_key(k):
             return
         if tab == 'HTTP':

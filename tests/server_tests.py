@@ -191,6 +191,7 @@ def ssh_tests():
             return check('OpenSSH: the server starts', False, tail(keys_.path('log')))
         a.open_remote_dialog()
         a.popups[-1].fields[0].edit.text = 'testserver:' + server.root
+        a.popups[-1].fields[1].choice = 1                   # mounted with sshfs (copy_test is the other way)
         keys(a, 'Enter')
         check('OpenSSH: the project opens', pump(a, lambda: a.remote(), 40), (a.status_text, tail(keys_.path('log'))))
         if not a.remote():
@@ -257,6 +258,7 @@ def ssh_tests():
                 a.close_tab(a.cur)
             finally:
                 jproc.kill()
+        copy_test(server)
         remote = Dir()
         remote.root = mount
         debug_in_container(a, remote, text)
@@ -290,6 +292,63 @@ def ssh_tests():
         if mount and os.path.ismount(mount):
             subprocess.run([shutil.which('fusermount3') or 'fusermount', '-u', '-z', mount])
         os.environ['PATH'] = old
+
+
+def copy_test(server):
+    """The same server without sshfs: the project is copied and kept in step over ssh."""
+    first = Dir()
+    b = make_app(first.root)
+
+    def tick(cond, secs=20):
+        end = time.time() + secs
+        while time.time() < end:
+            b._sync_time = 0
+            b.process_queue()
+            b.periodic()
+            if cond():
+                return True
+            time.sleep(0.2)
+        return False
+
+    def text():
+        return ''.join(t for line in b.run_console.snapshot() for _, t in line)
+    try:
+        b.open_remote_dialog()
+        b.popups[-1].fields[0].edit.text = 'testserver:' + server.root
+        keys(b, 'Enter')
+        check('OpenSSH copy: the project is copied without sshfs', pump(b, lambda: b.remote() and b.remote().get('sync'), 60) and
+              os.path.isfile(os.path.join(b.project.root, 'a b.py')), (b.status_text, b.project and b.project.root))
+        if not b.remote():
+            return
+        from tidea import trust
+        trust.set_trust(b.project.root, True)
+        b.project.trusted = True
+        buf = b.open_file(os.path.join(b.project.root, 'a b.py'))
+        buf.lines.insert(0, '# edited in the copy')
+        buf.touch()
+        b.save_buffer(buf)
+        check('OpenSSH copy: a saved file goes to the server', tick(lambda: server.read('a b.py').startswith(b'# edited in the copy')))
+        time.sleep(1.1)
+        server.write('from_server.txt', b'made there\n')
+        check('OpenSSH copy: a file made there comes here', tick(lambda: os.path.isfile(os.path.join(b.project.root, 'from_server.txt'))))
+        b.action_run()
+        check('OpenSSH copy: the program runs on the server', pump(b, lambda: 'on True ' + server.root in text(), 30), (b.status_text, text()))
+        pump(b, lambda: not b.run_session.alive)
+        b.open_file(os.path.join(b.project.root, 'm.c'))
+        b.action_run()
+        check('OpenSSH copy: C is compiled and runs on the server', pump(b, lambda: 'built in %s/m.c' % server.root in text(), 40),
+              (text(), b.lists['Build']))
+        pump(b, lambda: not b.run_session.alive)
+        from tidea.javatools import java_bin
+        if java_bin() and shutil.which('java'):
+            jv = os.path.join(b.project.root, 'Hello.java')
+            with open(jv, 'w') as f:
+                f.write('public class Hello { public static void main(String[] a) { System.out.println("java in " + System.getProperty("user.dir")); } }\n')
+            b.open_file(jv)
+            b.action_run()
+            check('OpenSSH copy: Java built here runs on the server', pump(b, lambda: 'java in ' + server.root in text(), 90), (b.status_text, text()))
+    finally:
+        b.stop_services()
 
 
 # ================================================================ Kubernetes (a kind cluster in Docker)

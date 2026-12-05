@@ -111,12 +111,17 @@ Ctrl+Alt+L aligns the code; Ctrl+Alt+M turns the selected lines into a procedure
   (names of the code around, `camelCase`, `snake_case`, abbreviations, paths, addresses) are not. Misspelled words are underlined;
   Alt+Enter offers corrections or keeps the word in your dictionary (`words.txt` in the settings folder; a project can have
   `.tidea/words.txt`). A commit message with a mistake is stopped once. It uses hunspell or aspell with their dictionaries
-  (`sudo apt install hunspell hunspell-en-us hunspell-ru`, `brew install hunspell`); **View → Spelling** turns it off.
+  (`sudo apt install hunspell hunspell-en-us hunspell-ru`, `brew install hunspell`); on Windows the spell checker of Windows is
+used, with the languages added in its settings. **View → Spelling** turns it off.
 - **Big files and logs.** A file over 8 MB opens for reading only, whatever its size: the lines are read from disk when they are shown.
   **View → Follow the End of File (tail -f)** shows what is added to a file (also a small one, and on the server of a remote project);
   a log that is replaced or cut is read again. **View → Filter Lines…** shows only the lines with a text or a regular expression, or only
   warnings and errors; the line numbers stay those of the file. Ctrl+F and F3 find text in the whole file. `.log` files have colours for
   times and levels; colour codes of terminals are hidden.
+  **View → Show a JSON Log as a Table** shows a log written as JSON (one object a line) in columns: time, level, the fields most lines have,
+  the message, the other fields as `key=value`. **Filter Lines…** then takes a field: `user_id=42`, `level!=info`, `msg~timeout`, also
+  `http.status=500` inside objects. **View → Errors over Time…** counts errors and warnings by time; Enter goes to the first of a moment.
+  The same works for the logs of containers and pods.
 
 ## Running and tests
 
@@ -124,6 +129,9 @@ Ctrl+Alt+L aligns the code; Ctrl+Alt+M turns the selected lines into a procedure
 - **Ctrl+Alt+R** runs the tests; ▶ next to a test runs only that one. In the **Tests** window (Alt+8) F repeats the failed ones and H shows earlier runs.
 - **Run → Run Tests on Save** runs the failed tests and those of the saved file. The window opens only when one fails.
 - **Run → Run with Coverage**: Java, Python, C, C++ and Rust. **Run → Profile**: Python, Java, C, C++ and Rust.
+- **Run → Profile a Running Program…** measures a Java or Python program that runs already, for the seconds you choose, without
+  stopping it: CPU (where the time goes) and memory (what is allocated, and where in the project). Java needs `jcmd` of a JDK
+  (a Flight Recording is made); Python needs Python 3.14 or newer (`sys.remote_exec`; on macOS only root may do it).
 - **Run → Input/Output Tests…** compares the output of a program with files: `NN.in` is the input, `NN.out` the expected answer.
 
 ## Debugger
@@ -143,6 +151,14 @@ Click left of a line number or press Ctrl+F8 to set a breakpoint, then Shift+F9 
   also one you attached to; new functions, classes and methods are added. The code at the top of a module does not run again, and
   calls that have begun end with the old code.
 - Breakpoints can have conditions. The program also stops at unhandled exceptions, and for Java at changes of a field (**Run → Field Watchpoints (Java)…**).
+- **Logpoints**: in the properties of a breakpoint (Ctrl+Shift+F8) give a log expression and choose not to suspend: the debugger
+  itself prints its value on every pass (Java, Python, Node.js, gdb, lldb-dap) and the program does not stop at all.
+- **Several programs at once**: debug a server, then its client (or several services): the one that runs goes on.
+  The Debug window shows a tab for each program; the program that stops at a breakpoint is the one shown, and
+  Run → Next Debugged Program switches. A breakpoint is given to every program of its language.
+  A Python program started by the one that is debugged (`subprocess`, `multiprocessing` with spawn) is debugged too,
+  as a program of its own (copies made by `fork` are not).
+- **Smart Step Into** (Shift+F7): of the calls of the line (`add(sq(i), sq(2))`) you choose the one to step into; the others are passed.
 - **Run → Restart Frame** (`r` in the Frames of the Debug window) starts the selected function again: Java drops the frames and calls
   the method again with the same arguments, Node.js does the same; Python goes back to the first line of the function that runs
   (its variables keep their values); C, C++, Rust and Go do it in a recording.
@@ -171,14 +187,26 @@ Kubernetes context (`n` changes the namespace). Enter shows what can be done wit
 they are followed and can be filtered), `t` a terminal in it (a new tab of the Terminal window; `+` there opens another shell), `s` start
 or stop, `Del` remove, `d` connect the debugger to a Java or Node.js program in it (a pod is reached through `kubectl port-forward`, a
 container through its published port or, on Linux, its address), `p` forward a port of a pod. In a project on a server the commands run there.
+Running containers and pods show their CPU and memory (pods need the metrics server of the cluster). `v` switches the list to
+**images** (run a container of one, pull it again, remove it), **volumes** and **networks**. When the project has a `compose.yaml`
+(or `docker-compose.yml`), its row offers `up`, `up --build` and `down`; they run in a terminal tab, so their output is seen.
 
-**File → Open Remote Project (SSH)…** mounts a folder of a server with `sshfs`. Programs are built, tested and run on the server; the terminal opens there too. The debugger works there too;
+**File → Open Remote Project (SSH)…** copies the project to this computer and keeps both copies in step (only `ssh` is needed, also on
+Windows and macOS; editing and searching do not wait for the server): what you save goes there within seconds and before every run,
+what changes there comes here. Folders that tools make again (`node_modules`, `target`, `build`…) stay on the server. A file changed on
+both sides keeps your version; the server's one is saved next to it as `….from-server`. The other choice, **mounted with sshfs**, uses the folder of the server itself. Either way programs are built, tested and run on the server; the terminal opens there too. The debugger works there too;
 C, C++, Rust, Go and assembly need gdb on the server, otherwise the IDE offers to debug on your computer. Log in without a password first (`ssh-copy-id`).
 
 **Sessions over SSH.** Started over SSH, the IDE runs in a session of its own: when the connection drops, it goes on with the programs,
 debuggers and terminals it runs, and `tidea` (the same command, after logging in again) shows it as it was. **File → Detach (Keep Running)**
 leaves it on purpose, Ctrl+Q ends it. `tidea --sessions` lists the sessions; `tidea --no-session` (or `"ssh_sessions": false` in the settings)
-starts the IDE the old way, `tidea --session` starts a session also without SSH. Linux and macOS.
+starts the IDE the old way, `tidea --session` starts a session also without SSH. On Windows the IDE of a session runs in a console of its own (it needs
+pywinpty, which the installer has); its terminals reach it through a local port with a key that only your account can read.
+
+**Two people in one session.** `tidea --join` shows a session of your account in another terminal: the guest sees what the owner does
+and leaves with Ctrl+]. Guests only watch until the owner chooses **File → Guests May Type**. **File → Share Session…** lets one more user
+of the computer join (`tidea --join /tmp/tidea-share-…/s.sock`, the IDE copies the command); the session checks who connects. The size of
+the screen is the owner's.
 
 **The IDE itself on a server.** Copied text reaches the clipboard of your computer if the terminal supports OSC 52 (kitty, WezTerm, Windows Terminal;
 iTerm2 after you allow it). tmux has to be 3.2 or newer. Paste with the shortcut of the terminal, usually Ctrl+Shift+V.
@@ -191,6 +219,12 @@ iTerm2 after you allow it). tmux has to be 3.2 or newer. Paste with the shortcut
 - **Worktrees…** checks out another branch in its own folder. **Find the Commit with the Mistake (Bisect)…** asks you, or a command, about old versions.
 - Merge conflicts open in three columns: ←/→ take a side, b takes both.
 - **Pull Requests (GitHub)…** needs the program `gh`: read, comment, check out and approve.
+
+**AI review before a commit** is a setting (Settings → "Claude reviews the changes before a commit", off unless you turn it on).
+When it is on, Commit first gives the diff to the assistant chosen in Settings: the possible bugs it finds are marked ▲ on their
+lines and listed in the Problems window, and the commit waits; committing again commits anyway, and with nothing found it commits
+at once. The marks follow their lines while you edit; Git → Clear AI Review Marks removes them. Alt+R in the commit window asks
+for a review in words at any time.
 
 ## AI assistants
 
@@ -223,6 +257,9 @@ and `"env"` adds environment variables. Saved, the assistant is in the Settings 
   debugs the cell**: breakpoints in the notebook stop it, F8 and F7 step through it.
   Other languages (R with IRkernel, Julia with IJulia, Kotlin, Scala…) run in the kernels that Jupyter has installed; **Run → Notebook Kernel…**
   chooses one, also a Python with ipykernel. **Run → Export to HTML** saves the notebook with its results as one page.
+  **View → Notebook Variables** lists what the cells have made (type, size, value), also while a cell runs; Enter on a table
+  (a DataFrame of pandas or polars, a NumPy array, a list of dicts) opens it in a viewer: ←→ choose a column, `s` sorts by it
+  (again: the other way), `/` keeps rows with a text or `column=value`; only the rows shown are sent by the kernel.
 - **Databases**: SQLite, PostgreSQL (through `psql`), MySQL and MariaDB (through `mysql`). In a `.sql` file F5 runs the statement under the caret;
   tables and columns are suggested while you type.
 - **Build → Add Library from Maven Central…**, **Build → Maven / Gradle Tasks…**

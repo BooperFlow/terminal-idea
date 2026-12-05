@@ -351,6 +351,10 @@ class Kernel:
             self.send(id=1, code=joined(cell.get('source')), **(debug or {}))
 
     def event(self, m):
+        if m.get('event') in ('vars', 'table'):            # answers about variables, not output of the cell
+            if hasattr(self.app, 'kernel_answer'):
+                self.app.kernel_answer(self, m)
+            return
         cell = self.running
         if cell is None:
             return
@@ -359,6 +363,8 @@ class Kernel:
             _, done = self.extra.pop(id(cell), (None, None))
             if done:
                 done()
+            if hasattr(self.app, 'cell_done'):
+                self.app.cell_done(self)
             if not m['ok']:
                 self.waiting = []
                 self.app.status('The cell has failed', error=True)

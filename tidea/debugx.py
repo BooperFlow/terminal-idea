@@ -263,6 +263,10 @@ class NodeBackend:
             # match by folder + file name: the inspector's URL may spell the path differently (Windows short names, case)
             folder, name = os.path.split(self.app.there(path))
             pattern = '(^|/)' + _js_escape(os.path.basename(folder)) + '/' + _js_escape(name) + '$'
+            log = self.app.logpoint(path, row) if hasattr(self.app, 'logpoint') else None
+            if log:                                     # a logpoint: the condition prints and is false, so V8 does not stop
+                printed = '(console.log(%s, (%s)), false)' % (json.dumps('\u2691 %s:%d %s =' % (os.path.basename(path), row + 1, log)), log)
+                cond = '(%s) && %s' % (cond, printed) if cond else printed
             r = self._req('Debugger.setBreakpointByUrl', lineNumber=row, urlRegex=pattern, condition=cond or '')
             self.bp_ids[(path, row)] = r.get('breakpointId')
             self.session.on_bp_state(path, row, 'verified' if r.get('locations') else 'pending')
@@ -534,7 +538,7 @@ class DapBackend:
             self.initialized.set()
         elif ev == 'output':
             cat = b.get('category', 'console')
-            if cat in ('stdout', 'stderr'):
+            if cat in ('stdout', 'stderr') or b.get('output', '').startswith('\u2691'):   # and what logpoints print
                 self.console.write(b.get('output', ''), 'out' if cat == 'stdout' else 'err')
                 self.app.wake()
         elif ev == 'stopped':
@@ -560,8 +564,12 @@ class DapBackend:
     def _send_bps(self, path):
         rows = self.bps.get(path, {})
         try:
+            def spec(row, c):
+                log = self.app.logpoint(path, row) if hasattr(self.app, 'logpoint') else None
+                return dict({'line': row + 1}, **({'condition': c} if c else {}),
+                            **({'logMessage': '\u2691 %s:%d %s = {%s}' % (os.path.basename(path), row + 1, log, log)} if log else {}))
             r = self._req('setBreakpoints', source={'path': path, 'name': os.path.basename(path)},
-                          breakpoints=[dict({'line': row + 1}, **({'condition': c} if c else {})) for row, c in sorted(rows.items())])
+                          breakpoints=[spec(row, c) for row, c in sorted(rows.items())])
             for (row, _), bp in zip(sorted(rows.items()), r.get('breakpoints', [])):
                 self.session.on_bp_state(path, row, 'verified' if bp.get('verified') else 'invalid')
         except DebugError as e:
@@ -793,7 +801,7 @@ class DebugMixin:
         session.pane = 'console'
 
         def exited(prog):
-            if self.debug is session:
+            if session.active:
                 session.on_terminated(prog.exit_code)
         try:
             self.run_session = backend.launch(cmd, cwd, console, env, exited)

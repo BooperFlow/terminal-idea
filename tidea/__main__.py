@@ -51,6 +51,9 @@ def selftest():
 
 
 def main():
+    if len(sys.argv) > 2 and sys.argv[1] == '--winspell':          # the spell checker of Windows, in a process of its own
+        from . import winspell_helper
+        return winspell_helper.main(sys.argv[2:])
     if os.name == 'nt' and not sys.flags.utf8_mode and not getattr(sys, 'frozen', False):
         # Windows: files and child processes must use UTF-8 (Cyrillic sources, javac/gcc output)
         import subprocess
@@ -70,6 +73,7 @@ def main():
     parser.add_argument('--no-session', action='store_true', help='over SSH too, end with the terminal (no session that survives a dropped connection)')
     parser.add_argument('--session', action='store_true', help='run in a session that survives a closed terminal, also without SSH')
     parser.add_argument('--sessions', action='store_true', help='list the sessions that run in the background')
+    parser.add_argument('--join', nargs='?', const='', metavar='SESSION', help='watch a session of yours, or one shared with you (Ctrl+] leaves)')
     parser.add_argument('--session-serve', nargs=4, help=argparse.SUPPRESS)
     args, rest = parser.parse_known_args()
     if args.session_serve:
@@ -80,6 +84,9 @@ def main():
     if args.sessions:
         from .session import list_sessions
         return list_sessions()
+    if args.join is not None:
+        from .session import join
+        return join(args.join)
     if args.install_languages:
         from .toolchains import main as install_languages
         return install_languages(args.install_languages, args.force, args.wait)
