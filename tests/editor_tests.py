@@ -1780,6 +1780,8 @@ def jupyter_kernel_tests():
             print('  skip  the stand-in kernel needs libzmq')
         else:
             fake_kernel_test()
+        if ctypes.util.find_library('zmq') or os.path.exists('/usr/lib/x86_64-linux-gnu/libzmq.so.5'):
+            dying_kernel_test(j)
         python_kernel = next((s for s in jupyter.kernelspecs().values() if any('ipykernel' in a for a in s['argv'])), None)
         if python_kernel:
             ipykernel_test(python_kernel)
@@ -1847,6 +1849,38 @@ def fake_kernel_test():
         check('jupyter: back to Python: the marks become those of Python', b.lines[0] == '# %%' and b.language == 'python', b.lines[:3])
         proc = kernel().proc if a.kernels else None
         check('jupyter: the old kernel ends', proc is None or pump(a, lambda: proc.poll() is not None, 10))
+    finally:
+        a.stop_services()
+
+def dying_kernel_test(j):
+    """A kernel that ends at once is started again; one that always ends says why in the cell."""
+    from tidea import notebook
+    d = Dir()
+    flag = d.path('died')
+    fake = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'fake_kernel.py')
+    d.write('dying.py', ('import os, sys, runpy\nif not os.path.exists(%r):\n    open(%r, "w").write("x")\n    print("cannot bind", flush=True)\n'
+                         '    sys.exit(3)\nrunpy.run_path(%r, run_name="__main__")\n' % (flag, flag, fake)).encode())
+    j.write('kernels/dying/kernel.json', json.dumps({'argv': [sys.executable, d.path('dying.py'), '{connection_file}'], 'display_name': 'Dying',
+                                                     'language': 'kotlin'}).encode())
+    nb = {'cells': [{'cell_type': 'code', 'metadata': {}, 'outputs': [], 'execution_count': None, 'source': ['print hello']}],
+          'metadata': {'kernelspec': {'name': 'dying', 'language': 'kotlin'}}, 'nbformat': 4, 'nbformat_minor': 5}
+    d.write('k.ipynb', json.dumps(nb).encode())
+    a = make_app(d.root, ['k.ipynb'])
+
+    def out():
+        return [line for o in a.buf.cells()[0][0]['outputs'] for line in notebook.output_text(o)]
+    try:
+        a.buf.move_to(1, 0)
+        a.run_cells('one')
+        k = next(iter(a.kernels.values()))
+        check('jupyter: a kernel that ends at once is started again', pump(a, lambda: not k.busy, 30) and out() == ['hello'] and k.jk.starts == 2,
+              (out(), k.jk.starts))
+        j.write('kernels/dying/kernel.json', json.dumps({'argv': [sys.executable, '-c', 'print("boom: a module is missing"); raise SystemExit(1)',
+                                                                  '{connection_file}'], 'display_name': 'Dying', 'language': 'kotlin'}).encode())
+        a.restart_notebook()
+        a.run_cells('one')
+        check('jupyter: one that always ends says why', pump(a, lambda: not a.kernels or not next(iter(a.kernels.values())).busy, 30) and
+              'boom: a module is missing' in out() and 'has ended' in a.status_text, (out(), a.status_text))
     finally:
         a.stop_services()
 

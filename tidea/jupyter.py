@@ -203,6 +203,19 @@ class JupyterKernel:
         self.on_event, self.on_ended = on_event, on_ended
         self.key = uuid.uuid4().hex.encode()
         self.session = Session(self.key)
+        self.folder, self.starts, self.stopping = folder, 0, False
+        self.output = []
+        self.current = None                  # msg_id of the request that runs
+        self.state = {}
+        self.ready = threading.Event()
+        self.error = None
+        self.info, self.iopub_seen = None, False
+        self._start()
+
+    def _start(self):
+        """The kernel on free ports. One that ends before it answers is started once more (a port may have been taken meanwhile)."""
+        self.starts += 1
+        spec, folder = self.spec, self.folder
         self.ports = {name: free_port() for name in ('shell', 'iopub', 'stdin', 'control', 'hb')}
         conn = dict({'%s_port' % k: v for k, v in self.ports.items()}, ip='127.0.0.1', key=self.key.decode(), transport='tcp',
                     signature_scheme='hmac-sha256', kernel_name=spec['name'])
@@ -211,50 +224,62 @@ class JupyterKernel:
             json.dump(conn, f)
         argv = [a.replace('{connection_file}', self.conn_file).replace('{resource_dir}', spec['dir']) for a in spec['argv']]
         env = dict(os.environ, **{k: str(v) for k, v in (spec.get('env') or {}).items()})
-        self.proc = subprocess.Popen(argv, cwd=folder, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                     **popen_group_kwargs())
-        self.output = []
-        self.current = None                  # msg_id of the request that runs
-        self.state = {}
-        self.ready = threading.Event()
-        self.error = None
-        self.info, self.iopub_seen = None, False
-        threading.Thread(target=self._log, daemon=True).start()
-        threading.Thread(target=self._connect, daemon=True).start()
+        self.proc = proc = subprocess.Popen(argv, cwd=folder, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                            **popen_group_kwargs())
+        threading.Thread(target=self._log, args=(proc,), daemon=True).start()
+        threading.Thread(target=self._connect, args=(proc,), daemon=True).start()
 
-    def _log(self):
-        for raw in self.proc.stdout:
+    def _log(self, proc):
+        for raw in proc.stdout:
             self.output.append(raw.decode('utf-8', 'replace'))
             del self.output[:-60]
-        self.proc.wait()
+        proc.wait()
+        if proc is not self.proc:
+            return
+        if not self.ready.is_set() and not self.stopping and self.starts < 2:
+            self.output.append('(the kernel ended at once, exit code %s: it is started again)\n' % proc.returncode)
+            for s in ('shell', 'iopub', 'stdin', 'control'):
+                if getattr(self, s, None):
+                    getattr(self, s).close()
+                    setattr(self, s, None)
+            self._start()
+            return
         self.ready.set()
         self.on_ended()
 
-    def _connect(self):
+    def _connect(self, proc):
         """The kernel opens its ports when it has started (a JVM or Julia takes a while)."""
         ident = self.session.id.encode()
+        ports = self.ports                              # those of this start
         end = time.time() + 120
         while True:
+            socks = {}
             try:
-                self.shell = Zmq(self.ports['shell'], 'DEALER', ident)
-                self.iopub = Zmq(self.ports['iopub'], 'SUB')
-                self.stdin = Zmq(self.ports['stdin'], 'DEALER', ident)      # the same identity: input requests come to it
-                self.control = Zmq(self.ports['control'], 'DEALER', ident)
+                socks['shell'] = Zmq(ports['shell'], 'DEALER', ident)
+                socks['iopub'] = Zmq(ports['iopub'], 'SUB')
+                socks['stdin'] = Zmq(ports['stdin'], 'DEALER', ident)      # the same identity: input requests come to it
+                socks['control'] = Zmq(ports['control'], 'DEALER', ident)
+                if proc is not self.proc:
+                    raise OSError('started again')
+                for name, sock in socks.items():
+                    setattr(self, name, sock)
                 break
             except OSError as e:
-                if self.proc.poll() is not None or time.time() > end:
+                for sock in socks.values():
+                    sock.close()
+                if proc is not self.proc:
+                    return                              # it was started again
+                if proc.poll() is not None or time.time() > end:
+                    if proc.poll() is not None and self.starts < 2 and not self.stopping:
+                        return                          # _log starts it again
                     self.error = 'the kernel did not start: %s' % (''.join(self.output[-5:]).strip() or e)
                     self.ready.set()
                     return
-                for s in ('shell', 'iopub', 'stdin', 'control'):
-                    if getattr(self, s, None):
-                        getattr(self, s).close()
-                        setattr(self, s, None)
                 time.sleep(0.3)
         for name in ('shell', 'iopub', 'stdin', 'control'):
             threading.Thread(target=self._reader, args=(name,), daemon=True).start()
         # the subscription reaches the kernel a moment later: ask until the answer and the messages of iopub come
-        while not (self.info and self.iopub_seen) and time.time() < end and self.proc.poll() is None:
+        while not (self.info and self.iopub_seen) and time.time() < end and proc.poll() is None:
             self.request('shell', 'kernel_info_request', {})
             for _ in range(10):
                 if self.info and self.iopub_seen:
@@ -262,6 +287,8 @@ class JupyterKernel:
                 time.sleep(0.05)
         if self.info and self.iopub_seen:
             self.ready.set()
+        elif proc is not self.proc or proc.poll() is not None and self.starts < 2 and not self.stopping:
+            return                                      # started again (by _log)
         else:
             self.error = 'the kernel does not answer'
             self.ready.set()
@@ -355,6 +382,7 @@ class JupyterKernel:
             self.proc.send_signal(signal.SIGINT)
 
     def stop(self):
+        self.stopping = True
         if self.proc.poll() is None:
             self.request('control', 'shutdown_request', {'restart': False})
 
