@@ -14,6 +14,9 @@ import tempfile
 import time
 import traceback
 
+import faulthandler
+faulthandler.enable()                   # a crash in C code (ctypes, COM) shows where it was
+
 from harness import HOME, keys, make_app, screen_text, typed
 
 import translation_tests

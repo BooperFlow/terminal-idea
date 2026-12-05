@@ -17,8 +17,8 @@ import tarfile
 import threading
 import time
 
-EXCLUDED = ('node_modules', 'target', 'build', 'out', 'dist', '.gradle', '.venv', 'venv', '__pycache__', '.tox', '.mypy_cache',
-            '.pytest_cache', '.idea', '.cache', '.next', '.terraform')
+EXCLUDED = ('node_modules', 'target', 'build', 'dist', '.gradle', '.venv', 'venv', '__pycache__', '.tox', '.mypy_cache',
+            '.pytest_cache', '.idea', '.cache', '.next', '.terraform')      # out/ is not left out: the IDE builds Java there
 LIST = r'''cd %(path)s 2>/dev/null || exit 3
 find . \( %(prune)s \) -prune -o -type f -printf '%%T@ %%s %%p\n' 2>/dev/null && exit 0
 python3 -c 'import os,sys

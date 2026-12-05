@@ -610,6 +610,11 @@ class ToolsMixin:
         line = 'cd %s && %sexec %s%s' % (shlex.quote(there(cwd or r['mount'])), 'echo $$ > %s && ' % mark if mark else '',
                                          'env %s ' % ' '.join(shlex.quote('%s=%s' % (k, there(v))) for k, v in env.items()) if env else '',
                                          ' '.join(shlex.quote(there(a)) for a in cmd))
+        if r.get('sync'):               # a copy: folders made here for the output (out/build) are made there too
+            dirs = sorted({os.path.dirname(a) for a in cmd if isinstance(a, str) and any(a.startswith(m + os.sep) for m in mounts)
+                           and os.path.isdir(os.path.dirname(a))})
+            if dirs:
+                line = 'mkdir -p %s 2>/dev/null; %s' % (' '.join(shlex.quote(there(d)) for d in dirs), line)
         from .remotesync import ssh_options
         if r.get('sync') and hasattr(self, 'sync_before_command'):
             self.sync_before_command(r)         # what you have saved is there before it runs

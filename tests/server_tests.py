@@ -191,6 +191,7 @@ def ssh_tests():
             return check('OpenSSH: the server starts', False, tail(keys_.path('log')))
         a.open_remote_dialog()
         a.popups[-1].fields[0].edit.text = 'testserver:' + server.root
+        a.popups[-1].fields[1].choice = 1                   # mounted with sshfs (copy_test is the other way)
         keys(a, 'Enter')
         check('OpenSSH: the project opens', pump(a, lambda: a.remote(), 40), (a.status_text, tail(keys_.path('log'))))
         if not a.remote():
@@ -332,6 +333,20 @@ def copy_test(server):
         check('OpenSSH copy: a file made there comes here', tick(lambda: os.path.isfile(os.path.join(b.project.root, 'from_server.txt'))))
         b.action_run()
         check('OpenSSH copy: the program runs on the server', pump(b, lambda: 'on True ' + server.root in text(), 30), (b.status_text, text()))
+        pump(b, lambda: not b.run_session.alive)
+        b.open_file(os.path.join(b.project.root, 'm.c'))
+        b.action_run()
+        check('OpenSSH copy: C is compiled and runs on the server', pump(b, lambda: 'built in %s/m.c' % server.root in text(), 40),
+              (text(), b.lists['Build']))
+        pump(b, lambda: not b.run_session.alive)
+        from tidea.javatools import java_bin
+        if java_bin() and shutil.which('java'):
+            jv = os.path.join(b.project.root, 'Hello.java')
+            with open(jv, 'w') as f:
+                f.write('public class Hello { public static void main(String[] a) { System.out.println("java in " + System.getProperty("user.dir")); } }\n')
+            b.open_file(jv)
+            b.action_run()
+            check('OpenSSH copy: Java built here runs on the server', pump(b, lambda: 'java in ' + server.root in text(), 90), (b.status_text, text()))
     finally:
         b.stop_services()
 
