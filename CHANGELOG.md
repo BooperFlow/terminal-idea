@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+- Fixed: a kernel of Jupyter that ended at once (a port taken meanwhile) left the cell waiting; now it is started again, and one that cannot start says why in the cell.
+- Fixed: an IDE whose terminal was closed while it ignored hang-ups went on reading nothing and used a whole processor.
+
 ## 2.14.0
 - **Big files and logs**: files of any size open for reading; follow the end of a log (tail -f), also on a server; show only some lines (text, warnings, errors); colours for `.log` files.
 - **Containers window** (View → Containers): containers of Docker and Podman, Docker Compose projects and Kubernetes pods; logs, a terminal inside, start, stop, remove, port forwarding, the debugger for Java and Node.js in them.
