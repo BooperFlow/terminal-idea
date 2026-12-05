@@ -3769,9 +3769,10 @@ def session_tests():
         socks = [x[0] for x in session.sessions()]
         ide = subprocess.run(['pgrep', '-f', 'tidea %s' % d.path('a.py')], capture_output=True, text=True).stdout.split()
         subprocess.run(['pkill', '-f', 'session-serve %s' % socks[0]], capture_output=True) if socks else None
-        check('session: without its server the IDE ends', ide and pump_until(lambda: not any(os.path.exists('/proc/%s' % p) or
-                                                                                               subprocess.run(['kill', '-0', p], capture_output=True).returncode == 0
-                                                                                               for p in ide), 15), ide)
+        def running(p):
+            state = subprocess.run(['ps', '-o', 'stat=', '-p', p], capture_output=True, text=True).stdout.strip()
+            return bool(state) and not state.startswith('Z')        # a zombie has ended (a container may have nobody to reap it)
+        check('session: without its server the IDE ends', ide and pump_until(lambda: not any(running(p) for p in ide), 15), ide)
         # a terminal that is closed while hang-ups are ignored: the IDE ends instead of spinning
         pid, fd = pty.fork()
         if pid == 0:
