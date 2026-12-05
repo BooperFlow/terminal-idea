@@ -4184,7 +4184,8 @@ if 'edit' in q:
         check('assistants: it answers in its window', pump(a, lambda: not ch.busy and any(e[0] == 'assistant' for e in ch.snapshot()), 20) and
               'Echo: please edit the file' in str(ch.snapshot()), ch.snapshot())
         check('assistants: its edits are shown and offered for review', pump(a, lambda: d.read('a.py').replace(b'\r\n', b'\n') == b'x = 2\n' and a.buf.lines[0] == 'x = 2', 10) and
-              ('Echo' in a.status_text or a.popups), (a.status_text, a.popups and a.popups[-1].title))
+              ('Echo' in a.status_text or a.popups or any(os.path.realpath(p) == os.path.realpath(d.path('a.py')) for p in getattr(ch, 'preimages', {}))),
+              (a.status_text, a.popups and a.popups[-1].title, list(getattr(ch, 'preimages', {}))))     # the status may already say it was reloaded
         a.popups.clear()
         got = []
         a.ai_oneshot('one question', lambda t, e: got.append((t, e)))
