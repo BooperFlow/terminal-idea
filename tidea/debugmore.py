@@ -177,8 +177,7 @@ class DebugMoreMixin:
         keys['S-F7'] = self.smart_step_into
         return keys
 
-    def menus_base(self):
-        menus = super().menus_base()
+    def add_menus(self, menus):
         s = self.debug
         for title, items in menus:
             if title != 'Run':
@@ -196,4 +195,3 @@ class DebugMoreMixin:
                 extra.append(('Debug with Recording (rr)', '', self.debug_with_rr))
             extra.append(('Watch Memory…', 'w in Debug', self.watch_memory_dialog))
             items[at + 1:at + 1] = extra
-        return menus

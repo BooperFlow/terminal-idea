@@ -4,8 +4,9 @@ import shlex
 import subprocess
 
 from . import assistants, textfile, updater
+from .i18n import trm
 from .util import rel
-from .widgets import ConfirmDialog, ListItem, ListPopup
+from .widgets import ConfirmDialog, Field, InputDialog, ListItem, ListPopup
 
 assistants.load()
 AI_TABS = assistants.NAMES          # the tool windows of all assistants (see assistants.py)
@@ -47,13 +48,38 @@ class AssistantMixin:
         self.open_file(path)
         self.status('Each entry is an assistant: "command" answers a prompt ({prompt}); save, then choose it in Settings')
 
+    def ai_effort_dialog(self):
+        """How hard the assistant thinks in each place where the IDE asks it: a weaker level answers sooner."""
+        st = updater.settings()
+        chosen = st.get('ai_effort') or {}
+        names = ['default'] + list(assistants.LEVELS)
+        fields = []
+        for place, label in assistants.PLACES:
+            f = Field(label + ':', choices=names)
+            f.choice = names.index(chosen.get(place)) if chosen.get(place) in names else 0
+            fields.append(f)
+        known = ['%s: %s' % (c.product, ', '.join(c.efforts) if c.efforts else 'no levels')
+                 for c in assistants.all_assistants() if c.name in self.ai_tabs()]
+
+        def ok(vals):
+            s = updater.settings()
+            s['ai_effort'] = {place: v for (place, _), v in zip(assistants.PLACES, vals) if v != 'default'}
+            if not s['ai_effort']:
+                s.pop('ai_effort')
+            updater.save_settings(s)
+            self.status('AI effort is saved')
+        self.popups.append(InputDialog('AI Effort', fields, ok, width=86, hint=trm('default: the assistant decides') + ' · ' + ' · '.join(known)))
+
     def ai(self, text, name=None):
         return ai_text(text, name or self.ai_name())
 
-    def ai_oneshot(self, prompt, on_done, timeout=240):
-        """One question without a chat; on_done(text, error) runs on the interface thread."""
+    def ai_oneshot(self, prompt, on_done, timeout=240, place='chat'):
+        """One question without a chat; on_done(text, error) runs on the interface thread. place: where it is asked
+        (assistants.PLACES), for the effort chosen there."""
         chat = assistants.by_name(self.ai_name())
-        chat.ask_once(prompt, self.project.root, lambda t, e: self.post(lambda: on_done(t, e)), timeout=timeout)
+        level = assistants.effort(updater.settings(), place, chat)
+        more = {'effort': level} if level else {}       # assistants of plugins may not know effort
+        chat.ask_once(prompt, self.project.root, lambda t, e: self.post(lambda: on_done(t, e)), timeout=timeout, **more)
 
     # ================================================================ Claude
     def claude_chat(self):

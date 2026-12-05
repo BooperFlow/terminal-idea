@@ -351,9 +351,8 @@ class ContainersMixin:
         if c and c['stop']:
             subprocess.Popen(c['stop'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
 
-    def stop_services(self):
+    def on_stop_services(self):
         self.leave_container()
-        super().stop_services()
 
     def start_services(self):
         super().start_services()
@@ -557,10 +556,8 @@ class ContainersMixin:
                 self.status('Not installed: see the Build window', error=True)
         self.stream_commands('Installing %s' % package, [[c['tool'], 'exec', '-u', '0', c['name'], 'sh', '-c', script]], c['root'], done, here=True)
 
-    def menus_base(self):
-        menus = super().menus_base()
+    def add_menus(self, menus):
         for title, items in menus:
             if title == 'File':
                 at = next(i for i, it in enumerate(items) if it and it[0].startswith('Open Remote Project'))
                 items.insert(at + 1, ('Run in Container…', '', self.container_dialog))
-        return menus

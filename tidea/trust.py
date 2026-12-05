@@ -63,10 +63,8 @@ class TrustMixin:
         self.popups.append(ConfirmDialog('Do you trust this project?', '%s\n\nThe IDE reads it with build tools and language servers, and they can run code from it:\n%s\n\nWithout trust you can read and edit the files.' %
                                          (shorten_home(p.root), ', '.join(found[:4]) or ', '.join(p.held)), [('Trust', yes), ('Only View', None)], default=1))
 
-    def menus_base(self):
-        menus = super().menus_base()
+    def add_menus(self, menus):
         if self.project and not self.project.trusted:
             items = menus[0][1]
             at = next(i for i, it in enumerate(items) if it and it[0].startswith('Open Project'))
             items.insert(at + 1, ('Trust This Project…', '', self.trust_dialog))
-        return menus

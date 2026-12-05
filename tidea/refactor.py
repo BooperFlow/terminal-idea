@@ -605,7 +605,6 @@ def extract_method(lines, lang, r1, r2, name):
     multi_ok = lang in ('python', 'rust', 'go', 'javascript', 'typescript')
     if len(outs) > 1 and not multi_ok:
         return 'The code changes %d variables that are used later (%s) — a method can return only one' % (len(outs), ', '.join(outs))
-    typed = lang in ('java', 'c', 'cpp', 'rust', 'go', 'kotlin', 'typescript')
 
     def tp(n):
         t = before.get(n) or inside.get(n) or ''

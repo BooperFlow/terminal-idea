@@ -10,7 +10,6 @@ import os
 import platform
 import re
 import sys
-import time
 import urllib.request
 
 from . import __version__

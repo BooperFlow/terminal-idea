@@ -6,7 +6,6 @@ import re
 import sys
 import threading
 import time
-import traceback
 import warnings
 
 from . import javaparse
@@ -46,22 +45,21 @@ from .more import MoreMixin, MoreWiringMixin, load_user_themes
 from .vim import VimMixin
 from .rebase import RebaseMixin
 from .overlays import OverlayMixin
-from .buffer import Buffer
 from .codeinsight import class_name
 from .javatools import Console
 from . import term as curses   # mouse constants (BUTTON1_PRESSED, …) keep their curses names
 from .languages import OTHER_LANGS
-from .project import CACHE_HOME, run_entry
-from .terminal import ansi_hex
+from .project import run_entry
 from .screen import Screen
 from .theme import Theme
 from .usages import UNUSED_DIAG
 from . import editorx
 from .util import Clipboard, clip, pad, swidth, vcol, col_from_vcol, cw, TAB, shorten_home
-from .widgets import LineEdit, CompletionPopup, ICONS
+from .widgets import LineEdit
 from .i18n import tr, trm
 from .assistant import AI_TABS
 from .assistants import icon as assistant_icon
+from . import errlog
 
 TOKSTYLE = {
     'keyword': ('keyword', ''), 'string': ('string', ''), 'escape': ('escape', ''), 'number': ('number', ''),
@@ -138,7 +136,7 @@ class App(RemoteSyncMixin, LiveProfileMixin, NotebookVarsMixin, AiReviewMixin, A
         try:
             load_user_themes()
         except Exception:  # noqa: BLE001
-            pass
+            errlog.note()
         self.theme = Theme(THEMES.get(_settings().get('theme', 'Darcula'), THEMES['Darcula']))
         # curses only reads input; frames are drawn by our own renderer (see screen.py)
         self.screen = Screen(self.theme, sys.stdout.fileno())
@@ -247,13 +245,7 @@ class App(RemoteSyncMixin, LiveProfileMixin, NotebookVarsMixin, AiReviewMixin, A
         self.screen.put(y, x, text, attr or self.theme.attr('fg', 'bg'), maxw)
 
     def log_error(self):
-        try:
-            os.makedirs(CACHE_HOME, exist_ok=True)
-            log = os.path.join(CACHE_HOME, 'error.log')
-            with open(log, 'w' if os.path.exists(log) and os.path.getsize(log) > 2000000 else 'a', encoding='utf-8') as f:
-                f.write(time.strftime('%Y-%m-%d %H:%M:%S ') + traceback.format_exc() + '\n')
-        except OSError:
-            pass
+        errlog.crash()
 
     def thread_error(self, args):
         try:
@@ -1165,7 +1157,7 @@ class App(RemoteSyncMixin, LiveProfileMixin, NotebookVarsMixin, AiReviewMixin, A
                 return
             segs = self.wrap_segments(b.lines[b.row], tw)
             k = next((i for i, (s0, e0) in enumerate(segs) if s0 <= b.col < e0), len(segs) - 1)
-            need, li, guard = k + 1, b.top, 0
+            need = k + 1
             vis = editorx.visible_rows(b, b.top, max(1, b.row - b.top + 1)) if editorx.folds(b) else range(b.top, b.row)
             counts = [len(self.wrap_segments(b.lines[r], tw)) for r in vis if r < b.row]
             need += sum(counts)
@@ -1241,7 +1233,7 @@ class App(RemoteSyncMixin, LiveProfileMixin, NotebookVarsMixin, AiReviewMixin, A
 
     def usage_overlays(self, b):
         """(faded spans by row, occurrence spans by row, occurrence rows) for the editor."""
-        from .usages import unused_spans, occurrences, IDENT_KINDS
+        from .usages import unused_spans, occurrences
         fades = {}
         if b.lang and len(b.lines) < 20000:
             counts, diags = self.usage_counts, b.diags

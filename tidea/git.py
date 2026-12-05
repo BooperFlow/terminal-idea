@@ -190,7 +190,7 @@ class Git:
         rc, out, _ = self.run(['blame', '--line-porcelain', '--', self.rel(path)], timeout=60)
         if rc != 0:
             return None
-        res, info = [], {}
+        res = []
         cur = {}
         for line in out.splitlines():
             if line.startswith('\t'):

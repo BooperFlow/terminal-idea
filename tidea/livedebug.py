@@ -578,13 +578,11 @@ class LiveDebugMixin:
                 self.status('The running program has the new code (%d classes); calls that have begun end with the old one' % n)
         threading.Thread(target=work, daemon=True).start()
 
-    def menus_base(self):
-        menus = super().menus_base()
+    def add_menus(self, menus):
         for title, items in menus:
             if title == 'Run':
                 at = next(i for i, it in enumerate(items) if it and it[0] == 'Debug')
                 items[at + 1:at + 1] = [('Attach to Process…', '', self.attach_dialog), ('Replace Code While Debugging', 'Ctrl+F9', self.replace_code)]
-        return menus
 
     def replace_code(self):
         if self.debug and self.debug.active and type(self.debug.backend) in (JavaBackend, JavaLive):

@@ -1005,7 +1005,7 @@ def main():
         print('  skip  C debugger (gcc/gdb not installed)')
 
     print('Rust')
-    from tidea.languages import rustc, cargo, rustc_build_command, parse_cargo_test
+    from tidea.languages import rustc, rustc_build_command, parse_cargo_test
     from tidea.debugger import parse_mi
     toks, st = tokenize('let s = r#"a "q" b"#; println!("{}", s); \'a: loop {}', 0, 'rust')
     kinds = {('let s = r#"a "q" b"#; println!("{}", s); \'a: loop {}')[a:b]: k for a, b, k in toks}
@@ -1065,6 +1065,9 @@ def main():
     print('Every menu command (tests/menu_tests.py)', flush=True)
     r = subprocess.run([sys.executable, os.path.join(ROOT, 'tests', 'menu_tests.py')])
     check('menu tests', r.returncode == 0)
+    print('Static checks (tests/lint.py)', flush=True)
+    r = subprocess.run([sys.executable, os.path.join(ROOT, 'tests', 'lint.py')])
+    check('static checks', r.returncode == 0)
     print('\n%s' % ('ALL TESTS PASSED' if not FAILS else 'FAILED: %s' % ', '.join(FAILS)))
     return 1 if FAILS else 0
 

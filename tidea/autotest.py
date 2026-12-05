@@ -160,11 +160,9 @@ class AutoTestMixin:
             return
         super().show_bottom(tab, focus)
 
-    def menus_base(self):
-        menus = super().menus_base()
+    def add_menus(self, menus):
         for title, items in menus:
             if title == 'Run':
                 at = next(i for i, it in enumerate(items) if it and it[0] == 'Rerun Failed Tests')
                 on = self.project and self.project.config.get('tests_on_save')
                 items.insert(at + 1, ('Stop Running Tests on Save' if on else 'Run Tests on Save', '', self.toggle_tests_on_save))
-        return menus

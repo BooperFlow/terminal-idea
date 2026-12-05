@@ -162,7 +162,6 @@ class Shots:
 def main():
     root = os.path.join(DEMO_HOME, 'planets')
     os.makedirs(os.path.join(root, 'src'))
-    src = os.path.join(root, 'src', 'Main.java')
 
     def git(*args):
         subprocess.run(['git', '-c', 'user.name=Ada', '-c', 'user.email=ada@example.com'] + list(args), cwd=root, check=True, capture_output=True)

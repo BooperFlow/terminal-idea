@@ -7,6 +7,8 @@ import sys
 import subprocess
 import unicodedata
 
+from . import errlog
+
 TAB = 4
 
 
@@ -222,7 +224,7 @@ class Clipboard:
                 from .osdep import win_clipboard_set
                 win_clipboard_set(text)
             except Exception:  # noqa: BLE001
-                pass
+                errlog.note()
             return
         if self.osc52:
             self._to_terminal(text)
@@ -237,7 +239,7 @@ class Clipboard:
                 if t is not None and t != self.text:
                     self.text, self.whole_line = t, False
             except Exception:  # noqa: BLE001
-                pass
+                errlog.note()
             return self.text, self.whole_line
         if self.paste_cmd:
             try:

@@ -26,6 +26,7 @@ jobs:
       - name: Static checks
         run: |
           python3 -m compileall -q tidea
+          python3 tests/lint.py
           bash -n packaging/build-deb.sh packaging/build-apt-repo.sh
           sh -n packaging/deb/tidea
       - name: Build .deb
@@ -91,6 +92,25 @@ jobs:
         with:
           name: deb
           path: dist/*.deb
+
+  python38:
+    name: Python 3.8, the oldest the IDE runs on
+    runs-on: ubuntu-latest
+    container: python:3.8-bookworm
+    steps:
+      - name: Tools
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends git openjdk-17-jdk-headless gcc g++ gdb libc6-dbg
+          pip install pyflakes
+          python3 --version
+      - uses: actions/checkout@v7
+      - name: Static checks
+        run: python3 tests/lint.py
+      - name: Tests on Python 3.8
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          python3 tests/run_tests.py
 
   appimage:
     name: AppImage ${{ matrix.arch }} (self-contained, other distributions)
@@ -351,7 +371,7 @@ jobs:
   publish:
     name: GitHub release + APT repository
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [deb, appimage, windows, languages]   # macOS is tested on every push; hosted macOS runners are sometimes unavailable
+    needs: [deb, python38, appimage, windows, languages]   # macOS is tested on every push; hosted macOS runners are sometimes unavailable
     runs-on: ubuntu-latest
     permissions:
       contents: write

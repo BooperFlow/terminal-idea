@@ -15,8 +15,10 @@ import zipfile
 
 from .lsp import from_units, line_at
 from .project import CONFIG_HOME, forget_json
-from .util import clip, pad, rel, swidth, vcol
-from .widgets import ConfirmDialog, Field, InputDialog, ListItem, ListPopup, Popup, TextViewer, draw_box
+from .util import clip, pad, rel
+from .widgets import Field, InputDialog, ListItem, ListPopup, Popup, TextViewer, draw_box
+from . import errlog
+from .hooks import menu_add
 
 IMAGE_EXTS = ('.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp', '.svg', '.ico')
 
@@ -391,7 +393,7 @@ class ExtrasMixin:
                 self.status('Updated references in %d file%s' % (n, '' if n == 1 else 's'))
                 return n > 0
         except Exception:  # noqa: BLE001
-            pass
+            errlog.note()
         return False
 
     # ================================================================ GitHub pull requests
@@ -609,7 +611,7 @@ class ExtrasMixin:
             if b.version == g['version'] and text:
                 g['text'] = text
                 self.dirty = True
-        self.ai_oneshot(prompt, done, timeout=60)
+        self.ai_oneshot(prompt, done, timeout=60, place='complete')
 
     def ghost_text(self, b):
         g = getattr(self, 'ghost', None)
@@ -897,15 +899,10 @@ class WiringMixin:
         self.plugin_event('run', rc.get('name', ''))
         return super().run_config_now(rc, debug)
 
-    def menus_base(self):
-        menus = super().menus_base()
+    def add_menus(self, menus):
 
         def add(menu, after, entries):
-            for title, items in menus:
-                if title == menu:
-                    idx = next((i for i, it in enumerate(items) if it and it[0] == after), len(items) - 1)
-                    items[idx + 1:idx + 1] = entries
-                    return
+            menu_add(menus, menu, after, entries)
         add('File', 'Recent Projects…', [('Open Remote Project (SSH)…', '', self.open_remote_dialog)])
         add('File', 'Keymap…', [('Export Settings…', '', self.export_settings), ('Import Settings…', '', self.import_settings),
                                 ('Settings Repository…', '', self.settings_repo_dialog), ('Sync Settings Now', '', self.sync_settings),
@@ -926,4 +923,3 @@ class WiringMixin:
         for menu, label, fn, shortcut in getattr(self, 'plugin_actions', []):
             target = menu if any(t == menu for t, _ in menus) else 'Help'
             add(target, None, [(label, shortcut, fn)])
-        return menus

@@ -11,6 +11,7 @@ from itertools import repeat
 
 from .osdep import WINDOWS, shell_command, kill_tree
 from .util import swidth
+from . import errlog
 
 _ANSI_16 = ['#000000', '#CD3131', '#0DBC79', '#E5E510', '#2472C8', '#BC3FBC', '#11A8CD', '#E5E5E5',
             '#666666', '#F14C4C', '#23D18B', '#F5F543', '#3B8EEA', '#D670D6', '#29B8DB', '#FFFFFF']
@@ -599,7 +600,7 @@ class TerminalSession:
             try:
                 self.winpty.setwinsize(rows, cols)
             except Exception:  # noqa: BLE001
-                pass
+                errlog.note()
         elif self.master is not None:
             self._winsize(cols, rows)
             if self.proc and self.proc.poll() is None:
@@ -670,7 +671,7 @@ class TerminalSession:
             try:
                 self.winpty.write(s)
             except Exception:  # noqa: BLE001
-                pass
+                errlog.note()
             return
         if self.pipe_line is not None:
             self._pipe_input(s)

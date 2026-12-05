@@ -12,8 +12,10 @@ import time
 from . import editorx, notebook, refactor, servers, textfile
 from .lsp import from_units, line_at, to_units
 from .project import CACHE_HOME
-from .util import clip, fuzzy, rel, shorten_home, swidth, vcol, col_from_vcol, word_bounds, cw, TAB
-from .widgets import ConfirmDialog, Field, InputDialog, ListItem, ListPopup, Popup, TextViewer, draw_box
+from .util import clip, fuzzy, rel, swidth, vcol, col_from_vcol, word_bounds, cw, TAB
+from .widgets import ConfirmDialog, Field, InputDialog, ListItem, ListPopup, draw_box
+from . import errlog
+from .hooks import menu_add
 
 LITERAL_ARG = re.compile(r'''^(?:-?\d[\w.]*|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|true|false|null|None|True|False|nil|nullptr|NULL|new\s.*|\[.*\]|\{.*\})$''')
 MNEMONICS = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ'
@@ -972,6 +974,7 @@ class FeaturesMixin:
             t = self.intel.expr_type(b.lines[row][c1:c2].strip(), info.cleaned, off, info)
             return t.display() if t is not None else ''
         except Exception:  # noqa: BLE001
+            errlog.note()
             return ''
 
     def extract_variable_action(self):
@@ -1499,19 +1502,7 @@ class FeaturesMixin:
             for x in range(max(0, a), min(len(row), e)):
                 row[x] = (row[x][0], sel)
 
-    def close_other_tabs(self):
-        keep = self.buf
-        for i in range(len(self.buffers) - 1, -1, -1):
-            if self.buffers[i] is not keep and not self.buffers[i].modified:
-                self.close_tab(i)
-
-    def close_all_tabs(self):
-        for i in range(len(self.buffers) - 1, -1, -1):
-            if not self.buffers[i].modified:
-                self.close_tab(i)
-
     def open_in_terminal(self, d):
-        from .terminal import key_to_bytes
         self.show_bottom('Terminal', focus=True)
         self.dirty = True
 
@@ -1725,7 +1716,7 @@ class FeaturesMixin:
                 self.status(self.ai('Applied Claude\'s edit (Ctrl+Z undoes it)', ai))
             self.popups.append(DiffPopup(self.ai('✦ Claude\'s edit — %s', ai) % b.name, old_text, '\n'.join(new_lines), 'current', ai,
                                          buttons=[('Accept', 'a', accept), ('Reject', 'r', lambda: self.status('Rejected'))]))
-        self.ai_oneshot(prompt, done)
+        self.ai_oneshot(prompt, done, place='edit')
 
     def claude_commit_message(self, dialog, paths):
         g = getattr(self, 'git', None)
@@ -1758,7 +1749,7 @@ class FeaturesMixin:
             dialog.error = ''
             dialog.hint = self.ai('Full message from Claude is used (%d lines); edit the first line or press Enter', ai) % len(msg.split('\n'))
             self.dirty = True
-        self.ai_oneshot(prompt, done)
+        self.ai_oneshot(prompt, done, place='commit_message')
 
     def explain_test_failure(self, target):
         _, cls, name, status, msg, det = target
@@ -1801,15 +1792,10 @@ class FeaturesMixin:
                     if editorx.foldable(b, s) == e:
                         f[s] = e
 
-    def menus_base(self):
-        menus = super().menus_base()
+    def add_menus(self, menus):
 
         def add(menu, after, entries):
-            for title, items in menus:
-                if title == menu:
-                    idx = next((i for i, it in enumerate(items) if it and it[0] == after), len(items) - 1)
-                    items[idx + 1:idx + 1] = entries
-                    return
+            menu_add(menus, menu, after, entries)
         add('File', 'Local History…', [('Autosave: %s' % ('on' if self.view_opt('autosave') else 'off'), '',
                                         lambda: self.toggle_view_option('autosave'))])
         add('Edit', 'Find in Files…', [('Replace in Path…', 'Alt+Shift+R', self.replace_in_path)])
@@ -1851,7 +1837,6 @@ class FeaturesMixin:
                 for i, it in enumerate(items):
                     if it and it[0] == 'Breakpoint Condition…':
                         items[i] = None if False else ('Breakpoint Condition…', '', self.breakpoint_properties)
-        return menus
 
     def menus(self):
         from .i18n import tr, lang

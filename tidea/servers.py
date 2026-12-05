@@ -6,6 +6,7 @@ import time
 from . import lsp
 from .util import fuzzy, rel
 from .widgets import ConfirmDialog, ListItem
+from . import errlog
 
 # SymbolKind of the protocol -> icon
 ICON = {2: 'package', 3: 'package', 4: 'package', 5: 'class', 6: 'method', 7: 'field', 8: 'field', 9: 'ctor', 10: 'enum', 11: 'interface',
@@ -79,6 +80,7 @@ class ServersMixin:
                             it = ListItem(name, container, (path, row, col), ICON.get(kind, 'var'), right=rel(path, root))
                             found.append((kind in TYPES, it))
                 except Exception:  # noqa: BLE001 - the IDE's own index stays
+                    errlog.note()
                     continue
             self.post(lambda: popup in self.popups and popup.server_query == query and popup.server_found(found))
         threading.Thread(target=work, daemon=True).start()
@@ -114,13 +116,11 @@ class ServersMixin:
             self.run_in_terminal(command)
         self.popups.append(ConfirmDialog('Install Language Server', 'This command runs in the terminal:\n%s' % command, [('Install', go), ('Cancel', None)]))
 
-    def menus_base(self):
-        menus = super().menus_base()
+    def add_menus(self, menus):
         for title, items in menus:
             if title == 'Code':
                 at = next(i for i, it in enumerate(items) if it and it[0] == 'Parameter Info')
                 items.insert(at + 1, ('Install Language Server…', '', self.install_language_server))
-        return menus
 
 
 def matching(found, types, query, known):

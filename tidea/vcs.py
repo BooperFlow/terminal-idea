@@ -2,10 +2,10 @@
 import os
 import re
 
-from . import notebook, textfile
+from . import notebook
 from .buffer import Buffer
 from .util import rel
-from .widgets import ConfirmDialog, Field, InputDialog, ListItem, ListPopup, TextViewer
+from .widgets import ConfirmDialog, ListItem, ListPopup, TextViewer
 
 
 NEEDS_ANSWER = re.compile(r'terminal prompts disabled|could not read (?:Username|Password)|Permission denied \(|Host key verification failed|Authentication failed|askpass')
@@ -172,33 +172,6 @@ class VcsMixin:
         self.popups.append(ConfirmDialog('Rollback', 'Discard your changes in %s? (they stay in Local History)' % rel(path, self.project.root),
                                          [('Rollback', do), ('Cancel', None)], default=1, danger=True))
 
-    def git_commit_dialog(self):
-        g = self.git_ok()
-        if not g:
-            return
-        self.save_all(quiet=True)
-        self.git_refresh()
-        paths = [p for _, p in getattr(self, 'git_items', []) if p in self.git_checked]
-        if not paths:
-            self.status('Nothing to commit')
-            return
-
-        def ok(vals):
-            msg, how = vals[0].strip(), vals[1]
-            if not msg:
-                return 'Enter a commit message'
-            rc, out, err = g.commit(paths, msg, amend=how == 'Amend last commit')
-            if rc != 0:
-                return (err or out).strip().splitlines()[-1][:200] if (err or out).strip() else 'git commit failed'
-            self.status('Committed %d file%s' % (len(paths), '' if len(paths) == 1 else 's'))
-            self.git_refresh()
-            if how == 'Commit and Push':
-                self.git_push()
-        names = ', '.join(rel(p, self.project.root) for p in paths[:4]) + ('…' if len(paths) > 4 else '')
-        self.popups.append(InputDialog('Commit %d file%s: %s' % (len(paths), '' if len(paths) == 1 else 's', names),
-                                       [Field('Commit message:', ''), Field('Action:', choices=['Commit', 'Commit and Push', 'Amend last commit'])],
-                                       ok, width=80))
-
     def _git_bg(self, label, fn, command=None):
         """command: the same for the terminal, where git can ask for a password."""
         import threading as _th
@@ -224,30 +197,6 @@ class VcsMixin:
         if g:
             self.save_all(quiet=True)
             self._git_bg('Update project (pull)', g.pull, 'git pull --ff-only')
-
-    def git_branches(self):
-        g = self.git_ok()
-        if not g:
-            return
-        items = [ListItem(name, 'current' if cur else ('remote' if name.startswith('origin/') else 'local'), name,
-                          'run' if cur else 'action') for cur, name in g.branches()]
-        items.insert(0, ListItem('+ New Branch…', '', None, 'action'))
-
-        def pick(it):
-            if it.value is None:
-                def ok(vals):
-                    rc, out, err = g.checkout(vals[0].strip(), create=True)
-                    if rc != 0:
-                        return err.strip()[:200]
-                    self.git_refresh()
-                self.popups.append(InputDialog('New Branch', [Field('Branch name:', '')], ok, width=50))
-                return
-            self.save_all(quiet=True)
-            rc, out, err = g.checkout(it.value)
-            self.status('Checked out %s' % it.value if rc == 0 else err.strip(), error=rc != 0)
-            self.check_external_changes()
-            self.git_refresh()
-        self.popups.append(ListPopup('Branches', items, pick, width=60))
 
     def git_log(self, path=None):
         from .diffview import DiffPopup

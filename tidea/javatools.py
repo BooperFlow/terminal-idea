@@ -4,7 +4,6 @@ import hashlib
 import os
 import re
 import shutil
-import signal
 import subprocess
 import tempfile
 import threading
@@ -14,6 +13,7 @@ from . import textfile
 from .languages import INSTALL
 from .osdep import WINDOWS, bin_path, jdk_search_globs, kill_tree, popen_group_kwargs
 from .project import CACHE_HOME
+from . import errlog
 
 HELPER_SRC = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'java', 'IdeaHelper.java')
 DEBUGGER_SRC = os.path.join(os.path.dirname(HELPER_SRC), 'IdeaDebugger.java')
@@ -455,6 +455,7 @@ class Analyzer(threading.Thread):
             texts = {b.path: '\n'.join(list(b.lines)) for b in list(self.app.buffers) if b.path and b.lang}
             counts = project_counts(project, texts)
         except Exception:  # noqa: BLE001 - usage info is optional
+            errlog.note()
             return
         if not self.stopped:
             self.app.post(lambda: self.app.project is project and setattr(self.app, 'usage_counts', counts))
@@ -659,7 +660,7 @@ class RunSession:
                 try:
                     self.on_text(text, kind)
                 except Exception:  # noqa: BLE001
-                    pass
+                    errlog.note()
             self.console.write(text, kind)
             self.app.wake()
         tail = dec.decode(b'', final=True)

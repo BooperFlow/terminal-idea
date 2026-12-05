@@ -5,7 +5,6 @@ from . import javaparse
 from .buffer import indent_of
 from .editorconfig import indented
 from .highlight import KEYWORDS, PRIMITIVES, TEXTBLOCK, COMMENT, DOC
-from .javaparse import split_top
 
 
 def insert_snippet(buf, row, c1, c2, body, snapshot=True):

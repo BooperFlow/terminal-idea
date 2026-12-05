@@ -13,8 +13,9 @@ import time
 
 from . import refactor
 from .project import CONFIG_HOME, load_json, save_json
-from .util import clip, pad, rel, swidth
-from .widgets import ConfirmDialog, Field, InputDialog, LineEdit, ListItem, ListPopup, Popup, TextViewer, draw_box
+from .util import clip, pad, rel
+from .widgets import Field, InputDialog, LineEdit, ListItem, ListPopup, Popup, TextViewer, draw_box
+from .hooks import menu_add
 
 
 # ====================================================================== commit tool window
@@ -156,12 +157,18 @@ class CommitPopup(Popup):
                 self.note = err
             else:
                 self.done = True
-        if getattr(self, 'reviewing', False):
-            return                                      # the review is not done yet
-        if hasattr(self.app, 'ai_review_on') and self.app.ai_review_on():
-            self.app.ai_review_before_commit(self, paths, go)
-            return
-        go()
+
+        def review():
+            if hasattr(self.app, 'ai_review_on') and self.app.ai_review_on():
+                self.app.ai_review_before_commit(self, paths, go)
+            else:
+                go()
+        if getattr(self, 'reviewing', False) or getattr(self, 'spelling', False):
+            return                                      # the spelling or the review is not done yet
+        if hasattr(self.app, 'spell_before_commit'):
+            self.app.spell_before_commit(self, msg, review)
+        else:
+            review()
 
     def _review(self):
         g = self.app.git
@@ -175,7 +182,7 @@ class CommitPopup(Popup):
         def done(text, err):
             self.note = ''
             self.app.popups.append(TextViewer(self.app.ai('✦ Claude review', ai), (err or text).split('\n'), width=110))
-        self.app.ai_oneshot(prompt, done)
+        self.app.ai_oneshot(prompt, done, place='review')
 
     def draw(self, app):
         t = app.theme
@@ -330,13 +337,6 @@ class MoreMixin:
                 self._replace_text(b, clip_text)
         self.popups.append(DiffPopup('%s ↔ clipboard' % what, mine, clip_text, what, 'clipboard',
                                      buttons=[('Replace with clipboard', 'r', take)]))
-
-    def _replace_text(self, b, text):
-        b.snapshot('edit')
-        b.lines = text.split('\n')
-        b.changed(0)
-        b.clamp()
-        self.status('Replaced the contents of %s (Ctrl+Z undoes it)' % b.name)
 
     # ================================================================ problems window filters
     def rebuild_problems(self):
@@ -1421,15 +1421,10 @@ def load_user_themes():
 
 
 class MoreWiringMixin:
-    def menus_base(self):
-        menus = super().menus_base()
+    def add_menus(self, menus):
 
         def add(menu, after, entries):
-            for title, items in menus:
-                if title == menu:
-                    idx = next((i for i, it in enumerate(items) if it and it[0] == after), len(items) - 1)
-                    items[idx + 1:idx + 1] = entries
-                    return
+            menu_add(menus, menu, after, entries)
         add('File', 'Local History…', [('Recent Changes…', '', self.recent_changes)])
         add('File', 'Keymap…', [('Live Templates…', '', self.templates_dialog), ('Import Theme…', '', self.import_theme)])
         add('File', 'Close Tab', [('Pin Tab', '', self.toggle_pin)])
@@ -1448,7 +1443,6 @@ class MoreWiringMixin:
         add('Git', 'Branches…', [('Remotes…', '', self.git_remote_dialog)])
         add('Help', 'Live Templates', [('Tips…', '', lambda: self.tip_of_the_day(force=True)),
                                        ('Interactive Tour', '', self.start_tour), ('Terminal Check', '', self.terminal_check)])
-        return menus
 
     def edit_configurations(self):
         super().edit_configurations()

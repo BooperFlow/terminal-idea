@@ -6,6 +6,7 @@ usage: make_manifests.py VERSION SOURCE_TARBALL_SHA256 WINDOWS_ZIP_SHA256 WINDOW
 """
 import json
 import os
+import shutil
 import sys
 
 REPO = 'BooperFlow/terminal-idea'
@@ -65,7 +66,11 @@ end
     with open(os.path.join(ROOT, 'bucket', 'terminal-idea.json'), 'w', encoding='utf-8') as f:
         json.dump(scoop, f, indent=4)
         f.write('\n')
-    d = os.path.join(ROOT, 'packaging', 'winget', version)
+    winget = os.path.join(ROOT, 'packaging', 'winget')
+    for old in os.listdir(winget) if os.path.isdir(winget) else []:
+        if old != version and os.path.isdir(os.path.join(winget, old)):
+            shutil.rmtree(os.path.join(winget, old))           # only the last version: the older ones are in the history
+    d = os.path.join(winget, version)
     os.makedirs(d, exist_ok=True)
     pid = 'BooperFlow.TerminalIDEA'
     url = 'https://github.com/' + REPO

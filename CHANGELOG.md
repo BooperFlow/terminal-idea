@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+- **AI Effort** (File menu): how hard the assistant thinks, chosen separately for the chat, code completion, edits, commit messages and reviews (`--effort` of Claude Code, `--variant` of OpenCode, any arguments for the assistants of `assistants.json`).
+- The spelling of a commit message is checked in the background: the window no longer stops for up to five seconds.
+- Fixed: closing the commit window while the spelling or the AI review was checked still made the commit.
+- A part of the IDE that fails while the menus are built or while the IDE stops no longer keeps the others from working; such errors are written once to `error.log`.
+- The README lists every feature.
+
 ## 2.15.1
 - Fixed: a program that answers for an AI assistant and edits a file at once could do it before the IDE noted the files, so the edit was not offered for review.
 - **AI review before a commit** (a setting, off by default): the assistant reads the diff, possible bugs are marked on their lines and in Problems; committing again commits anyway.

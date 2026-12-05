@@ -4,7 +4,6 @@ import re
 import shlex
 import shutil
 import subprocess
-import time
 
 from . import javaparse, languages, textfile
 from .codeinsight import class_name
@@ -532,33 +531,6 @@ class RunningMixin:
             self.run_config_now(rc, debug=debug)
         self.popups.append(ListPopup('Debug' if debug else 'Run', items, pick, width=80))
 
-    def edit_configurations(self):
-        rc = self.project.run_config()
-        if rc is None:
-            mains = self.project.main_classes()
-            if not mains:
-                self.status('No runnable classes yet')
-                return
-            rc = self.project.ensure_run_config(mains[0][0])
-
-        def ok(vals):
-            name, main, args, vm = [v.strip() for v in vals]
-            try:
-                shlex.split(args)
-                shlex.split(vm)
-            except ValueError as e:
-                return 'Bad quoting: %s' % e
-            if not name or not main:
-                return 'Name and main class are required'
-            rc.update(name=name, main=main, args=args, vm=vm)
-            self.project.config['selected'] = name
-            self.project.save_config()
-            self.status('Saved run configuration "%s"' % name)
-        self.popups.append(InputDialog('Run/Debug Configuration', [
-            Field('Name:', rc['name']), Field('Main class:', rc['main']),
-            Field('Program arguments:', rc.get('args', '')), Field('VM options:', rc.get('vm', ''))], ok, width=70,
-            hint='Working directory: project root. Classpath: out/production, resources, *.jar in project root and lib/'))
-
     def run_config_now(self, rc, debug=False):
         if self.run_session and self.run_session.alive:
             self.run_session.stop()
@@ -587,7 +559,7 @@ class RunningMixin:
 
     def build_c(self, rc, then=None):
         """Compile a C/C++ program (main file + helper sources from its folder) with debug info."""
-        from .languages import c_build_command, parse_gcc_output, INSTALL, LANG_NAMES
+        from .languages import c_build_command, INSTALL, LANG_NAMES
         import threading
         lang = rc['lang']
         src = self.rc_file(rc)
@@ -966,23 +938,6 @@ class RunningMixin:
                 self.debug.set_breakpoint(b.path, row, '')
         if not bps:
             self.breakpoints.pop(b.path, None)
-
-    def edit_breakpoint_condition(self):
-        b = self.buf
-        if not b or not b.path or not b.lang:
-            return
-        row = b.row
-        cur = self.breakpoints.get(b.path, {}).get(row, '')
-
-        def ok(vals):
-            cond = vals[0].strip()
-            self.breakpoints.setdefault(b.path, {})[row] = cond
-            if self.debug and self.debug.active:
-                self.debug.set_breakpoint(b.path, row, cond)
-            self.status('Breakpoint at line %d%s' % (row + 1, (' when ' + cond) if cond else ''))
-        self.popups.append(InputDialog('Breakpoint condition — %s:%d' % (b.name, row + 1),
-                                       [Field('Suspend only when this expression is true (empty = always):', cur)], ok, width=70,
-                                       hint='Examples: i == 5   ·   name.equals("Bob")   ·   x > 10 && y < 0'))
 
     def view_breakpoints(self):
         items = []

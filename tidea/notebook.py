@@ -784,9 +784,8 @@ class NotebookMixin:
                 del self.kernels[uid]
                 k.stop()
 
-    def stop_services(self):
+    def on_stop_services(self):
         self.stop_notebooks()
-        return super().stop_services()
 
     def restart_services(self):
         kernels, self.__dict__['_kernels'] = self.kernels, {}            # new settings do not end the notebooks
@@ -858,8 +857,7 @@ class NotebookMixin:
                 self.click.append((y0 + 1 + i, x0, x0 + w, lambda c=cell: self.show_result(c)))
         return None
 
-    def menus_base(self):
-        menus = super().menus_base()
+    def add_menus(self, menus):
         if isinstance(self.buf, NotebookBuffer):
             for title, items in menus:
                 if title == 'Run':
@@ -867,7 +865,6 @@ class NotebookMixin:
                                   ('Run All Cells', '', lambda: self.run_cells('all')), ('New Cell', '', self.new_cell), ('Show Result', '', self.show_result),
                                   ('Clear Results', '', self.clear_results), ('Restart Python' if self.buf.language == 'python' and not getattr(self.buf, 'jupyter_spec', None) else 'Restart Kernel', '', self.restart_notebook),
                                   ('Export to HTML', '', self.export_html), ('Notebook Kernel…', '', self.kernel_dialog), None]
-        return menus
 
     def extra_keys(self):
         keys = super().extra_keys()

@@ -667,12 +667,11 @@ class ContainersWindowMixin:
         return None, 'Port %d of %s is not published: create the container with -p %d:%d' % (inner, c['name'], inner, inner)
 
     # ---------- the IDE
-    def stop_services(self):
+    def on_stop_services(self):
         for f in getattr(self, 'port_forwards', []):
             if f['proc'].poll() is None:
                 f['proc'].terminate()
         self.port_forwards = []
-        super().stop_services()
 
     def list_open(self, tab):
         if tab == 'Containers':
@@ -682,12 +681,10 @@ class ContainersWindowMixin:
             return
         super().list_open(tab)
 
-    def menus_base(self):
-        menus = super().menus_base()
+    def add_menus(self, menus):
         for title, items in menus:
             if title == 'View':
                 at = next((i for i, it in enumerate(items) if it and it[0] == 'Database'), len(items) - 1)
                 items.insert(at + 1, ('Containers', '', self.toggle_containers))
                 if len(self.all_terminals()) > 1:
                     items.insert(at + 2, ('Next Terminal Tab', '', lambda: self.switch_terminal(self.all_terminals().index(self.terminal) + 1)))
-        return menus

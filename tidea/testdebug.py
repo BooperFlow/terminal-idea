@@ -181,10 +181,8 @@ class TestDebugMixin:
             return True
         return super().tests_key(k)
 
-    def menus_base(self):
-        menus = super().menus_base()
+    def add_menus(self, menus):
         for title, items in menus:
             if title == 'Run':
                 at = next(i for i, it in enumerate(items) if it and it[0] == 'Run Tests')
                 items.insert(at + 1, ('Debug Test at Caret', 'D in Tests', self.debug_test_at_caret))
-        return menus

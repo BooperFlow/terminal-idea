@@ -255,7 +255,6 @@ class ListPopup(Popup):
         self.rect = (y, x, h, w)
         draw_box(app, y, x, h, w, self.title)
         t = app.theme
-        bg = t.attr('fg', 'popup_bg')
         ly = y + 1
         cursor = None
         if self.filterable:
