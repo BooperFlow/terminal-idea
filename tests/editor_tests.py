@@ -1450,6 +1450,19 @@ def live_debug_tests():
         check('C: a new breakpoint while it runs', pump(a, lambda: a.debug.suspended, 10) and a.debug.location == (p, 3), a.debug.location)
         a.debug.stop()
         pump(a, lambda: not a.debug.active, 10)
+    if languages.node_exe():
+        d.write('log', b'')
+        with open(d.path('log'), 'wb') as log:
+            proc = subprocess.Popen([languages.node_exe(), d.path('serve.js')], stdout=log, stderr=log, stdin=subprocess.DEVNULL)
+        a.breakpoints.clear()
+        pump(a, lambda: os.path.getsize(d.path('log')), 20)
+        a.attach_to({'lang': 'javascript', 'pid': proc.pid, 'port': 0})
+        a.debug.stop()                      # before it is connected
+        pump(a, lambda: False, 3)
+        size = os.path.getsize(d.path('log'))
+        check('stopped while connecting: the program goes on', not a.debug.active and pump(a, lambda: os.path.getsize(d.path('log')) > size, 10), a.debug.state)
+        proc.kill()
+        proc.wait()
     found = livedebug.program_kind(1, '/usr/bin/java', ['java', '-agentlib:jdwp=transport=dt_socket,server=y,address=*:5005', 'M'], [])
     check('the port of a Java program', found['port'] == 5005 and livedebug.program_kind(1, '/usr/bin/bash', ['bash'], ['/home/me']) is None, found)
     a.stop_services()

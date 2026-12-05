@@ -19,7 +19,7 @@ from .widgets import Field, InputDialog, ListItem, ListPopup
 # one line per process of the user: number, program, arguments (tabs between them)
 PROCESSES = r'''if [ -d /proc/self ]; then
 for p in /proc/[0-9]*; do e=$(readlink $p/exe 2>/dev/null) && [ -n "$e" ] && printf '%s\t%s\t%s\n' "${p#/proc/}" "$e" "$(tr '\0\n' '\t ' < $p/cmdline 2>/dev/null)"; done
-else ps -x -o pid= -o comm= -o args= | sed 's/^ *\([0-9]*\)  *\([^ ]*\) */\1	\2	/'; fi'''
+else ps -xww -o pid= -o args= | sed 's/^ *\([0-9]*\)  *\([^ ]*\)/\1	\2	\2/'; fi'''
 WINDOWS_PROCESSES = ('[Console]::OutputEncoding = [Text.Encoding]::UTF8; Get-CimInstance Win32_Process | Where-Object ExecutablePath | '
                      'ForEach-Object { "{0}`t{1}`t{2}" -f $_.ProcessId, $_.ExecutablePath, $_.CommandLine }')
 # Python: its code must not run while the interpreter is in the middle of something. With the GIL it waits for a safe moment, without it the thread sleeps
@@ -62,12 +62,22 @@ class AttachedProgram(PtyProgram):
         if self.exit_code is None:
             try:
                 self.detach()
-            except (DebugError, OSError):
+            except (DebugError, OSError, AttributeError):          # not connected yet
                 pass
             self.finished(0)
 
 
-class JavaLive(JavaBackend):
+class Live:
+    program = None
+    cancelled = False
+
+    def stop(self):
+        self.cancelled = True               # it may still be connecting
+        if self.program:
+            self.program.stop()
+
+
+class JavaLive(Live, JavaBackend):
     booted = False
 
     def attach(self, console, on_exit):
@@ -90,13 +100,10 @@ class JavaLive(JavaBackend):
             self.program.finished(0)
         super()._event(f)
 
-    def stop(self):
-        self.program.stop()
 
-
-class PythonLive(PythonBackend):
+class PythonLive(Live, PythonBackend):
     def attach(self, console, on_exit):
-        self.program = AttachedProgram(self.app, console, on_exit, lambda: self._req('detach', timeout=3))
+        self.program = AttachedProgram(self.app, console, on_exit, lambda: self.wfile and self._req('detach', timeout=3))
         if elsewhere(self.app):
             relay, port, helper = debugplace.python_relay(self.app, self.HELPER)
             self.wfile, rfile = io.TextIOWrapper(relay.stdin, encoding='utf-8'), io.TextIOWrapper(relay.stdout, encoding='utf-8')
@@ -143,11 +150,8 @@ class PythonLive(PythonBackend):
         threading.Thread(target=read, daemon=True).start()
         return self.program
 
-    def stop(self):
-        self.program.stop()
 
-
-class GdbLive(GdbBackend):
+class GdbLive(Live, GdbBackend):
     attached = False
 
     def attach(self, console, on_exit):
@@ -200,11 +204,8 @@ class GdbLive(GdbBackend):
                         break
                     threading.Event().wait(0.1)
 
-    def stop(self):
-        self.program.stop()
 
-
-class NodeLive(NodeBackend):
+class NodeLive(Live, NodeBackend):
     started = True
 
     def attach(self, console, on_exit):
@@ -235,11 +236,9 @@ class NodeLive(NodeBackend):
         self.program.finished(0)
 
     def _detach(self):
-        self._safe('Debugger.disable')
-        self.ws.close()
-
-    def stop(self):
-        self.program.stop()
+        if self.ws:
+            self._safe('Debugger.disable')
+            self.ws.close()
 
 
 BACKENDS = {'java': JavaLive, 'python': PythonLive, 'javascript': NodeLive}
@@ -357,7 +356,8 @@ class LiveDebugMixin:
                 console.write('%s\n' % error, 'err')
 
         def ready(program):
-            if self.debug is not session:
+            if self.debug is not session or backend.cancelled:
+                program.exit_code = None                # stopped while it was connecting: now it can be disconnected
                 program.stop()
                 return
             self.run_session = program
