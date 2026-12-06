@@ -56,8 +56,18 @@ def wait_for_ci(sha):
     if not run_id:
         sys.exit('no CI run for %s on main' % sha[:8])
     print('Waiting for CI run %s (about 15 minutes)…' % run_id, flush=True)
-    subprocess.run(['gh', 'run', 'watch', str(run_id), '--interval', '60'], cwd=ROOT, stdout=subprocess.DEVNULL)
-    info = json.loads(run('gh', 'run', 'view', str(run_id), '--json', 'conclusion,jobs'))
+    info = {}
+    for _ in range(180):                                 # asked again and again: one failed request of GitHub is no result
+        r = subprocess.run(['gh', 'run', 'view', str(run_id), '--json', 'status,conclusion,jobs'], cwd=ROOT, capture_output=True, text=True)
+        try:
+            info = json.loads(r.stdout) if r.returncode == 0 else {}
+        except ValueError:
+            info = {}
+        if info.get('status') == 'completed':
+            break
+        time.sleep(30)
+    else:
+        sys.exit('CI run %s did not end within 90 minutes' % run_id)
     for job in info['jobs']:
         if job['conclusion'] not in ('success', 'skipped'):
             print('  %s: %s' % (job['name'], job['conclusion']))
