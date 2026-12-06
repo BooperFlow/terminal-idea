@@ -389,3 +389,37 @@ def notebook_vars_tests():
     finally:
         a.stop_services()
         languages.set_python('')
+
+
+def kernel_exit_tests():
+    """A Jupyter kernel that does not answer is not left running when the IDE ends, and its connection files go."""
+    if os.name == 'nt':
+        print('  skip  kernels left running: the stand-in uses signals of POSIX')
+        return
+    import glob
+    import tempfile
+    d = Dir()
+    # the first start ends at once (the IDE starts it again, with a new connection file), the second does not answer
+    d.write('k.py', b'import os, signal, sys, time\nif not os.path.exists(sys.argv[1] + ".once"):\n    open(sys.argv[1] + ".once", "w").close()\n'
+                    b'    sys.exit(1)\nsignal.signal(signal.SIGTERM, signal.SIG_IGN)\nsignal.signal(signal.SIGINT, signal.SIG_IGN)\n'
+                    b'open(sys.argv[1], "w").write(str(os.getpid()))\ntime.sleep(600)\n')
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    before = set(glob.glob(os.path.join(tempfile.gettempdir(), 'tidea-kernel-*.json')))
+    script = ('import sys, time\nsys.path.insert(0, %r)\nfrom tidea.jupyter import JupyterKernel\n'
+              'spec = {"name": "deaf", "dir": %r, "argv": [sys.executable, %r, %r]}\n'
+              'k = JupyterKernel(None, None, spec, %r, lambda m: None, lambda: None)\n'
+              'time.sleep(3)\nk.stop(wait=True)\n'
+              % (root, d.root, d.path('k.py'), d.path('pid'), d.root))
+    subprocess.run([sys.executable, '-c', script], timeout=60, capture_output=True)
+    pid = int(d.read('pid') or b'0')
+    alive = False
+    if pid:
+        try:
+            os.kill(pid, 0)
+            alive = True
+            os.kill(pid, 9)
+        except OSError:
+            pass
+    check('kernels: one that does not answer is not left running when the IDE ends', pid and not alive, pid)
+    left = set(glob.glob(os.path.join(tempfile.gettempdir(), 'tidea-kernel-*.json'))) - before
+    check('kernels: no connection file of it is left, also of a start before', not left, sorted(left))

@@ -377,9 +377,16 @@ class AssistantMixin:
         # each dialog keeps its own review: another assistant may finish while it is open
         review = self.claude_pending = (name, changed, originals)
 
-        def revert_all():
+        def revert_all(confirmed=False):
+            later = [p for p in list(changed) if self._after_assistant(p, review)[0]]
+            if later and not confirmed:
+                self.popups.append(ConfirmDialog(self.ai('Revert all of Claude\'s changes?', name),
+                                                 self.ai('Changed after Claude (reverting undoes that too; Local History keeps it):', name) + '\n' +
+                                                 '\n'.join(rel(p, self.project.root) for p in later[:8]),
+                                                 [('Revert All Anyway', lambda: revert_all(True)), ('Cancel', None)], default=1))
+                return
             for p in list(changed):
-                self.claude_revert(p, review)
+                self.claude_revert(p, review, True)
         self.popups.append(ConfirmDialog(self.ai('Claude changed %d file%s', name) % (len(changed), '' if len(changed) == 1 else 's'),
                                          '\n'.join(rel(p, self.project.root) for p in list(changed)[:8]),
                                          [('Review', lambda: self.claude_review(review)), ('Keep All', None), ('Revert All', revert_all)]))
@@ -409,12 +416,40 @@ class AssistantMixin:
                                          on_jump=lambda r: self.open_file(it.value, r, 0)))
         self.popups.append(ListPopup(self.ai('Review Claude\'s changes', name), items, pick, width=80))
 
-    def claude_revert(self, path, review=None):
-        name, changed, originals = review or self.claude_pending
+    def _after_assistant(self, path, review):
+        """(changed since the assistant: bool, the text there is now or None): edits of the user that a revert would undo."""
+        name, changed, originals = review
+        b = next((x for x in self.buffers if x.path == path), None)
+        now = None
+        try:
+            if b is not None and b.modified:
+                now = b.text()
+            elif os.path.exists(path):
+                now = textfile.read(path)[0]
+        except (OSError, ValueError):
+            pass
+        theirs = changed.get(path, (None, None))[1]
+        return (b is not None and b.modified) or (now != theirs and not (now is None and theirs is None)), now
+
+    def claude_revert(self, path, review=None, confirmed=False):
+        """Put back the file as it was before the assistant. When it was changed since (on disk or in the editor), that is
+        asked first; what it is now goes to Local History either way, and an open tab with unsaved text stays open."""
+        review = review or self.claude_pending
+        name, changed, originals = review
         if path not in originals:
             return
+        later, now = self._after_assistant(path, review)
+        if later and not confirmed:
+            self.popups.append(ConfirmDialog(self.ai('Revert Claude\'s change?', name),
+                                             self.ai('%s was changed after Claude: reverting undoes those changes too (Local History keeps them).', name)
+                                             % rel(path, self.project.root),
+                                             [('Revert Anyway', lambda: self.claude_revert(path, review, True)), ('Cancel', None)], default=1))
+            return
+        if now is not None:
+            self.history.record(path, now, 'before revert of ' + name)
         changed.pop(path, None)
         old = originals[path]
+        b = next((x for x in self.buffers if x.path == path), None)
         try:
             if old is None:
                 if os.path.exists(path):
@@ -424,12 +459,13 @@ class AssistantMixin:
         except OSError as e:
             self.status('Cannot revert %s: %s' % (path, e), error=True)
             return
-        b = next((x for x in self.buffers if x.path == path), None)
         if b is not None:
             if os.path.exists(path):
                 b.reload()
-            else:
+            elif not b.modified:
                 self.close_tab(self.buffers.index(b), force=True)
+            else:
+                self.status('%s is gone from the disk; its unsaved text stays in the tab' % os.path.basename(path))
         self.claude_project_changed()
         self.status(self.ai('Reverted Claude\'s change in %s', name) % rel(path, self.project.root))
 

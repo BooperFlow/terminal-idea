@@ -219,6 +219,11 @@ class JupyterKernel:
         self.ports = {name: free_port() for name in ('shell', 'iopub', 'stdin', 'control', 'hb')}
         conn = dict({'%s_port' % k: v for k, v in self.ports.items()}, ip='127.0.0.1', key=self.key.decode(), transport='tcp',
                     signature_scheme='hmac-sha256', kernel_name=spec['name'])
+        if getattr(self, 'conn_file', None):           # of the start before: its key is not needed any more
+            try:
+                os.remove(self.conn_file)
+            except OSError:
+                pass
         fd, self.conn_file = tempfile.mkstemp(prefix='tidea-kernel-', suffix='.json')
         with os.fdopen(fd, 'w') as f:
             json.dump(conn, f)
@@ -381,7 +386,9 @@ class JupyterKernel:
             import signal
             self.proc.send_signal(signal.SIGINT)
 
-    def stop(self):
+    def stop(self, wait=False):
+        """Ask the kernel to end; one that does not within 3 s is killed. wait: now (the IDE ends: a thread would end with it
+        and leave the kernel running), else in the background."""
         self.stopping = True
         if self.proc.poll() is None:
             self.request('control', 'shutdown_request', {'restart': False})
@@ -391,7 +398,7 @@ class JupyterKernel:
                     self.proc.wait(3)
                 except subprocess.TimeoutExpired:
                     kill_tree(self.proc, force=True)
-            threading.Thread(target=later, daemon=True).start()
+            later() if wait else threading.Thread(target=later, daemon=True).start()
         for s in ('shell', 'iopub', 'stdin', 'control'):
             if getattr(self, s, None):
                 getattr(self, s).close()

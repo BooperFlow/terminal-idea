@@ -1231,7 +1231,8 @@ class GdbBackend:
 
     @staticmethod
     def _q(s):
-        return '"%s"' % s.replace('\\', '\\\\').replace('"', '\\"')
+        """A C string of gdb/MI: a line break in a name or condition must not end the command and start another."""
+        return '"%s"' % s.replace('\\', '\\\\').replace('"', '\\"').replace('\n', '\\n').replace('\r', '\\r').replace('\t', '\\t')
 
     def set_breakpoint(self, path, row, cond):
         old = self.bp_numbers.pop((path, row), None)

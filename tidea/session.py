@@ -6,10 +6,12 @@ drawn anew. File → Detach (Keep Running) leaves it on purpose. The socket of a
 """
 import errno
 import hashlib
+import hmac
 import threading
 import json
 import os
 import re
+import secrets
 import select
 import signal
 import socket
@@ -19,7 +21,7 @@ import time
 from .hooks import Part
 
 WINDOWS = os.name == 'nt'
-DETACH = b'\x1b]777;tidea-detach\x07'          # written by the IDE: the server lets the terminal go
+DETACH = b'\x1b]777;tidea-detach\x07'          # written by the IDE (with the key, see mark()): the server lets the terminal go
 DETACHED = b'\x1b]777;tidea-detached\x07'      # sent by the server to the terminal it lets go
 
 
@@ -308,7 +310,7 @@ def serve(sock_path, argv, env, rows, cols, where):
     srv, token = listen(sock_path)
     with open(sock_path[:-5] + '.info', 'w', encoding='utf-8') as f:
         f.write(where)
-    hub = Hub(sock_path, ide, SETUP.encode(), token)
+    hub = Hub(sock_path, ide, SETUP.encode(), token, env.get('TIDEA_SESSION_KEY', ''))
     hub.listeners.append(srv)
     try:
         while True:
@@ -335,7 +337,15 @@ def serve(sock_path, argv, env, rows, cols, where):
         ide.end()
 
 
-GUESTS_TYPE = re.compile(rb'\x1b\]777;tidea-guests-type;([01])\x07')
+GUESTS_TYPE = re.compile(rb'\x1b\]777;tidea-guests-type;([0-9a-f]*);([01])\x07')
+# The marks of the IDE carry a key that only the IDE and its server know (TIDEA_SESSION_KEY, taken out of the environment
+# at once): a program whose output reaches the terminal unchanged (git clone, Claude Code full screen) cannot forge one.
+KEY = os.environ.pop('TIDEA_SESSION_KEY', '')
+
+
+def mark(name, *args):
+    """A mark of the IDE for its server: \\x1b]777;tidea-NAME;KEY;ARGS\\x07."""
+    return '\x1b]777;tidea-%s;%s\x07' % (name, ';'.join((KEY,) + tuple(str(a) for a in args)))
 MARK = b'\x1b]777;'
 
 
@@ -360,7 +370,8 @@ def split_mark(data):
     if b'\x07' in tail or not (MARK.startswith(tail) or tail.startswith(MARK)):
         return data, b''
     return data[:i], tail
-SHARE = re.compile(rb'\x1b\]777;tidea-share;([\w.-]*)\x07')
+SHARE = re.compile(rb'\x1b\]777;tidea-share;([0-9a-f]*);([\w.-]*)\x07')
+DETACH_KEYED = re.compile(rb'\x1b\]777;tidea-detach;([0-9a-f]*)\x07')
 
 
 def peer_uid(conn):
@@ -381,8 +392,9 @@ class Hub:
     """The terminals that show a session: the owner (the one who started or took it) and guests who watch it, and type when
     the owner lets them. Guests of another user come through a socket of their own, which only that user may use."""
 
-    def __init__(self, sock_path, ide, setup, token=None):
+    def __init__(self, sock_path, ide, setup, token=None, key=''):
         self.sock_path, self.ide, self.setup, self.token = sock_path, ide, setup, token
+        self.key = key.encode()             # the marks of the IDE carry it; others are left out and do nothing
         self.listeners = []
         self.clients = {}                   # socket -> {'role': 'owner'|'guest', 'buf': bytes, 'uid': …}
         self.guests_type = False
@@ -417,16 +429,19 @@ class Hub:
         data, self.held = split_mark(self.held + data)
         if self.held:
             log('hub: holds', self.held[:80])
-        detach = DETACH in data
-        if detach:
-            data = data.replace(DETACH, b'')
+        mine = lambda m: bool(self.key) and hmac.compare_digest(m.group(1), self.key)
+        detach = any(mine(m) for m in DETACH_KEYED.finditer(data))
+        data = DETACH_KEYED.sub(b'', data)
         for m in GUESTS_TYPE.finditer(data):
-            self.guests_type = m.group(1) == b'1'
-            log('hub: guests type', self.guests_type)
-            self.write_state()
+            log('hub: guests type mark', 'with the key' if mine(m) else 'without the key: left out')
+            if mine(m):
+                self.guests_type = m.group(2) == b'1'
+                log('hub: guests type', self.guests_type)
+                self.write_state()
         data = GUESTS_TYPE.sub(b'', data)
         for m in SHARE.finditer(data):
-            self.open_share(m.group(1).decode())
+            if mine(m):
+                self.open_share(m.group(2).decode())
         data = SHARE.sub(b'', data)
         for c in list(self.clients):
             self.send(c, data)
@@ -622,7 +637,8 @@ def serve_main(sock, rows, cols, where, ide_args):
     if not WINDOWS:
         signal.signal(signal.SIGHUP, signal.SIG_IGN)
     signal.signal(signal.SIGTERM, _terminated)
-    serve(sock, self_command() + ide_args, dict(os.environ, TIDEA_SESSION=sock), int(rows), int(cols), '' if where == '-' else where)
+    serve(sock, self_command() + ide_args, dict(os.environ, TIDEA_SESSION=sock, TIDEA_SESSION_KEY=secrets.token_hex(16)), int(rows), int(cols),
+          '' if where == '-' else where)
     return 0
 
 
@@ -843,8 +859,8 @@ class SessionPart(Part):
     def toggle_guests_type(self):
         st = self.guests_state() or {}
         on = not st.get('typing')
-        log('ide: guests type', on, 'state read:', st, os.environ.get('TIDEA_SESSION'))
-        self.app.term.write('\x1b]777;tidea-guests-type;%d\x07' % int(on))
+        log('ide: guests type', on, 'state read:', st, os.environ.get('TIDEA_SESSION'), 'key:', bool(KEY))
+        self.app.term.write(mark('guests-type', int(on)))
         self.app.status('Guests may type now' if on else 'Guests only watch')
 
     def share_session_dialog(self):
@@ -855,7 +871,7 @@ class SessionPart(Part):
             user = vals[0].strip()
             if user and not re.fullmatch(r'[\w.-]+', user):
                 return 'Type the name of a user of this computer'
-            self.app.term.write('\x1b]777;tidea-share;%s\x07' % user)
+            self.app.term.write(mark('share', user))
             if not user:
                 self.app.status('The session is not shared any more')
                 return None
@@ -876,7 +892,7 @@ class SessionPart(Part):
             self.app.status('This IDE does not run in a session: it ends with its terminal (start it with --session, or over SSH)')
             return
         self.app.save_all(quiet=True)
-        self.app.term.write(DETACH.decode('ascii'))
+        self.app.term.write(mark('detach'))
         self.app.status('Detached: `tidea` shows it again')
 
     def add_menus(self, menus):
