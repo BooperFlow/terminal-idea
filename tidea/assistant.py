@@ -2,11 +2,10 @@
 import os
 import re
 import shlex
-import subprocess
 
 from . import assistants, textfile, updater
 from .i18n import trm
-from .util import rel
+from .util import rel, shorten_home
 from .widgets import ConfirmDialog, Field, InputDialog, ListItem, ListPopup
 
 assistants.load()
@@ -25,6 +24,13 @@ def ai_text(text, name):
     text = re.sub(r'\b(a|A) Claude Code\b', article, text)
     text = re.sub(r'\bClaude(?: Code)?\b', lambda m: name, text)
     return text.replace('`claude`', '`%s`' % name.lower())
+
+
+def assistant_own_file(path):
+    """A file of Claude Code itself (its memory, settings, transcripts in ~/.claude): no code of the user."""
+    home = os.environ.get('CLAUDE_CONFIG_DIR') or os.path.join(os.path.expanduser('~'), '.claude')
+    real, home = os.path.realpath(path), os.path.realpath(home)
+    return real == home or real.startswith(home + os.sep)
 
 
 class AssistantMixin:
@@ -278,11 +284,18 @@ class AssistantMixin:
     def claude_file_changed(self, path, name='Claude'):
         """Claude edited/created a file: show it live in the editor and mark the changed lines."""
         import difflib
+        from .moving import inside
         path = os.path.realpath(path)
+        if assistant_own_file(path):
+            return                                  # its memory and settings: not opened, not offered for review
         if not os.path.isfile(path):
             self.claude_project_changed()
             return
         b = next((x for x in self.buffers if x.path == path), None)
+        p = self.project
+        if b is None and not (p and any(inside(path, f) for f in [p.root] + list(getattr(p, 'folders', []) or []))):
+            self.status(self.ai('✦ Claude edited %s (outside the project)', name) % shorten_home(path))
+            return                                  # a file elsewhere is not opened by itself; it is in the review
         old = list(b.lines) if b else []
         if b is not None and not b.modified:
             b.reload()
@@ -329,30 +342,87 @@ class AssistantMixin:
         ch.load_sessions(self.project.root if self.project else os.path.expanduser('~'), show)
 
     def claude_fullscreen(self, resume=None):
-        """Hand the terminal over to the interactive UI of the assistant, then come back."""
+        """The interactive assistant over the whole screen, in a terminal of the IDE: Alt+Shift+A goes back to the IDE while it
+        goes on, and Alt+Shift+A again comes back to it. When it ends, the IDE is shown again."""
         ch = self.claude_chat()
+        screens = self.__dict__.setdefault('ai_screens', {})
+        sess = screens.get(ch.name)
+        if sess is not None and sess.alive:
+            self.zoomed = sess                  # back to the one that runs
+            self.dirty = True
+            return
         exe = ch.find()
         if not exe:
             self.status(ch.install_hint, error=True)
             return
+        if sess is not None:
+            sess.close()
         if self.project:
             self.save_all(quiet=True)
         cwd = self.project.root if self.project else os.path.expanduser('~')
-        self.term.suspend()
-        print('\n%s in %s — exit it (Ctrl+D or /exit) to return to Terminal IDEA.\n' % (ch.product, cwd), flush=True)
+        from .terminal import TerminalSession
+        sess = TerminalSession(self, cwd, [exe] + ch.fullscreen_args(resume), ch.product, env=ch.environment('full'))
         try:
-            subprocess.call([exe] + ch.fullscreen_args(resume), cwd=cwd, env=ch.environment('full'))
+            sess.start(max(10, self.W), max(3, self.H - 1))
         except OSError as e:
-            print('Cannot start %s: %s' % (ch.product, e))
-        finally:
-            self.term.resume()
-            self.resync_terminal()
-            self.check_external_changes()
-            if self.project:
-                self.project.invalidate_tree()
-                self.refresh_index(force=True)
-            if self.analyzer:
-                self.analyzer.schedule(0.2)
+            self.status('Cannot start %s: %s' % (ch.product, e), error=True)
+            return
+        sess.ai_name = ch.name
+        screens[ch.name] = sess
+        self.zoomed = sess
+        self.dirty = True
+
+    def leave_fullscreen(self, quiet=False):
+        """Back to the IDE from the assistant in full screen (it goes on unless it has ended): what it changed is read."""
+        sess, self.zoomed = self.zoomed, None
+        self.dirty = True
+        if sess is None:
+            return
+        self.check_external_changes()
+        if self.project:
+            self.project.invalidate_tree()
+            self.refresh_index(force=True)
+        if self.analyzer:
+            self.analyzer.schedule(0.2)
+        if not quiet:
+            name = getattr(sess, 'label', '') or 'The assistant'
+            self.status(('%s goes on: Alt+Shift+A shows it again' % name) if sess.alive else ('%s has ended' % name))
+
+    def zoomed_key(self, k):
+        """A key while the assistant is in full screen: all go to it, but Alt+Shift+A, which goes back to the IDE."""
+        from .terminal import key_to_bytes
+        sess = self.zoomed
+        if k == 'M-S-a':
+            self.leave_fullscreen()
+            return True
+        if k in ('S-PgUp', 'S-PgDn'):
+            sess.scroll = max(0, sess.scroll + (5 if k == 'S-PgUp' else -5))
+            return True
+        if k == 'Resize':
+            return False
+        data = key_to_bytes(k, sess.emu)
+        if data is not None and sess.alive:
+            sess.scroll = 0
+            sess.write(data)
+        return True
+
+    def draw_zoomed(self):
+        """The assistant over the whole screen, and a line that says how to go back."""
+        sess = self.zoomed
+        if not sess.alive:                      # it has ended: the IDE again
+            self.leave_fullscreen()
+            return None
+        cursor = self.draw_session(sess, 0, -1, self.H - 1, self.W + 2, True, bg='bg')
+        t = self.theme
+        self.put(self.H - 1, 0, ' ' * self.W, t.attr('panel_fg', 'status_bg'))
+        self.put(self.H - 1, 1, trm('%s · Alt+Shift+A: back to the IDE (it goes on) · Alt+Shift+A again: back here') % (sess.label or ''),
+                 t.attr('panel_fg', 'status_bg'), w=self.W - 2)
+        return cursor
+
+    def on_stop_services(self):
+        for sess in self.__dict__.pop('ai_screens', {}).values():
+            sess.close()
+        self.zoomed = None
 
     # ================================================================ review of the edits
     def claude_review_offer(self, preimages, name='Claude'):

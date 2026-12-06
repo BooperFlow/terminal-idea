@@ -268,9 +268,13 @@ class ClaudeChat:
                     name, inp = block.get('name', ''), block.get('input') or {}
                     self.add('tool', describe_tool(name, inp))
                     path = inp.get('file_path') or inp.get('notebook_path')
-                    self.pending_tools[block.get('id')] = (name, path)
                     if name in EDIT_TOOL_NAMES and path:
                         path = os.path.realpath(path)
+                        from .assistant import assistant_own_file
+                        if assistant_own_file(path):
+                            path = None                 # its own memory and settings: not the user's code
+                    self.pending_tools[block.get('id')] = (name, path)
+                    if name in EDIT_TOOL_NAMES and path:
                         if path not in self.preimages:
                             try:
                                 with open(path, 'rb') as fh:

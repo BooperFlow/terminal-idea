@@ -196,6 +196,12 @@ class CommitPopup(Popup):
         if self.sel >= self.top + body:
             self.top = self.sel - body + 1
         names = {'M': 'blue', 'A': 'green', '?': 'green', 'D': 'dim', 'U': 'red', 'R': 'blue'}
+        self.hits = []
+
+        def pick(idx, toggle):
+            self.focus, self.sel = 'files', idx
+            if toggle:
+                self.key(app, ' ')
         for i in range(body):
             idx = self.top + i
             yy = y + 1 + i
@@ -208,6 +214,8 @@ class CommitPopup(Popup):
             bg = ('popup_sel' if self.focus == 'files' else 'panel_sel_inactive') if sel else 'popup_bg'
             app.put(yy, x + 1, pad(' %s %s %s' % ('[x]' if p in self.checked else '[ ]', xy.replace(' ', '·'),
                                                   rel(p, app.project.root)), lw), t.attr(names.get(code, 'fg') if not sel else 'white', bg))
+            self.hit(yy, x + 1, x + 5, lambda idx=idx: pick(idx, True))                # the box: in or out of the commit
+            self.hit(yy, x + 5, x + 1 + lw, lambda idx=idx: pick(idx, False))           # the name: its diff
             if p in getattr(app, 'git_partial', {}):
                 app.put(yy, x + lw - 3, ' ½', t.attr('accent', bg))
         for i in range(body):
@@ -227,6 +235,7 @@ class CommitPopup(Popup):
         app.put(my, x + 1, '─' * (w - 2), t.attr('popup_border', 'popup_bg'))
         app.put(my + 1, x + 2, 'Message:', t.attr('bright' if self.focus == 'message' else 'dim', 'popup_bg', 'b'))
         cx = self.msg.draw(app, my + 1, x + 12, w - 14, t.attr('bright', 'bg'), t.attr('white', 'selection'))
+        self.hit(my + 1, x + 2, x + w - 2, lambda: setattr(self, 'focus', 'message'))
         if self.note:
             app.put(my + 2, x + 2, clip(self.note, w - 4), t.attr('yellow', 'popup_bg'))
         app.put(y + h - 2, x + 2, clip('Space select · Tab message · Ctrl+K commit · Alt+P commit & push · Ctrl+G ✦ message · Alt+R ✦ review · '
