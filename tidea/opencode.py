@@ -114,6 +114,7 @@ class Snapshot:
 class OpenCodeChat(ClaudeChat):
     key, name, product, icon = 'opencode', 'OpenCode', 'OpenCode', '◈'
     efforts = ('minimal', 'low', 'medium', 'high', 'max')        # opencode run --variant (what the model has of them)
+    safe_untrusted = False      # its project configuration (opencode.json) can start MCP servers: only in trusted projects
 
     @staticmethod
     def effort_args(level):

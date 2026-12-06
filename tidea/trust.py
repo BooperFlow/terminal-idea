@@ -28,7 +28,10 @@ def set_trust(root, value):
 
 def starts_by_itself(project):
     """Files and settings of the project that run programs without being asked."""
-    patterns = ('lombok*.jar', 'lib*/lombok*.jar')
+    patterns = ('lombok*.jar', 'lib*/lombok*.jar',
+                # AI assistants run the hooks and MCP servers that these name
+                '.claude/settings.json', '.claude/settings.local.json', '.mcp.json', 'opencode.json', 'opencode.jsonc', '.opencode',
+                '.gemini/settings.json')
     if lsp.find_server('java') or lsp.find_server('kotlin'):
         patterns += JVM_FILES
     if languages.cargo():
@@ -76,7 +79,7 @@ class Trust(Part):
             set_trust(p.root, True)
             self.app.open_project(p.root)
         found = starts_by_itself(p)
-        self.app.popups.append(ConfirmDialog('Do you trust this project?', '%s\n\nThe IDE reads it with build tools and language servers, and they can run code from it:\n%s\n\nWithout trust you can read and edit the files.' %
+        self.app.popups.append(ConfirmDialog('Do you trust this project?', '%s\n\nThe IDE reads it with build tools, language servers, Git and AI assistants, and they can run code from it:\n%s\n\nWithout trust you can read and edit the files.' %
                                          (shorten_home(p.root), ', '.join(found[:4]) or ', '.join(p.held)), [('Trust', yes), ('Only View', None)], default=1))
 
     def add_menus(self, menus):

@@ -81,12 +81,33 @@ class AssistantMixin:
     def ai(self, text, name=None):
         return ai_text(text, name or self.ai_name())
 
+    def ai_untrusted_refusal(self, chat):
+        """Why this assistant is not asked in this project (None: it may be): only trusted projects, except Claude, which
+        then reads none of the project's settings, hooks and MCP servers."""
+        p = self.project
+        if p is None or p.trusted:
+            return None
+        if getattr(chat, 'safe_untrusted', False):
+            import inspect
+            try:
+                if 'untrusted' in inspect.signature(chat.ask_once).parameters:
+                    return None             # it can be told to read nothing of the project
+            except (TypeError, ValueError):
+                pass
+        return trm('%s could run programs named in this project: trust it first (File > Trust This Project…)') % chat.product
+
     def ai_oneshot(self, prompt, on_done, timeout=240, place='chat'):
         """One question without a chat; on_done(text, error) runs on the interface thread. place: where it is asked
         (assistants.PLACES), for the effort chosen there."""
         chat = assistants.by_name(self.ai_name())
+        refused = self.ai_untrusted_refusal(chat)
+        if refused:
+            self.post(lambda: on_done('', refused))
+            return
         level = assistants.effort(updater.settings(), place, chat)
         more = {'effort': level} if level else {}       # assistants of plugins may not know effort
+        if self.project and not self.project.trusted:
+            more['untrusted'] = True                    # Claude: none of the project's settings, hooks, MCP servers
         chat.ask_once(prompt, self.project.root, lambda t, e: self.post(lambda: on_done(t, e)), timeout=timeout, **more)
 
     # ================================================================ Claude
@@ -179,6 +200,10 @@ class AssistantMixin:
 
     def claude_send(self, prompt):
         ch = self.claude_chat()
+        refused = self.ai_untrusted_refusal(ch)
+        if refused:
+            ch.add('error', refused)
+            return
         if ch.mode != 'ask':
             self.save_all(quiet=True)      # Claude edits the files on disk
 

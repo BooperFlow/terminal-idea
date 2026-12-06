@@ -75,6 +75,7 @@ SUITES = [          # (group, title, test) in the order they always had
     ('ai', 'Texts of other assistants', editor_ai.ai_text_tests),
     ('ai', 'Spelling of commit messages', editor_ai.commit_spelling_tests),
     ('ai', 'AI effort', editor_ai.ai_effort_tests),
+    ('ai', 'Assistants in a project that is not trusted', editor_ai.assistant_trust_tests),
     ('editing', 'Mouse hover', editor_editing.hover_tests),
     ('remote', 'Remote projects without sshfs', editor_remote.remote_copy_tests),
     ('notebooks', 'Databases', editor_notebooks.database_tests),

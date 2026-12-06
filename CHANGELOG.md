@@ -1,5 +1,8 @@
 # Changelog
 
+## 2.17.3
+- **Security**: in a project that is not trusted, Claude Code could run the hooks of the project's `.claude/settings.json` and the MCP servers of its `.mcp.json` (`claude -p` asks nothing), also by itself with completion while typing. Now Claude reads only your own settings there; OpenCode and the assistants of `assistants.json` start only in trusted projects; a project with settings of AI assistants is asked about.
+
 ## 2.17.2
 - **Security**: opening a Git repository of someone else could run a program named in its `.git/config` (`core.fsmonitor` runs at every `git status`, and the IDE asks git for the changes at once). Now a Git repository opened for the first time is asked about like other projects that can run code, Git does not run in it until you trust it, and `core.fsmonitor` never runs by itself.
 

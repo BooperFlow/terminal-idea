@@ -44,6 +44,7 @@ class CommandChat(ClaudeChat):
     key, name, product, icon = 'command', 'Assistant', 'Assistant', '◆'
     spec = {}
     efforts = ()
+    safe_untrusted = False      # any program: it may read the project's own settings and run what they name
 
     @property
     def install_hint(self):
