@@ -11,6 +11,7 @@ import threading
 import time
 
 from .widgets import Field, InputDialog, ListItem, ListPopup
+from .hooks import Part
 
 WINDOWS = os.name == 'nt'
 NO_WINDOW = {'creationflags': 0x08000000} if WINDOWS else {}
@@ -89,30 +90,31 @@ def python_rows(data, root):
     return rows, mem
 
 
-class LiveProfileMixin:
+class LiveProfiler(Part):
+    """Profiling a program that runs already. An object of its own: app.profiler."""
     def profile_process_dialog(self):
         """Run → Profile a Running Program…"""
-        if not self.project:
+        if not self.app.project:
             return
-        if self.remote() or getattr(self, 'container', None):
-            self.status('Running programs are profiled on this computer: open the project here', error=True)
+        if self.app.remote() or getattr(self.app, 'container', None):
+            self.app.status('Running programs are profiled on this computer: open the project here', error=True)
             return
-        self.status('Looking for running programs…')
+        self.app.status('Looking for running programs…')
 
         def work():
             try:
-                found = [(shown, how) for shown, how in self.processes() if how['lang'] in ('java', 'python')]
+                found = [(shown, how) for shown, how in self.app.processes() if how['lang'] in ('java', 'python')]
             except (OSError, subprocess.TimeoutExpired):
                 found = []
-            self.post(lambda: show(found))
+            self.app.post(lambda: show(found))
 
         def show(found):
-            self.status('')
+            self.app.status('')
             if not found:
-                self.status('No running Java or Python program was found', error=True)
+                self.app.status('No running Java or Python program was found', error=True)
                 return
             items = [ListItem(shown[:90], '%s, %d' % ('Java' if how['lang'] == 'java' else 'Python', how['pid']), how, 'run') for shown, how in found]
-            self.popups.append(ListPopup('Profile a Running Program', items, lambda it: self.profile_process_options(it.value), width=110))
+            self.app.popups.append(ListPopup('Profile a Running Program', items, lambda it: self.profile_process_options(it.value), width=110))
         threading.Thread(target=work, daemon=True).start()
 
     def profile_process_options(self, how):
@@ -125,22 +127,22 @@ class LiveProfileMixin:
                 return 'From 1 to 600 seconds'
             self.profile_process(how, secs, vals[1] == 'CPU and memory')
             return None
-        self.popups.append(InputDialog('Profile %d' % how['pid'], [Field('For how many seconds:', '10'),
+        self.app.popups.append(InputDialog('Profile %d' % how['pid'], [Field('For how many seconds:', '10'),
                                                                      Field('What:', choices=['CPU and memory', 'CPU'])], ok, width=70,
                                        hint='The program goes on while it is measured'))
 
     def profile_process(self, how, secs, memory=True):
-        out_dir = os.path.join(self.project.root, 'out', 'profile')
+        out_dir = os.path.join(self.app.project.root, 'out', 'profile')
         os.makedirs(out_dir, exist_ok=True)
         what = 'Java' if how['lang'] == 'java' else 'Python'
-        self.status('Profiling %s %d for %d s…' % (what, how['pid'], secs))
+        self.app.status('Profiling %s %d for %d s…' % (what, how['pid'], secs))
         target = self._profile_java_process if how['lang'] == 'java' else self._profile_python_process
 
         def work():
             try:
                 target(how, secs, memory, out_dir)
             except RuntimeError as e:
-                self.post(lambda e=str(e): self.status('Cannot profile it: %s' % e, error=True))
+                self.app.post(lambda e=str(e): self.app.status('Cannot profile it: %s' % e, error=True))
         threading.Thread(target=work, daemon=True).start()
 
     # ---------- Java: a Flight Recording started by jcmd
@@ -162,7 +164,7 @@ class LiveProfileMixin:
             raise RuntimeError(((r.stdout + r.stderr).strip().splitlines() or ['jcmd failed'])[-1])
         if not self._wait_file(jfr, secs + 60):
             raise RuntimeError('the recording was not written')
-        self._profile_jfr(jfr, os.path.join(os.path.dirname(jcmd), 'java'), memory=memory)
+        self.app._profile_jfr(jfr, os.path.join(os.path.dirname(jcmd), 'java'), memory=memory)
 
     @staticmethod
     def _wait_file(path, secs):
@@ -209,12 +211,12 @@ class LiveProfileMixin:
     def show_python_samples(self, path):
         with open(path, encoding='utf-8') as f:
             data = json.load(f)
-        rows, mem = python_rows(data, os.path.abspath(self.project.root))
+        rows, mem = python_rows(data, os.path.abspath(self.app.project.root))
         if not rows and not mem:
-            self.post(lambda: self.status('No samples in the code of the project', error=True))
+            self.app.post(lambda: self.app.status('No samples in the code of the project', error=True))
             return
         title = 'Python profile (%d samples: share of time on the stack, project code)' % data.get('samples', 0)
-        self._profile_show(title, rows, [('Memory allocated while it was measured, by line', mem)] if data.get('memory') else ())
+        self.app._profile_show(title, rows, [('Memory allocated while it was measured, by line', mem)] if data.get('memory') else ())
 
     def add_menus(self, menus):
         for title, items in menus:

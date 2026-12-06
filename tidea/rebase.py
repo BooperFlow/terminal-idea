@@ -7,6 +7,7 @@ from .term import RU_TO_QWERTY
 from .i18n import trm
 from .util import clip, pad, swidth
 from .widgets import ConfirmDialog, Field, InputDialog, Popup, draw_box
+from .hooks import Part
 
 ACTIONS = {'p': 'pick', 'r': 'reword', 's': 'squash', 'f': 'fixup', 'd': 'drop'}
 # messages are joined without an editor: lines that start with # are text, not comments
@@ -157,7 +158,8 @@ class RebasePopup(Popup):
         return None
 
 
-class RebaseMixin:
+class Rebase(Part):
+    """Interactive rebase. An object of its own: app.rebase."""
     def rebase_in_progress(self, g):
         for name in ('rebase-merge', 'rebase-apply'):
             p = g.run(['rev-parse', '--git-path', name])[1].strip()
@@ -166,28 +168,28 @@ class RebaseMixin:
         return False
 
     def git_interactive_rebase(self):
-        g = self.git_ok()
+        g = self.app.git_ok()
         if not g:
             return
         if self.rebase_in_progress(g):
             self.rebase_stopped(g)
             return
-        self.save_all(quiet=True)
-        if self.unsaved():
+        self.app.save_all(quiet=True)
+        if self.app.unsaved():
             return
         commits = recent_commits(g)
         if not commits:
-            self.status('No commits to rebase (a merge commit is the newest one)' if g.head else 'No commits yet')
+            self.app.status('No commits to rebase (a merge commit is the newest one)' if g.head else 'No commits yet')
             return
 
         def start(todo, base):
             if any(c.pushed for c in todo):
-                self.popups.append(ConfirmDialog('Rewrite pushed commits?', 'Some of these commits are on the server already. After this the branch '
+                self.app.popups.append(ConfirmDialog('Rewrite pushed commits?', 'Some of these commits are on the server already. After this the branch '
                                                  'needs a forced push, and others who pulled it will have to fix their copy.',
                                                  [('Rewrite', lambda: self.run_rebase(g, todo, base)), ('Cancel', None)], default=1, danger=True))
             else:
                 self.run_rebase(g, todo, base)
-        self.popups.append(RebasePopup(commits, g.branch(), start))
+        self.app.popups.append(RebasePopup(commits, g.branch(), start))
 
     def run_rebase(self, g, todo, base):
         git_dir = os.path.join(g.root, g.run(['rev-parse', '--git-dir'])[1].strip())
@@ -201,19 +203,19 @@ class RebaseMixin:
     def rebase_done(self, g, result, message):
         rc, out, err = result
         g.refresh_head()
-        self.check_external_changes()
-        self.git_refresh()
+        self.app.check_external_changes()
+        self.app.git_refresh()
         if rc != 0:
             lines = [l for l in (err or out).strip().splitlines() if not l.startswith('hint:')]
-            self.status('Rebase: %s' % (lines[-1] if lines else 'failed'), error=True)
+            self.app.status('Rebase: %s' % (lines[-1] if lines else 'failed'), error=True)
         if self.rebase_in_progress(g):
             self.rebase_stopped(g)
         elif rc != 0:
             return
         elif 'autostash resulted in conflicts' in out + err:
-            self.status('Rebased, but your uncommitted changes conflict: they are in Git > Unstash Changes…', error=True)
+            self.app.status('Rebased, but your uncommitted changes conflict: they are in Git > Unstash Changes…', error=True)
         else:
-            self.status(message)
+            self.app.status(message)
 
     def rebase_stopped(self, g):
         files = [l for l in g.run(['diff', '--name-only', '--diff-filter=U'])[1].splitlines() if l]
@@ -221,17 +223,17 @@ class RebaseMixin:
 
         def step(arg, message):
             def fn():
-                self.save_all(quiet=True)
-                if self.unsaved():
+                self.app.save_all(quiet=True)
+                if self.app.unsaved():
                     return
                 # the IDE keeps writing this file; when it is committed, git refuses to overwrite the untracked copy
-                ws = os.path.join(self.project.root, '.tidea', 'workspace.json')
+                ws = os.path.join(self.app.project.root, '.tidea', 'workspace.json')
                 if os.path.exists(ws) and g.run(['ls-files', '--error-unmatch', '--', ws])[0] != 0:
                     os.remove(ws)
                 self.rebase_done(g, g.run(REBASE + [arg], timeout=300, env=env), message)
             return fn
         text = 'Conflicts in:\n%s\nResolve them, then open Git > Interactive Rebase… again and continue.' % '\n'.join(files[:8]) if files else \
             'The rebase is stopped. All conflicts are resolved: continue?'
-        buttons = [('Resolve Conflicts', self.resolve_conflicts)] if files else [('Continue', step('--continue', 'Rebase finished'))]
-        self.popups.append(ConfirmDialog('Rebase in progress', text, buttons + [
+        buttons = [('Resolve Conflicts', self.app.resolve_conflicts)] if files else [('Continue', step('--continue', 'Rebase finished'))]
+        self.app.popups.append(ConfirmDialog('Rebase in progress', text, buttons + [
             ('Skip Commit', step('--skip', 'Rebase finished')), ('Abort', step('--abort', 'Rebase aborted; nothing changed')), ('Later', None)]))

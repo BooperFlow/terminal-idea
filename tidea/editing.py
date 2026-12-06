@@ -215,11 +215,15 @@ class EditingMixin:
             self.completion = None
             return
         if is_ident_char(ch) or ch == '.':
+            line = b.lines[b.row]
+            m = re.search(r'[\w$]*$', line[:b.col])
+            if ch != '.' and m.group()[:1].isdigit():
+                self.completion = None          # a number (1, 0x1F, 2L): no name fits, and Enter must not put one in its place
+                self.completion_due = False
+                return
             if self.completion and ch != '.':
                 self.request_completion()
                 return
-            line = b.lines[b.row]
-            m = re.search(r'[\w$]*$', line[:b.col])
             if ch == '.':
                 self.completion = None
             if ch == '.' or len(m.group()) >= 1:

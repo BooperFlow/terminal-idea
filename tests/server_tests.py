@@ -252,7 +252,7 @@ def ssh_tests():
             jproc = subprocess.Popen([java_bin(), '-cp', server.path('wcls'), 'Wait'], stdout=subprocess.PIPE, stdin=subprocess.DEVNULL)
             try:
                 jproc.stdout.readline()
-                a.java_monitor(jproc.pid, 'Thread.print -l', 'threads')
+                a.javamon.java_monitor(jproc.pid, 'Thread.print -l', 'threads')
                 check('OpenSSH: the threads of a Java program on the server', pump(a, lambda: 'no deadlock' in a.status_text or 'did not' in a.status_text, 40) and
                       'no deadlock' in a.status_text and '"main"' in a.buf.lines[3] + ''.join(a.buf.lines[i] for i in range(min(60, len(a.buf.lines)))), a.status_text)
                 a.close_tab(a.cur)

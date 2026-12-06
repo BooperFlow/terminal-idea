@@ -51,25 +51,72 @@ public class IdeaHelper {
         out = new PrintStream(new FileOutputStream(FileDescriptor.out), false, StandardCharsets.UTF_8);
         System.setOut(new PrintStream(OutputStream.nullOutputStream()));
         BufferedReader in = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8));
+        // "#<id>\t<request>": answered in a thread of its own, every line of the answer marked "#<id>\t", so a quick question
+        // (the members of a class while typing) does not wait for a long one (checking a big project)
+        java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newCachedThreadPool(r -> {
+            Thread t = new Thread(r, "request");
+            t.setDaemon(true);
+            return t;
+        });
         String line;
         while ((line = in.readLine()) != null) {
-            String[] p = line.split("\t", -1);
-            for (int i = 0; i < p.length; i++) p[i] = unesc(p[i]);
-            try {
-                switch (p[0]) {
-                    case "PING" -> emit("PONG", System.getProperty("java.version"));
-                    case "CHECK" -> compile(p, false);
-                    case "BUILD" -> compile(p, true);
-                    case "MEMBERS" -> members(p);
-                    case "CLASSES" -> classes(p);
-                    case "QUIT" -> { out.println("END"); out.flush(); return; }
-                    default -> emit("X", "unknown command " + p[0]);
-                }
-            } catch (Throwable t) {
-                emit("X", t.toString());
+            if (line.startsWith("#") && line.indexOf('\t') > 0) {
+                String id = line.substring(1, line.indexOf('\t'));
+                String request = line.substring(line.indexOf('\t') + 1);
+                pool.execute(() -> {
+                    StringBuilder r = new StringBuilder();
+                    reply.set(r);
+                    try {
+                        answer(fields(request));
+                    } finally {
+                        reply.remove();
+                    }
+                    StringBuilder block = new StringBuilder(r.length() + 64);
+                    for (int start = 0, end; start < r.length(); start = end + 1) {     // every line of the answer ends with \n
+                        end = r.indexOf("\n", start);
+                        block.append('#').append(id).append('\t').append(r, start, end).append('\n');
+                    }
+                    block.append('#').append(id).append("\tEND\n");
+                    synchronized (out) {
+                        out.print(block);
+                        out.flush();
+                    }
+                });
+                continue;
             }
-            out.println("END");
-            out.flush();
+            String[] p = fields(line);
+            if (p[0].equals("QUIT")) {
+                synchronized (out) { out.println("END"); out.flush(); }
+                return;
+            }
+            synchronized (out) {
+                answer(p);
+                out.println("END");
+                out.flush();
+            }
+        }
+    }
+
+    private static final ThreadLocal<StringBuilder> reply = new ThreadLocal<>();
+
+    static String[] fields(String line) {
+        String[] p = line.split("\t", -1);
+        for (int i = 0; i < p.length; i++) p[i] = unesc(p[i]);
+        return p;
+    }
+
+    static void answer(String[] p) {
+        try {
+            switch (p[0]) {
+                case "PING" -> emit("PONG", System.getProperty("java.version"));
+                case "CHECK" -> compile(p, false);
+                case "BUILD" -> compile(p, true);
+                case "MEMBERS" -> members(p);
+                case "CLASSES" -> classes(p);
+                default -> emit("X", "unknown command " + p[0]);
+            }
+        } catch (Throwable t) {
+            emit("X", t.toString());
         }
     }
 
@@ -107,7 +154,9 @@ public class IdeaHelper {
             if (i > 0) b.append('\t');
             b.append(esc(fields[i]));
         }
-        out.println(b);
+        StringBuilder r = reply.get();
+        if (r != null) r.append(b).append('\n');           // a request of its own thread: its answer is written at once at the end
+        else out.println(b);
     }
 
     /** Source file whose text comes from an unsaved editor buffer but which reports the real path. */

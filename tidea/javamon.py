@@ -9,6 +9,7 @@ import time
 
 from .i18n import trm
 from .widgets import ListItem, ListPopup
+from .hooks import Part
 
 ACTIONS = [('Threads and Deadlocks', 'Thread.print -l', 'threads'), ('Memory by Class', 'GC.class_histogram', 'memory'),
            ('Memory Summary', 'GC.heap_info', 'heap')]
@@ -41,43 +42,44 @@ def summary(kind, text):
     return None
 
 
-class JavaMonitorMixin:
+class JavaMonitor(Part):
+    """Threads and memory of a running Java program. An object of its own: app.javamon."""
     def java_monitor_dialog(self):
         """Run → Java Threads and Memory…: a Java program that runs, then what to see of it."""
-        if not self.project:
+        if not self.app.project:
             return
-        self.status('Looking for Java programs…')
+        self.app.status('Looking for Java programs…')
 
         def work():
             try:
-                found = [(shown, how) for shown, how in self.processes() if how['lang'] == 'java']
+                found = [(shown, how) for shown, how in self.app.processes() if how['lang'] == 'java']
             except (OSError, subprocess.TimeoutExpired):
                 found = []
-            self.post(lambda: show(found))
+            self.app.post(lambda: show(found))
 
         def show(found):
-            self.status('')
+            self.app.status('')
             if not found:
-                self.status('No Java program runs there' if self.container or self.remote() else 'No Java program runs', error=True)
+                self.app.status('No Java program runs there' if self.app.container or self.app.remote() else 'No Java program runs', error=True)
                 return
             items = [ListItem(shown[:90], 'Java, %d' % how['pid'], how, 'run') for shown, how in found]
-            self.popups.append(ListPopup('Java Threads and Memory', items, lambda it: self.java_monitor_actions(it.value), width=110))
+            self.app.popups.append(ListPopup('Java Threads and Memory', items, lambda it: self.java_monitor_actions(it.value), width=110))
         threading.Thread(target=work, daemon=True).start()
 
     def java_monitor_actions(self, how):
         items = [ListItem(trm(label), cmd, (cmd, kind), 'action') for label, cmd, kind in ACTIONS]
-        self.popups.append(ListPopup('Java program %d' % how['pid'], items, lambda it: self.java_monitor(how['pid'], *it.value), width=70))
+        self.app.popups.append(ListPopup('Java program %d' % how['pid'], items, lambda it: self.java_monitor(how['pid'], *it.value), width=70))
 
     def java_monitor(self, pid, command, kind):
-        elsewhere = bool(self.container or self.remote())
+        elsewhere = bool(self.app.container or self.app.remote())
         jcmd = 'jcmd' if elsewhere else jcmd_path()
         if not jcmd:
-            self.status('jcmd is not found: it comes with a JDK (not a JRE)', error=True)
+            self.app.status('jcmd is not found: it comes with a JDK (not a JRE)', error=True)
             return
         cmd = [jcmd, str(pid)] + command.split()
         if elsewhere:
-            cmd = self.place_command(cmd, None)
-        self.status('Asking the program (jcmd)…')
+            cmd = self.app.place_command(cmd, None)
+        self.app.status('Asking the program (jcmd)…')
 
         def work():
             try:
@@ -86,7 +88,7 @@ class JavaMonitorMixin:
                 text, code = r.stdout + (('\n' + r.stderr) if r.stderr.strip() else ''), r.returncode
             except (OSError, subprocess.TimeoutExpired) as e:
                 text, code = str(e), 1
-            self.post(lambda: done(text, code))
+            self.app.post(lambda: done(text, code))
 
         def done(text, code):
             if code or not text.strip() or 'AttachNotSupportedException' in text or 'Unable to open socket' in text:
@@ -96,10 +98,10 @@ class JavaMonitorMixin:
                     why = 'the program has ended'
                 if 'not found' in text and elsewhere and 'jcmd' in text:
                     why = 'jcmd is not there: the program needs a JDK (not a JRE)'
-                self.status('The program did not answer: %s' % why, error=True)
+                self.app.status('The program did not answer: %s' % why, error=True)
                 return
             label = '%s of %d' % ({'threads': 'threads', 'memory': 'memory', 'heap': 'heap'}[kind], pid)
-            b = self.open_text(text, label)
+            b = self.app.open_text(text, label)
             if b is None:
                 return
             if kind == 'threads':
@@ -107,14 +109,14 @@ class JavaMonitorMixin:
                 at = deadlock_line(text)
                 if at is not None:
                     b.row, b.top = at, max(0, at - 2)
-                    self.follow_caret = True
-                    self.status('Deadlock: the threads wait for each other — see below (%d threads, %d blocked)' % (threads, blocked), error=True)
+                    self.app.follow_caret = True
+                    self.app.status('Deadlock: the threads wait for each other — see below (%d threads, %d blocked)' % (threads, blocked), error=True)
                 else:
-                    self.status('%d threads, %d blocked, no deadlock' % (threads, blocked))
+                    self.app.status('%d threads, %d blocked, no deadlock' % (threads, blocked))
             elif kind == 'memory':
-                self.status('Memory by class: the biggest first (instances, bytes, class)')
+                self.app.status('Memory by class: the biggest first (instances, bytes, class)')
             else:
-                self.status('The heap of %d' % pid)
+                self.app.status('The heap of %d' % pid)
         threading.Thread(target=work, daemon=True).start()
 
     def add_menus(self, menus):
