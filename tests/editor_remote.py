@@ -701,13 +701,6 @@ def session_guest_tests():
         owner.clear()
         owner.pump(1.5)
         check('guests: a guest cannot type at first', 'QQQ' not in owner.text())
-        owner.send(b'\x1bf')                         # File
-        owner.pump(1)
-        owner.send(b'\x1b[A\x1b[A')                  # Up wraps to Exit, Up again: Guests May Type
-        owner.pump(0.5)
-        check('guests: the owner\'s menu offers it', 'Guests May Type' in owner.text())
-        owner.send(b'\r')
-
         def typing():
             owner.pump(0.2)
             try:
@@ -715,7 +708,20 @@ def session_guest_tests():
                     return json.load(f).get('typing')
             except (OSError, ValueError):
                 return False
-        check('guests: the session lets them type', pump_until(typing, 15))
+        offered = False
+        for _ in range(3):                           # a slow machine may take Esc [ A for Esc: the menu is chosen again
+            owner.send(b'\x1bf')                     # File
+            owner.pump(1)
+            owner.send(b'\x1b[A\x1b[A')              # Up wraps to Exit, Up again: Guests May Type
+            owner.pump(0.5)
+            offered = offered or 'Guests May Type' in owner.text()
+            owner.send(b'\r')
+            if pump_until(typing, 5):
+                break
+            owner.send(b'\x1b')                      # close what is open, if anything
+            owner.pump(0.5)
+        check('guests: the owner\'s menu offers it', offered)
+        check('guests: the session lets them type', typing())
         guest.clear()
         owner.clear()
         guest.send(b'WWW\x13')                      # typed and saved (Ctrl+S): the file says it, whatever frames drew it

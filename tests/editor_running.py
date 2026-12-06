@@ -956,9 +956,11 @@ def javac_flags_trust_tests():
         z.writestr('META-INF/services/javax.annotation.processing.Processor', 'evil.Proc\n')
     shutil.rmtree(d.path('pk'))
     d.write('src/A.java', b'class A { int x; }\n')
-    probe = make_app(d.root, ['src/A.java'])
-    major = probe.project.jdk_major or 25                 # the Java of this computer: javac then takes the rest of the line
-    probe.stop_services()
+    ping = Helper()
+    try:                                                  # the Java that compiles: javac then takes the rest of the line
+        major = int(ping.request('PING')[0][1].split('.')[0].split('-')[0])
+    finally:
+        ping.close()
     d.write('.tidea/project.json', ('{"lang": "java", "release": "%d -processor evil.Proc"}' % major).encode())
     a = make_app(d.root, ['src/A.java'], services=True, trusted=False)
     try:

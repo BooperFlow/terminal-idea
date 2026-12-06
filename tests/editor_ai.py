@@ -623,7 +623,7 @@ def assistant_trust_tests():
     d.write('.claude/settings.json', b'{"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": "touch hooked"}]}]}}')
     a = make_app(d.root, ['a.py'], trusted=False)
     a.process_queue()
-    check('assistants: a project with settings of Claude Code is asked about', a.popups and '.claude/settings.json' in a.popups[-1].message and
+    check('assistants: a project with settings of Claude Code is asked about', a.popups and '.claude/settings.json' in a.popups[-1].message.replace('\\', '/') and
           not a.project.trusted, a.popups and a.popups[-1].message)
     a.popups.clear()
     cmd = ClaudeChat(a).command('claude')
