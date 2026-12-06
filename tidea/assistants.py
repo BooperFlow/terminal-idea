@@ -32,6 +32,9 @@ def register(chat):
         NAMES[NAMES.index(old.name)] = chat.name
     elif chat.name not in NAMES:
         NAMES.append(chat.name)
+    import sys
+    if 'tidea.i18n' in sys.modules:
+        sys.modules['tidea.i18n'].forget_messages()        # its name in the Russian texts
     return chat
 
 
@@ -112,6 +115,8 @@ def reload():
     found = load_user_assistants()
     for chat in found:
         register(chat)
+    from . import i18n
+    i18n.forget_messages()                  # also when an assistant was only removed
     return found
 
 

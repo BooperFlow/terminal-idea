@@ -1836,7 +1836,7 @@ class FeaturesMixin:
             if title == 'Run':
                 for i, it in enumerate(items):
                     if it and it[0] == 'Breakpoint Condition…':
-                        items[i] = None if False else ('Breakpoint Condition…', '', self.breakpoint_properties)
+                        items[i] = ('Breakpoint Condition…', '', self.breakpoint_properties)
 
     def menus(self):
         from .i18n import tr, lang

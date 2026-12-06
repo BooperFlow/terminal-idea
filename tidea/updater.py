@@ -1,8 +1,9 @@
-"""Self-update from GitHub Releases (for the AppImage build).
+"""Self-update from GitHub Releases (the AppImage and the Windows setup).
 
-The latest release is checked at most once a day (or on demand). A newer AppImage is downloaded next to
-the running one, verified against the published .sha256 file and then atomically replaces it; the new
-version starts on the next launch (or immediately via "Restart").
+The latest release is checked at most once a day (or on demand). Its checksums (UPDATES.sha256) must carry the
+signature of the release key (UPDATES.sha256.sig, see signature.py): a release made by someone else, as with a stolen
+account, is not installed. The new file is downloaded next to the running one, checked against the signed checksum
+and then atomically replaces it; the new version starts on the next launch (or immediately via "Restart").
 """
 import hashlib
 import json
@@ -100,7 +101,8 @@ def fetch_latest(timeout=10):
         'url': data.get('html_url', ''),
         'image': assets.get(image) if image else None,
         'image_name': image,
-        'sha256': (assets.get('SHA256SUMS') or assets.get(image + '.sha256')) if image else None,
+        'sha256': assets.get('UPDATES.sha256') if image else None,             # checksums of the files of the release,
+        'signature': assets.get('UPDATES.sha256.sig') if image else None,       # signed with the release key
         'size': next((a.get('size', 0) for a in data.get('assets', []) if a['name'] == image), 0),
     }
 
@@ -123,12 +125,28 @@ def can_install():
 
 
 def download_and_install(info, progress=None, timeout=30):
-    """Download the release AppImage, verify SHA-256, atomically replace the running file. Returns its path."""
+    """Download the release AppImage (the setup on Windows), check its signed SHA-256, atomically replace the running
+    file. Returns its path."""
     ok, why = can_install()
     if not ok:
         raise RuntimeError(why)
-    if not info.get('image') or not info.get('sha256'):
-        raise RuntimeError('the release has no installer with a checksum')
+    if not info.get('image'):
+        raise RuntimeError('the release has no file for this computer')
+    if not info.get('sha256') or not info.get('signature'):
+        raise RuntimeError('the release is not signed, so it is not installed: download it from the releases page')
+    with _get(info['sha256'], timeout) as r:
+        sums_data = r.read(1 << 20)
+    with _get(info['signature'], timeout) as r:
+        sig = r.read(1 << 16)
+    from .signature import BadSignature, verify
+    try:
+        verify(sums_data, sig)
+    except BadSignature as e:
+        raise RuntimeError('the release is not installed: %s' % e)
+    sums = sums_data.decode('utf-8', 'replace')
+    signed = next((l.split()[-1] for l in sums.splitlines() if l.startswith('# version ')), '')
+    if not is_newer(signed):            # the version is signed too: an old release under a new name is no update
+        raise RuntimeError('the signed version (%s) is not newer than this one (%s)' % (signed or '?', __version__))
     if os.name == 'nt':      # download the installer; it runs after the IDE exits (see run_pending_installer)
         import tempfile
         target = os.path.join(tempfile.gettempdir(), 'TerminalIDEA-Setup-x64.exe')
@@ -137,14 +155,9 @@ def download_and_install(info, progress=None, timeout=30):
         open(target, 'wb').close()
     else:
         target = os.path.realpath(appimage_path())
-    with _get(info['sha256'], timeout) as r:
-        sums = r.read().decode('utf-8', 'replace')
     name = info.get('image_name') or ''
     lines = [l.split() for l in sums.splitlines() if l.strip()]
-    if len(lines) == 1:                       # old style <file>.sha256
-        expected = lines[0][0].lower()
-    else:                                     # SHA256SUMS: "<hash>  <file>" per line
-        expected = next((p[0].lower() for p in lines if len(p) > 1 and p[-1].lstrip('*') == name), '')
+    expected = next((p[0].lower() for p in lines if len(p) > 1 and p[-1].lstrip('*') == name), '')     # "<hash>  <file>"
     if not re.fullmatch(r'[0-9a-f]{64}', expected):
         raise RuntimeError('invalid checksum file')
     tmp = os.path.join(os.path.dirname(target), '.%s.update' % os.path.basename(target))

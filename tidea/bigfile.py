@@ -953,11 +953,10 @@ class BigFileMixin:
                 return
         levels = ['every line', 'warnings and errors', 'errors only']
         cur = b.filter or ('', False, False, 'all', None, None)
-        fields = [Field('Show only lines with (empty = all):', cur[0]), Field('Level:', choices=levels),
-                  Field('Text is:', choices=['plain text', 'regular expression']), Field('Case:', choices=['ignored', 'matters'])]
-        fields[1].choice = ['all', 'warn', 'error'].index(cur[3])
-        fields[2].choice = int(cur[1])
-        fields[3].choice = int(cur[2])
+        kinds, cases = ['plain text', 'regular expression'], ['ignored', 'matters']
+        fields = [Field('Show only lines with (empty = all):', cur[0]),
+                  Field('Level:', choices=levels, chosen=levels[['all', 'warn', 'error'].index(cur[3])]),
+                  Field('Text is:', choices=kinds, chosen=kinds[int(cur[1])]), Field('Case:', choices=cases, chosen=cases[int(cur[2])])]
 
         def ok(vals):
             text, level, kind, case = vals
