@@ -1,9 +1,8 @@
 # Changelog
 
-## Unreleased
-- Fixed: in a remote project copied over ssh, a file saved while a sync was talking to the server could be overwritten by the server's version, or deleted when the server had deleted it. Now your file is kept and the server's version goes next to it (`….from-server`).
-
 ## 2.17.4
+- Fixed: in a remote project copied over ssh, a file saved while a sync was talking to the server could be overwritten by the server's version, or deleted when the server had deleted it. Now your file is kept and the server's version goes next to it (`….from-server`).
+- Fixed: a Jupyter kernel that ended at once and was being started again could be left running after it was stopped.
 - Fixed: reverting an assistant's change (Revert, Revert All) undid what you had changed after it without a word and closed a tab with unsaved text. Now it asks when a file was changed since, keeps what was there in Local History, and leaves a tab with unsaved text open.
 - **Security**: the messages of the IDE to its session (Guests May Type, Share Session, Detach) carry a key of the session, so a program whose output reaches the terminal (git clone, Claude Code full screen) cannot forge them.
 - Fixed: an escape code with a huge number (`printf '\e[2000000000@'`, or `cat` of such a file) in the terminal ate the memory, and one with thousands of digits stopped the terminal.
