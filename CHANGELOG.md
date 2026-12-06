@@ -1,6 +1,12 @@
 # Changelog
 
 ## 2.17.3
+- **Security**: a `"release"` setting in a project's `.tidea/project.json` could carry javac flags, so checking the project ran an annotation processor of one of its jars, without any question. The value is a number now, and the Java helper takes only the flags the IDE itself makes.
+- **Security**: a project could put links where the IDE writes its temporary and own files (`.tidea/…`) and so overwrite files outside it. Temporary files now have names nobody can guess and are made new; the IDE's own files replace a link instead of writing through it; a `.tidea` that is a link is not used.
+- **Security**: reading the classpath with Maven or Gradle (after adding a library, after a build) waits for trust, and a project with Maven or Gradle files is asked about even without a language server.
+- **Security** (Windows): programs are no longer looked for in the current folder first, so a `python3.bat` or `git.cmd` of a project is not run instead of the real one.
+- A project is trusted only when you said so: one opened before without a question is asked when files that run programs appear in it (you may be asked once for projects you know).
+- Saving a linked file keeps the link and saves its target; Change Signature treats a file and a link to it as one, and keeps the unsaved text of an open file. Saved files are on the disk (fsync) before they replace the old ones.
 - **Security**: in a project that is not trusted, Claude Code could run the hooks of the project's `.claude/settings.json` and the MCP servers of its `.mcp.json` (`claude -p` asks nothing), also by itself with completion while typing. Now Claude reads only your own settings there; OpenCode and the assistants of `assistants.json` start only in trusted projects; a project with settings of AI assistants is asked about.
 
 ## 2.17.2

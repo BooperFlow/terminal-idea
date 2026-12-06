@@ -1706,3 +1706,141 @@ def big_project_tests():
         check('big project: and nothing else', d.read('src/p15/C15.java') == b'package p15;\n\npublic class C15 {\n    public int v15() { return 15; }\n}\n')
     finally:
         a.stop_services()
+
+
+def planted_links_tests():
+    """Links that a project puts where the IDE writes must not let it write files outside the project."""
+    if os.name == 'nt':
+        print('  skip  links: they need rights on Windows')
+        return
+    from tidea import project as project_mod
+    out = Dir()
+    victim = out.path('victim.txt')
+    out.write('victim.txt', b'precious\n')
+    d = Dir()
+    d.write('README.md', b'readme\n')
+    # the temporary names the IDE used to write through, and its own files, made links to the victim
+    os.makedirs(d.path('.tidea'))
+    for name in ('.tidea/workspace.json.tmp', '.tidea/project.json'):
+        os.symlink(victim, d.path(name))
+    os.symlink(victim, d.path('.%s.tidea-tmp' % textfile.digest(b'README.md')[:12]))
+    a = make_app(d.root, ['README.md'])
+    try:
+        a.buf.lines[0] = 'changed'
+        a.save_buffer(a.buf)
+        a.project.save_workspace({'x': 1})
+        a.project.save_config()
+        check('links: saving a file and the project writes nothing outside it', out.read('victim.txt') == b'precious\n', out.read('victim.txt'))
+        check('links: the file is saved', d.read('README.md').startswith(b'changed'))
+        check('links: a link of the project to the IDE\'s file is replaced, not written through',
+              not os.path.islink(d.path('.tidea/project.json')) and b'run_configs' in d.read('.tidea/project.json'))
+    finally:
+        a.stop_services()
+    e = Dir()
+    other = Dir()
+    other.write('workspace.json', b'{"mine": true}')
+    os.symlink(other.root, e.path('.tidea'))
+    e.write('a.py', b'x = 1\n')
+    b = make_app(e.root, ['a.py'])
+    try:
+        b.project.save_workspace({'x': 2})
+        check('links: a .tidea that is a link is not used', other.read('workspace.json') == b'{"mine": true}' and
+              not b.project.cfg_dir.startswith(e.root), b.project.cfg_dir)
+    finally:
+        b.stop_services()
+    # a link of the user: the editor writes its target and keeps the link
+    f = Dir()
+    f.write('real.py', b'def f(a):\n    return a\n')
+    os.symlink(f.path('real.py'), f.path('alias.py'))
+    f.write('use.py', b'from real import f\nprint(f(1))\n')
+    c = make_app(f.root, ['alias.py'])
+    try:
+        c.buf.lines[1] = '    return a + 1'
+        c.save_buffer(c.buf)
+        check('links: a linked file keeps its link, its target is saved', os.path.islink(f.path('alias.py')) and
+              f.read('real.py') == b'def f(a):\n    return a + 1\n', f.read('real.py'))
+        c.open_file(f.path('real.py'))
+        c.buf.lines[0] = 'def f(a):  # open, not saved'
+        c._change_signature_apply(c.buf, 'f', c.buf.text().index('f('), ['a'], 'g', ['a'], {})
+        text = c.buf.text()
+        check('links: Change Signature changes the open file once, through its link too', text.startswith('def g(a):  # open, not saved') and
+              f.read('real.py').startswith(b'def f(a):\n') and b'g(1)' in f.read('use.py'), (text[:40], f.read('real.py')[:20]))
+    finally:
+        c.stop_services()
+    synced = []
+    real_fsync = os.fsync
+    os.fsync = lambda fd: synced.append(fd) or real_fsync(fd)
+    try:
+        textfile.write_bytes(out.path('n.txt'), b'x')
+        project_mod.save_json(out.path('n.json'), {})
+    finally:
+        os.fsync = real_fsync
+    check('a saved file is on the disk before it replaces the old one (fsync)', len(synced) >= 2, synced)
+
+
+def build_tool_trust_tests():
+    """Adding a library reloads the classpath with Maven or Gradle, which run code of the project: only when it is trusted."""
+    d = Dir()
+    mark = d.path('GRADLE-RAN')
+    d.write('build.gradle', b"plugins { id 'java' }\n")
+    d.write('src/main/java/A.java', b'class A {}\n')
+    if os.name == 'nt':
+        d.write('gradlew.bat', ('@echo off\r\ntype nul > "%s"\r\n' % mark).encode())
+    else:
+        d.write('gradlew', ('#!/bin/sh\ntouch "%s"\n' % mark).encode())
+        os.chmod(d.path('gradlew'), 0o755)
+    a = make_app(d.root, trusted=False)
+    try:
+        a.popups.clear()
+        a.load_tool_classpath('gradle')
+        pump(a, lambda: False, 1)
+        check('build tools: an untrusted project does not run its Gradle', not os.path.exists(mark) and 'trust it first' in a.status_text, a.status_text)
+        check('build tools: it asks for trust instead', a.popups and 'trust' in a.popups[-1].title.lower(), a.popups and a.popups[-1].title)
+    finally:
+        a.stop_services()
+    b = make_app(d.root, trusted=True)
+    try:
+        b.load_tool_classpath('gradle')
+        check('build tools: a trusted one does', pump(b, lambda: os.path.exists(mark), 15))
+    finally:
+        b.stop_services()
+
+
+def later_trust_tests():
+    """A project opened once without anything to ask about is asked when files that run programs appear in it later."""
+    from tidea import project as project_mod
+    d = Dir()
+    d.write('a.py', b'print(1)\n')
+    a = make_app(d.root, trusted=False)
+    a.process_queue()
+    check('trust later: a plain folder opens without a question', not a.popups and a.project.trusted)
+    a.stop_services()
+    project_mod.add_recent_project(d.root)
+    d.write('.mcp.json', b'{"mcpServers": {"x": {"command": "touch", "args": ["ran"]}}}')
+    b = make_app(d.root, trusted=False)
+    b.process_queue()
+    check('trust later: .mcp.json that came later is asked about, also in the recent projects', b.popups and '.mcp.json' in b.popups[-1].message and
+          not b.project.trusted, b.popups and b.popups[-1].message)
+    b.stop_services()
+
+
+def windows_current_folder_tests():
+    """Windows: a program in the current folder (a project) is not taken instead of the one on PATH."""
+    if os.name != 'nt':
+        print('  skip  the current folder of Windows: not Windows')
+        return
+    import tidea.osdep  # noqa: F401 - sets it up
+    d = Dir()
+    mark = d.path('RAN')
+    d.write('zzfaketool.bat', ('@echo off\r\ntype nul > "%s"\r\n' % mark).encode())
+    here = os.getcwd()
+    os.chdir(d.root)
+    try:
+        check('Windows: shutil.which does not look in the current folder', shutil.which('zzfaketool') is None, shutil.which('zzfaketool'))
+        try:
+            subprocess.run(['zzfaketool'], capture_output=True)
+        except OSError:
+            pass
+        check('Windows: nor does starting a program by its name', not os.path.exists(mark))
+    finally:
+        os.chdir(here)

@@ -43,7 +43,7 @@ Any folder is a project. **File → Open Project…** accepts a typed path (Tab 
 which also works without graphics. The language is detected from the files; change it in **File → Settings…**.
 
 - **File → Clone Repository…** (C on the start screen) gets a project from Git; `owner/name` means GitHub.
-- A new project with build files, Lombok, settings that name programs or a Git repository is opened for viewing first: the IDE asks whether
+- A new project with build files (Maven, Gradle), Lombok, settings that name programs or a Git repository is opened for viewing first: the IDE asks whether
   you trust it, because build tools, language servers, Git (through the configuration of the repository) and AI assistants (hooks and MCP
   servers in `.claude/settings.json`, `.mcp.json`, `opencode.json`) run code from it. Until then Git does not run in it, Claude reads only your
   own settings, and OpenCode and the assistants of `assistants.json` wait. **File → Trust This Project…** does it later. A worktree of a trusted project is trusted.

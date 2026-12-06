@@ -339,9 +339,8 @@ class RunMixin:
             hist = []
         hist.append(entry)
         try:
-            os.makedirs(os.path.dirname(path), exist_ok=True)
-            with open(path, 'w', encoding='utf-8') as f:
-                json.dump(hist[-40:], f, indent=1)
+            from .project import save_private
+            save_private(path, json.dumps(hist[-40:], indent=1).encode('utf-8'))
         except OSError:
             pass
         if self.lists.get('Tests'):

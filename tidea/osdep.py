@@ -7,6 +7,32 @@ import subprocess
 import sys
 
 WINDOWS = os.name == 'nt'
+
+
+def _which_not_here(cmd, mode=os.F_OK | os.X_OK, path=None):
+    """shutil.which of Python 3.11 and older on Windows, without the current folder (where a project may be): only PATH."""
+    if os.path.dirname(cmd):
+        return _which(cmd, mode, path)
+    exts = [e for e in os.environ.get('PATHEXT', '.COM;.EXE;.BAT;.CMD').split(';') if e]
+    names = [cmd] if any(cmd.lower().endswith(e.lower()) for e in exts) else [cmd + e for e in exts] + [cmd]
+    for d in (path if path is not None else os.environ.get('PATH', '')).split(os.pathsep):
+        d = d.strip('"')
+        if not d or d == os.curdir:
+            continue
+        for n in names:
+            f = os.path.join(d, n)
+            if os.path.isfile(f) and os.access(f, mode):
+                return f
+    return None
+
+
+if WINDOWS:
+    # Windows looks for a program in the current folder first; started in a project, a python3.bat or git.cmd of the project
+    # would run instead of the real one. This turns that off for Windows itself (CreateProcess) and for shutil.which.
+    os.environ['NoDefaultCurrentDirectoryInExePath'] = '1'
+    if sys.version_info < (3, 12):                      # newer ones honour the variable themselves
+        _which = shutil.which
+        shutil.which = _which_not_here
 EXE = '.exe' if WINDOWS else ''
 
 

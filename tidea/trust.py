@@ -2,8 +2,8 @@
 import glob
 import os
 
-from . import languages, lsp
-from .project import CONFIG_HOME, load_json, recent_projects, save_json
+from . import languages
+from .project import CONFIG_HOME, load_json, save_json
 from .util import shorten_home
 from .widgets import ConfirmDialog
 from .hooks import Part
@@ -15,11 +15,9 @@ HELD = ('python', 'jdk', 'cflags', 'container', 'remote')             # settings
 
 
 def is_trusted(project):
-    """True, False, or None when the project was never opened before."""
-    known = load_json(FILE, {})
-    if project.root in known:
-        return known[project.root]
-    return True if project.root in recent_projects() else None
+    """True or False as the user chose, or None when nobody was asked: a project opened before without anything to ask
+    about (or before there was this question) is asked when something that runs programs appears in it."""
+    return load_json(FILE, {}).get(project.root)
 
 
 def set_trust(root, value):
@@ -31,9 +29,9 @@ def starts_by_itself(project):
     patterns = ('lombok*.jar', 'lib*/lombok*.jar',
                 # AI assistants run the hooks and MCP servers that these name
                 '.claude/settings.json', '.claude/settings.local.json', '.mcp.json', 'opencode.json', 'opencode.jsonc', '.opencode',
-                '.gemini/settings.json')
-    if lsp.find_server('java') or lsp.find_server('kotlin'):
-        patterns += JVM_FILES
+                '.gemini/settings.json',
+                # Maven and Gradle run the build files (and the wrappers) of the project when the classpath is read
+                'mvnw', 'mvnw.cmd', 'gradlew', 'gradlew.bat') + JVM_FILES
     if languages.cargo():
         patterns += ('Cargo.toml', '*/Cargo.toml')
     found = [os.path.relpath(f, project.root) for p in patterns for f in glob.glob(os.path.join(glob.escape(project.root), p))]

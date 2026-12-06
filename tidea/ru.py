@@ -1369,6 +1369,7 @@ Java IDE for the terminal => IDE для терминала
 Clone => Клонировать
 Get a project from a Git repository => Получить проект из репозитория Git
 Trust This Project… => Доверять проекту…
+%s runs code of the project: trust it first (File > Trust This Project…) => {} выполняет код проекта: сначала доверьтесь ему (Файл > Доверять проекту…)
 Clone Repository… => Клонировать репозиторий…
 Not cloned. Press Enter to return. => Не клонировано. Enter — вернуться.
 Search Everywhere / Go to Class => Поиск / переход к классу

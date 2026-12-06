@@ -98,6 +98,7 @@ public class IdeaHelper {
     }
 
     private static final ThreadLocal<StringBuilder> reply = new ThreadLocal<>();
+    static final String LOMBOK = "lombok.launch.AnnotationProcessorHider$AnnotationProcessor";   // lombok.PROCESSOR
 
     static String[] fields(String line) {
         String[] p = line.split("\t", -1);
@@ -189,8 +190,17 @@ public class IdeaHelper {
                         + (Runtime.version().feature() >= 21 ? ",-this-escape" : ""),   // javac 17 does not know it
                 "-Xmaxerrs", "1000", "-Xmaxwarns", "1000"));
         if (!p[1].isEmpty()) { opts.add("-cp"); opts.add(p[1]); }
-        // p[3]: extra javac flags, e.g. "--release 25 --enable-preview"
-        if (!p[3].isBlank()) opts.addAll(Arrays.asList(p[3].trim().split("\\s+")));
+        // p[3]: extra javac flags, e.g. "--release 25 --enable-preview"; only those the IDE itself makes are taken: a flag that
+        // came from a project (a processor or plugin of its jars, an @argument file) could run its code
+        if (!p[3].isBlank()) {
+            String[] f = p[3].trim().split("\\s+");
+            for (int i = 0; i < f.length; i++) {
+                if (f[i].equals("--enable-preview")) opts.add(f[i]);
+                else if (f[i].equals("--release") && i + 1 < f.length && f[i + 1].matches("\\d{1,2}")) { opts.add(f[i]); opts.add(f[++i]); }
+                else if (f[i].equals("-processor") && i + 1 < f.length && f[i + 1].equals(LOMBOK)) { opts.add(f[i]); opts.add(f[++i]); }
+                else emit("W", "a javac flag that the IDE does not make was left out: " + f[i]);   // W: not an error of the check
+            }
+        }
         // only the processor the IDE asks for (Lombok) runs; it is loaded from the classpath
         boolean processor = opts.contains("-processor");
         if (!processor) opts.add("-proc:none");
