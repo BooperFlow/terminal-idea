@@ -1,5 +1,8 @@
 # Changelog
 
+## 2.17.2
+- **Security**: opening a Git repository of someone else could run a program named in its `.git/config` (`core.fsmonitor` runs at every `git status`, and the IDE asks git for the changes at once). Now a Git repository opened for the first time is asked about like other projects that can run code, Git does not run in it until you trust it, and `core.fsmonitor` never runs by itself.
+
 ## 2.17.1
 - Fixed: in a shared session, "Guests May Type" (and Detach, Share) could be missed when its message to the session came in two pieces, and the piece showed in the terminals.
 - Fixed: in a Java project with classes like `C1`, a number followed by Enter (`int q = 1` ⏎) was replaced by a class name and an import was added. Numbers get no suggestions now.

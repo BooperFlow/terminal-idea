@@ -261,7 +261,7 @@ class ActionsMixin(EditingMixin, PanelsMixin, FixesMixin, RunningMixin, VcsMixin
         from .diffview import LocalHistory
         from .project import CACHE_HOME
         self.history = LocalHistory(CACHE_HOME)
-        self.git = Git(self.project.root)
+        self.git = Git(self.project.root, held=not self.project.trusted)
         self.vcs_stamp = getattr(self, 'vcs_stamp', 0) + 1
         from .lsp import LspManager
         self.lsp = LspManager(self)

@@ -1058,6 +1058,37 @@ def trust_tests():
     a.process_queue()
     check('trust: no question about plain files', not a.popups and a.project.trusted)
 
+    # a repository whose configuration runs a program at every "git status": the IDE must not run it by itself
+    if shutil.which('git'):
+        e = Dir()
+        mark = os.path.join(HOME, 'fsmonitor-ran')
+        e.write('a.py', b'print(1)\n')
+        git = ['git', '-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false']
+        for args in (['init', '-q'], ['add', 'a.py'], ['commit', '-q', '-m', 'one']):
+            subprocess.run(git + args, cwd=e.root, capture_output=True, check=True)
+        script = e.path('monitor.sh' if os.name != 'nt' else 'monitor.cmd')
+        e.write(os.path.basename(script), ('#!/bin/sh\ntouch "%s"\nexit 1\n' % mark if os.name != 'nt' else 'type nul > "%s"\r\nexit 1\r\n' % mark).encode())
+        os.chmod(script, 0o755)
+        subprocess.run(['git', 'config', 'core.fsmonitor', script], cwd=e.root, check=True)
+        e.write('a.py', b'print(2)\n')                       # something changed: the Git window and the marks ask git
+        c = make_app(e.root, ['a.py'], trusted=False)
+        c.process_queue()
+        check('trust: a Git repository opened for the first time is asked about', c.popups and '.git' in c.popups[-1].message and not c.project.trusted)
+        c.popups.clear()
+        c.git_refresh()
+        c.vcs_marks(c.buf)
+        c.git.status()
+        pump(c, lambda: False, 1)
+        check('trust: before it is trusted, Git runs nothing of the repository', not os.path.exists(mark) and c.git.held)
+        c.stop_services()
+        c = make_app(e.root, ['a.py'], trusted=True)
+        c.git_refresh()
+        changes = c.git.status()
+        pump(c, lambda: False, 1)
+        check('trust: trusted, Git works', c.git.available and not c.git.held, changes)
+        check('trust: and core.fsmonitor still runs nothing by itself', not os.path.exists(mark))
+        c.stop_services()
+
 
 def worktree_tests():
     d = Dir()
