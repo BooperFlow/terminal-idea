@@ -1464,6 +1464,10 @@ def structure_tests():
             tree = ast.parse(f.read())
         cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == part.__name__)
         own = {n.name for n in cls.body if isinstance(n, ast.FunctionDef)} | {'app'}
+        init = next((n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name == '__init__'), None)
+        if init is not None:                        # what a part keeps for itself is made in its __init__
+            own |= {t.attr for n in ast.walk(init) if isinstance(n, ast.Assign) for t in n.targets
+                    if isinstance(t, ast.Attribute) and isinstance(t.value, ast.Name) and t.value.id == 'self'}
         mixed += ['%s.%s' % (part.__name__, n.attr) for n in ast.walk(cls) if isinstance(n, ast.Attribute) and
                   isinstance(n.value, ast.Name) and n.value.id == 'self' and n.attr not in own]
         mixed += ['%s is still a mixin of App' % part.__name__] if part in app_module.App.__mro__ else []

@@ -31,6 +31,7 @@ from .assistant import AssistantFileMixin
 from .remotesync import RemoteSyncMixin
 from .sqlhelp import SqlMixin
 from .trust import Trust
+from .views import Views
 from .testdebug import TestDebugMixin, test_rows
 from .runx import RunMixin
 from .multidebug import MultiDebugMixin
@@ -129,7 +130,7 @@ class FindBar:
 class App(RemoteSyncMixin, NotebookVarsMixin, AiReviewMixin, AssistantFileMixin, SpellMixin, DebugMoreMixin, ContainersWindowMixin, TerminalTabsMixin, BigFileMixin, NotebookMixin, FoldersMixin, AutoTestMixin, LiveDebugMixin, SqlMixin, TreeMixin, ContainersMixin, TestDebugMixin, ServersMixin, VimMixin, OverlayMixin, RemoteMixin, MoreWiringMixin, MoreMixin, WiringMixin, ExtrasMixin, ToolsMixin, FeaturesMixin, DebugMixin, LangMixin, RunMixin, MultiDebugMixin, GitMixin, ActionsMixin):
     # parts of the IDE that are objects of their own (hooks.Part), not mixins: attribute -> class
     PARTS = {'gitmore': GitTools, 'javamon': JavaMonitor, 'profiler': LiveProfiler, 'rebase': Rebase, 'session_ui': SessionPart,
-             'trust': Trust}
+             'trust': Trust, 'views': Views}
 
     def __init__(self, scr, path=None):
         self.term = scr
@@ -524,6 +525,8 @@ class App(RemoteSyncMixin, NotebookVarsMixin, AiReviewMixin, AssistantFileMixin,
         self.screen.flush(cursor)
         if self.popups and hasattr(self.popups[-1], 'after_flush'):
             self.popups[-1].after_flush(self)
+        if self.views.list:
+            self.views.draw()                      # tool windows in windows of their own
 
     SELECTED_BG = ('panel_sel', 'popup_sel', 'selection')
 
@@ -1618,8 +1621,11 @@ class App(RemoteSyncMixin, NotebookVarsMixin, AiReviewMixin, AssistantFileMixin,
                 self.put(y0, bx, s, t.attr('dim', 'header_bg' if focused else bgk))
                 self.click.append((y0, bx, bx + swidth(s), cb))
             bx += swidth(s)
-        body = (y0 + 1, x0, h - 1, w)
-        tab = self.bottom_tab
+        return self.draw_tab_body(self.bottom_tab, (y0 + 1, x0, h - 1, w))
+
+    def draw_tab_body(self, tab, body):
+        """The inside of a tool window (also in a window of its own, see views.py) -> where the cursor goes, or None."""
+        t = self.theme
         if tab == 'Run':
             return self.draw_console(body)
         if tab == 'Terminal':

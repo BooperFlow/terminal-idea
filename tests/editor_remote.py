@@ -1041,3 +1041,70 @@ def sync_race_tests():
               srv.read('b.py') == b'my words in b\n', (srv.read('a.py'), srv.read('b.py'), res))
     finally:
         os.environ['PATH'] = old_path
+
+
+def views_tests():
+    """A tool window in a window of its own (tidea --view): it shows the tool window, takes keys and clicks, and closes alone."""
+    if os.name == 'nt':
+        print('  skip  windows of their own: the test drives a pty')
+        return
+    import time
+    from tidea import views
+    d = Dir()
+    d.write('a.py', b'x = 1\n')
+    a = make_app(d.root, ['a.py'])
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    started = []
+    keep = views.new_window
+    views.new_window = lambda argv, title, env=None: started.append(PtyClient(argv, dict(os.environ, PYTHONPATH=root, TERM='xterm-256color'), 24, 90)) or 'test'
+    try:
+        def pump_both(cond, secs=15):
+            end = time.time() + secs
+            while time.time() < end:
+                a.process_queue()
+                a.draw()
+                for c in started:
+                    c.pump(0.05)
+                if cond():
+                    return True
+            return False
+        a.lists['Problems'] = [([('a problem here', 'fg', '')], None), ([('another one', 'fg', '')], None)]
+        a.views.open('Problems')
+        check('views: a window of its own shows the tool window', pump_both(lambda: started and 'another one' in started[0].text() and
+                                                                            'Problems' in started[0].text()) and len(a.views.list) == 1,
+              started and started[0].text()[-300:])
+        a.views.open('Terminal')
+        ok = pump_both(lambda: len(started) == 2 and len(a.views.list) == 2)
+        started[1].send(b'echo VIEW-$((6*7))\r')
+        check('views: the Terminal in a window of its own runs its own shell', ok and pump_both(lambda: 'VIEW-42' in started[1].text()),
+              started[1].text()[-300:] if len(started) > 1 else None)
+        main_terms = list(getattr(a, 'terminals', []) or [])
+        check('views: and is no tab of the Terminal of the IDE', all(t is not a.views.list[1].term for t in main_terms))
+        started[0].send(b'\x11')                        # Ctrl+Q in the first window
+        check('views: Ctrl+Q closes that window only', pump_both(lambda: len(a.views.list) == 1) and a.views.list[0].tab == 'Terminal',
+              [v.tab for v in a.views.list])
+        a.stop_services()
+        check('views: they end with the IDE', pump_both(lambda: started[1].pump(0.1) is False or not a.views.list, 5) and not a.views.list)
+    finally:
+        views.new_window = keep
+        for c in started:
+            c.close()
+
+
+def views_fallback_tests():
+    """No graphical session and no tmux: the command to run in another terminal is shown and copied."""
+    from tidea import views
+    d = Dir()
+    d.write('a.py', b'x = 1\n')
+    a = make_app(d.root, ['a.py'])
+    keep = views.new_window
+    views.new_window = lambda argv, title, env=None: None
+    try:
+        a.views.open('Problems')
+        text = screen_text(a)
+        clip = a.clipboard.get()[0]
+        check('views: without a window the command is shown', '--view' in text and 'clipboard' in text, text[-400:])
+        check('views: and copied', '--view' in clip and a.views.address in clip, clip)
+    finally:
+        views.new_window = keep
+        a.stop_services()
