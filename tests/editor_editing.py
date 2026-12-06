@@ -701,7 +701,8 @@ def settings_tests():
             updater.settings()
     finally:
         project.os.stat = real
-    check('settings: the disk is not read for every question', len(reads) < 10, len(reads))
+    mine = [r for r in reads if r and os.path.abspath(str(r[0])) == os.path.abspath(updater.SETTINGS_FILE)]   # not those of other threads
+    check('settings: the disk is not read for every question', len(mine) < 10, (len(mine), len(reads)))
     with open(updater.SETTINGS_FILE, 'w') as f:
         f.write('{"theme": "Darcula", "from": "another window"}')
     time.sleep(0.6)

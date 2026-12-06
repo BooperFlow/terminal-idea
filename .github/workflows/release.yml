@@ -355,6 +355,7 @@ jobs:
       - name: Tests (languages, Python + Java debugger, C via MinGW gdb when present)
         env:
           TIDEA_PY314: ${{ steps.py314.outputs.python-path }}
+          TIDEA_TEST_JOBS: '2'            # few processors: three groups at once made timing tests fail now and then
         run: python tests/run_tests.py
       - name: Build tidea.exe
         run: |
