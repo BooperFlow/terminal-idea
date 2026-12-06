@@ -17,6 +17,9 @@ for name in ('DISPLAY', 'WAYLAND_DISPLAY'):           # no windows, no system cl
 
 import harness  # noqa: E402
 from tidea.bigfile import UserMessage  # noqa: E402
+from tidea import views  # noqa: E402
+
+views.new_window = lambda argv, title, env=None: None  # Open in a New Window: no real terminal window (tmux, macOS Terminal)
 
 # leaves the IDE, talks to the network or starts an interactive program
 SKIP = re.compile(r'Exit|Claude|OpenCode|✦|Update|Push|Pull|GitHub|Remote|Settings Repository|Maven Central|Open Project|New Project|Clone', re.I)

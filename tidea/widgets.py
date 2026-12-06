@@ -132,11 +132,30 @@ class Popup:
         return False
 
     def mouse(self, app, y, x, bstate):
+        """The wheel moves as ↑ and ↓ do; a click does what the popup put in self.hits for that place when it drew itself."""
+        for button, k in ((getattr(curses, 'BUTTON4_PRESSED', 0), 'Up'), (getattr(curses, 'BUTTON5_PRESSED', 1 << 21), 'Down')):
+            if bstate & button:
+                for _ in range(3):
+                    self.key(app, k)
+                return True
+        if bstate & (curses.BUTTON1_PRESSED | curses.BUTTON1_CLICKED):
+            for ry, x1, x2, fn in getattr(self, 'hits', None) or ():
+                if ry == y and x1 <= x < x2:
+                    fn()
+                    return True
+            for ry, x1, x2, fn in getattr(self, 'btn_pos', None) or ():
+                if ry == y and x1 <= x < x2:
+                    fn(self)                        # buttons of a popup get the popup
+                    return True
         return False
+
+    def hit(self, y, x1, x2, fn):
+        """While drawing: a click at row y between x1 and x2 calls fn(); the place is lit when the mouse is over it."""
+        self.hits.append((y, x1, x2, fn))
 
     def hover_region(self, y, x):
         """(row, x1, x2) of what the mouse is over and could be clicked, or None."""
-        for pos in getattr(self, 'btn_pos', None) or ():
+        for pos in list(getattr(self, 'btn_pos', None) or ()) + list(getattr(self, 'hits', None) or ()):
             if len(pos) == 4 and pos[0] == y and pos[1] <= x < pos[2]:
                 return pos[:3]
         return None
@@ -399,12 +418,11 @@ class InputDialog(Popup):
             if k == key:
                 fn(self)
                 return True
-        if k == 'Enter':
-            err = self.on_ok([fl.value for fl in self.fields])
-            if err:
-                self.error = err
-            else:
-                self.done = True
+        if k in ('Enter', ' ') and f.choices and self.focus < len(self.fields) - 1:
+            self.focus += 1                         # a choice is made with the arrows: Enter keeps it and goes on
+            return True
+        if k in ('Enter', 'C-s'):
+            self.ok()
             return True
         if k == 'Tab' and f.path:
             self._complete_path(f)
@@ -429,6 +447,25 @@ class InputDialog(Popup):
         if f.edit.key(k):
             self.error = ''
         return True
+
+    def hover_region(self, y, x):
+        """A choice, a field, OK or Cancel under the mouse."""
+        for ry, x1, x2, _ in list(getattr(self, 'ok_pos', [])) + list(self.btn_pos):
+            if ry == y and x1 <= x < x2:
+                return ry, x1, x2
+        py, px, h, w = self.rect
+        if px < x < px + w - 1:
+            for ry, i, j in getattr(self, 'row_pos', []):
+                if ry == y and j is not None:
+                    return ry, px + 2, px + w - 2
+        return None
+
+    def ok(self):
+        err = self.on_ok([fl.value for fl in self.fields])
+        if err:
+            self.error = err
+        else:
+            self.done = True
 
     def _complete_path(self, f):
         text = os.path.expanduser(f.edit.text)
@@ -473,8 +510,10 @@ class InputDialog(Popup):
         bg = t.attr('fg', 'popup_bg')
         cy = y + 1
         cursor = None
+        self.row_pos = []                           # (screen row, field, choice or None or -1) for the mouse
         for i, j in rows[self.top:self.top + view]:
             f, focused = self.fields[i], i == self.focus
+            self.row_pos.append((cy, i, j))
             if j is None:
                 app.put(cy, x + 2, trm(f.label), t.attr('bright' if focused else 'fg', 'popup_bg', 'b' if focused else ''))
             elif f.choices:
@@ -503,8 +542,17 @@ class InputDialog(Popup):
             app.put(cy, x + 2, clip(trm(self.error), w - 4), t.attr('red', 'popup_bg'))
         elif self.hint:
             app.put(cy, x + 2, clip(trm(self.hint), w - 4), t.attr('dim', 'popup_bg', 'i'))
-        foot = ' %s ' % tr('Enter: OK  Esc: Cancel')
+        choosing = self.fields[self.focus].choices and self.focus < len(self.fields) - 1
+        foot = ' %s ' % tr('Enter: next  Ctrl+S: OK  Esc: Cancel' if choosing else 'Enter: OK  Esc: Cancel')
         app.put(y + h - 1, x + w - swidth(foot) - 2, foot, t.attr('dim', 'popup_bg'))
+        bx = x + 2                                  # OK and Cancel for the mouse, in the bottom line
+        self.ok_pos = []
+        for label, fn in (('OK', self.ok), ('Cancel', lambda: setattr(self, 'done', True))):
+            s = '[ %s ]' % trm(label)
+            if bx + swidth(s) < x + w - swidth(foot) - 3:
+                app.put(y + h - 1, bx, s, t.attr('white', 'tab_active_bg'))
+                self.ok_pos.append((y + h - 1, bx, bx + swidth(s), fn))
+                bx += swidth(s) + 1
         return cursor
 
     def mouse(self, app, y, x, bstate):
@@ -520,6 +568,21 @@ class InputDialog(Popup):
                 if y == by and x1 <= x < x2:
                     fn(self)
                     return True
+            for by, x1, x2, fn in getattr(self, 'ok_pos', []):
+                if y == by and x1 <= x < x2:
+                    fn()
+                    return True
+            if py <= y < py + h and px <= x < px + w:
+                for ry, i, j in getattr(self, 'row_pos', []):
+                    if ry == y:                     # a field or one of its choices: chosen, and the field has the focus
+                        self.focus, self.follow = i, False
+                        f = self.fields[i]
+                        if f.choices and j is not None and j >= 0:
+                            f.choice = j
+                        elif j == -1 and x >= px + 2:       # the caret where it was clicked
+                            f.edit.pos = max(0, min(len(f.edit.text), x - px - 2 + getattr(f.edit, 'scroll', 0)))
+                            f.edit.selected = False
+                        return True
         if not (py <= y < py + h and px <= x < px + w) and bstate & curses.BUTTON1_PRESSED:
             self.done = True
         return True
@@ -828,6 +891,7 @@ class ChecklistPopup(Popup):
         self.rect = (y, x, h, w)
         draw_box(app, y, x, h, w, self.title)
         top = max(0, self.sel - (h - 5))
+        self.hits = []
         for i in range(h - 4):
             idx = top + i
             if idx >= len(self.items):
@@ -836,6 +900,7 @@ class ChecklistPopup(Popup):
             a = t.attr('white', 'popup_sel') if sel else t.attr('fg', 'popup_bg')
             box = '[x] ' if self.checked[idx] else '[ ] '
             app.put(y + 1 + i, x + 1, pad(' ' + box + self.items[idx], w - 2), a)
+            self.hit(y + 1 + i, x + 1, x + w - 1, lambda idx=idx: (setattr(self, 'sel', idx), self.checked.__setitem__(idx, not self.checked[idx])))
         if not self.items:
             app.put(y + 1, x + 2, 'No fields — press Enter', t.attr('dim', 'popup_bg', 'i'))
         app.put(y + h - 2, x + 2, clip(tr('Space: toggle  Ctrl+A: all  Enter: OK  Esc: cancel'), w - 4), t.attr('dim', 'popup_bg'))

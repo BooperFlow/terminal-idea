@@ -119,6 +119,7 @@ class TableViewer(Popup):
                 break
             self.left += 1
         hy = y + 1
+        self.hits = []
         app.put(hy, x + 2, ' ' * (w - 4), t.attr('bright', 'popup_bg', 'b'))
         cx = x + 2 + widths[0] + 1
         for c in range(self.left, len(self.columns)):
@@ -128,6 +129,7 @@ class TableViewer(Popup):
             arrow = (' ↓' if self.desc else ' ↑') if self.sort == c else ''
             label = clip(self.columns[c], cw - len(arrow)) + arrow
             app.put(hy, cx, label.ljust(cw), t.attr('bright', 'tab_active_bg' if c == self.col else 'popup_bg', 'b'))
+            self.hit(hy, cx, cx + cw, lambda c=c: self.key(app, 's') if c == self.col else setattr(self, 'col', c))   # again: sort
             cx += cw + 1
         body = h - 4
         for i in range(body):

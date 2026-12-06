@@ -75,12 +75,16 @@ def main():
     parser.add_argument('--sessions', action='store_true', help='list the sessions that run in the background')
     parser.add_argument('--join', nargs='?', const='', metavar='SESSION', help='watch a session of yours, or one shared with you (Ctrl+] leaves)')
     parser.add_argument('--session-serve', nargs=4, help=argparse.SUPPRESS)
+    parser.add_argument('--view', nargs=2, metavar=('ADDRESS', 'KEY'), help=argparse.SUPPRESS)      # a tool window in a window of its own
     args, rest = parser.parse_known_args()
     if args.session_serve:
         from .session import serve_main
         return serve_main(*args.session_serve, ide_args=[a for a in [args.path] + rest if a])
     if rest:
         parser.error('unrecognized arguments: %s' % ' '.join(rest))
+    if args.view:
+        from .views import view_main
+        return view_main(*args.view)
     if args.sessions:
         from .session import list_sessions
         return list_sessions()

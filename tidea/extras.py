@@ -215,11 +215,13 @@ class PatchViewer(Popup):
             self.top = self.sel
         if self.sel >= self.top + body:
             self.top = self.sel - body + 1
+        self.hits = []
         for i in range(body):
             idx = self.top + i
             if idx >= len(self.lines):
                 break
             l = self.lines[idx]
+            self.hit(y + 1 + i, x + 1, x + w - 1, lambda idx=idx: self.key(app, 'Enter') if idx == self.sel and self.on_line else setattr(self, 'sel', idx))
             bg = 'diff_add_bg' if l.startswith('+') and not l.startswith('+++') else 'diff_del_bg' if l.startswith('-') and not l.startswith('---') else 'popup_bg'
             fg = 'accent' if l.startswith('@@') else 'bright' if l.startswith(('diff ', '+++', '---')) else 'fg'
             if idx == self.sel:

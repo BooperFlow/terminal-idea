@@ -523,8 +523,9 @@ class TermEmu:
 class TerminalSession:
     """A shell for the Terminal tool window: pty on Linux/macOS, ConPTY (pywinpty) or pipes on Windows."""
 
-    def __init__(self, app, cwd, cmd=None, label=None):
+    def __init__(self, app, cwd, cmd=None, label=None, env=None):
         self.app, self.cwd = app, cwd
+        self.base_env = env                          # the environment of the program (an assistant's own), else the IDE's
         self.cmd, self.label = cmd, label            # another program than the shell: a shell in a container or a pod
         self.emu = TermEmu()
         self.lock = threading.Lock()
@@ -556,7 +557,7 @@ class TerminalSession:
 
         def own_terminal():          # job control and Ctrl+C; there is no setsid command on macOS
             fcntl.ioctl(0, termios.TIOCSCTTY, 0)
-        env = dict(os.environ, TERM='xterm-256color', COLORTERM='truecolor', TERMINAL_IDEA='1', TERM_PROGRAM='TerminalIDEA')
+        env = dict(self.base_env or os.environ, TERM='xterm-256color', COLORTERM='truecolor', TERMINAL_IDEA='1', TERM_PROGRAM='TerminalIDEA')
         for k in ('COLUMNS', 'LINES', 'PAGER', 'GIT_PAGER'):
             env.pop(k, None)
         self.proc = subprocess.Popen(cmd, stdin=slave, stdout=slave, stderr=slave, cwd=self.cwd, env=env,
@@ -566,7 +567,7 @@ class TerminalSession:
         threading.Thread(target=self._reader, daemon=True).start()
 
     def _start_windows(self, cols, rows):
-        env = dict(os.environ, TERMINAL_IDEA='1')
+        env = dict(self.base_env or os.environ, TERMINAL_IDEA='1')
         try:
             from winpty import PtyProcess
             self.winpty = PtyProcess.spawn(list(self.cmd or shell_command()), cwd=self.cwd,

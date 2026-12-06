@@ -11,9 +11,10 @@ from .util import cw
 
 
 class Screen:
-    def __init__(self, theme, fd=1):
+    def __init__(self, theme, fd=1, write=None):
         self.theme = theme
         self.fd = fd
+        self.write = write                  # where a frame goes when it is not a file descriptor (a window of its own)
         self.h = self.w = 0
         self.cells = []
         self.prev = None
@@ -106,6 +107,10 @@ class Screen:
             self.drawn_block = self.block_cursor
             out.append('\x1b[2 q' if self.block_cursor else '\x1b[6 q')
         data = ''.join(out).encode('utf-8', 'replace')
+        if self.write is not None:
+            self.write(data)
+            self.prev = [list(r) for r in self.cells]
+            return
         view = memoryview(data)
         while view:
             try:

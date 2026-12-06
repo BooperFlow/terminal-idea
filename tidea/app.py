@@ -31,6 +31,7 @@ from .assistant import AssistantFileMixin
 from .remotesync import RemoteSyncMixin
 from .sqlhelp import SqlMixin
 from .trust import Trust
+from .views import Views
 from .testdebug import TestDebugMixin, test_rows
 from .runx import RunMixin
 from .multidebug import MultiDebugMixin
@@ -129,7 +130,7 @@ class FindBar:
 class App(RemoteSyncMixin, NotebookVarsMixin, AiReviewMixin, AssistantFileMixin, SpellMixin, DebugMoreMixin, ContainersWindowMixin, TerminalTabsMixin, BigFileMixin, NotebookMixin, FoldersMixin, AutoTestMixin, LiveDebugMixin, SqlMixin, TreeMixin, ContainersMixin, TestDebugMixin, ServersMixin, VimMixin, OverlayMixin, RemoteMixin, MoreWiringMixin, MoreMixin, WiringMixin, ExtrasMixin, ToolsMixin, FeaturesMixin, DebugMixin, LangMixin, RunMixin, MultiDebugMixin, GitMixin, ActionsMixin):
     # parts of the IDE that are objects of their own (hooks.Part), not mixins: attribute -> class
     PARTS = {'gitmore': GitTools, 'javamon': JavaMonitor, 'profiler': LiveProfiler, 'rebase': Rebase, 'session_ui': SessionPart,
-             'trust': Trust}
+             'trust': Trust, 'views': Views}
 
     def __init__(self, scr, path=None):
         self.term = scr
@@ -479,6 +480,11 @@ class App(RemoteSyncMixin, NotebookVarsMixin, AiReviewMixin, AssistantFileMixin,
             self.put(0, 0, 'Terminal too small', t.attr('red', 'bg'))
             self.screen.flush()
             return
+        if getattr(self, 'zoomed', None) is not None:          # an assistant over the whole screen
+            cursor = self.draw_zoomed()
+            if self.zoomed is not None:
+                self.screen.flush(cursor)
+                return
         if not self.project:
             self.draw_welcome()
         else:
@@ -519,6 +525,8 @@ class App(RemoteSyncMixin, NotebookVarsMixin, AiReviewMixin, AssistantFileMixin,
         self.screen.flush(cursor)
         if self.popups and hasattr(self.popups[-1], 'after_flush'):
             self.popups[-1].after_flush(self)
+        if self.views.list:
+            self.views.draw()                      # tool windows in windows of their own
 
     SELECTED_BG = ('panel_sel', 'popup_sel', 'selection')
 
@@ -1613,8 +1621,11 @@ class App(RemoteSyncMixin, NotebookVarsMixin, AiReviewMixin, AssistantFileMixin,
                 self.put(y0, bx, s, t.attr('dim', 'header_bg' if focused else bgk))
                 self.click.append((y0, bx, bx + swidth(s), cb))
             bx += swidth(s)
-        body = (y0 + 1, x0, h - 1, w)
-        tab = self.bottom_tab
+        return self.draw_tab_body(self.bottom_tab, (y0 + 1, x0, h - 1, w))
+
+    def draw_tab_body(self, tab, body):
+        """The inside of a tool window (also in a window of its own, see views.py) -> where the cursor goes, or None."""
+        t = self.theme
         if tab == 'Run':
             return self.draw_console(body)
         if tab == 'Terminal':
@@ -1959,7 +1970,11 @@ class App(RemoteSyncMixin, NotebookVarsMixin, AiReviewMixin, AssistantFileMixin,
                 return None
         if self.draw_terminal_tabs(y0, x0, w):
             y0, h = y0 + 1, h - 1
-        term = self.terminal
+        return self.draw_session(self.terminal, y0, x0, h, w, self.focus == 'bottom')
+
+    def draw_session(self, term, y0, x0, h, w, focused, bg='panel_bg'):
+        """The screen of a program in a terminal of the IDE (the Terminal window, or an assistant in full screen)."""
+        t = self.theme
         term.resize(max(10, w - 2), max(3, h))
         with term.lock:
             emu = term.emu
@@ -1989,16 +2004,16 @@ class App(RemoteSyncMixin, NotebookVarsMixin, AiReviewMixin, AssistantFileMixin,
                 s_ = ''.join(text)
                 if style:
                     fgc, bgc, fl = style
-                    a = t.attr(fgc or 'fg', bgc or 'panel_bg', fl)
+                    a = t.attr(fgc or 'fg', bgc or bg, fl)
                 else:
-                    a = t.attr('fg', 'panel_bg')
+                    a = t.attr('fg', bg)
                 self.put(y0 + i, x, s_, a, w=x0 + w - 1 - x)
                 x += swidth(s_)
                 j = k
-            if idx == cy and self.focus == 'bottom' and term.scroll == 0 and show_cursor:
+            if idx == cy and focused and term.scroll == 0 and show_cursor:
                 cursor = (y0 + i, min(x0 + 1 + cx, x0 + w - 1))
         if term.scroll:
-            self.put(y0, x0 + w - 18, ' ↑ %d lines up ' % term.scroll, t.attr('yellow', 'panel_bg'))
+            self.put(y0, x0 + w - 18, ' ↑ %d lines up ' % term.scroll, t.attr('yellow', bg))
         return cursor
 
     def draw_list(self, tab, rect):
@@ -2114,6 +2129,8 @@ class App(RemoteSyncMixin, NotebookVarsMixin, AiReviewMixin, AssistantFileMixin,
 
     # ------------------------------------------------------------- input
     def handle_key(self, k):
+        if getattr(self, 'zoomed', None) is not None and self.zoomed_key(k):
+            return                                             # the assistant in full screen gets the keys
         self.completion_keypress(k)
         self.macro_record_key(k)
         self.vim_record(k)
@@ -2417,6 +2434,12 @@ class App(RemoteSyncMixin, NotebookVarsMixin, AiReviewMixin, AssistantFileMixin,
     # -------------------------------------------------------------- mouse
     def handle_mouse(self, ev):
         x, y, bstate = ev.x, ev.y, ev.bstate
+        if getattr(self, 'zoomed', None) is not None:          # the assistant in full screen: the wheel scrolls its output
+            if bstate & curses.BUTTON4_PRESSED:
+                self.zoomed.scroll += 3
+            elif bstate & curses.BUTTON5_PRESSED:
+                self.zoomed.scroll = max(0, self.zoomed.scroll - 3)
+            return
         B4 = curses.BUTTON4_PRESSED
         B5 = curses.BUTTON5_PRESSED
         press = bstate & (curses.BUTTON1_PRESSED | curses.BUTTON1_CLICKED)

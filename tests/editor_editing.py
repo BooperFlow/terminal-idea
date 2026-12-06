@@ -1464,6 +1464,10 @@ def structure_tests():
             tree = ast.parse(f.read())
         cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == part.__name__)
         own = {n.name for n in cls.body if isinstance(n, ast.FunctionDef)} | {'app'}
+        init = next((n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name == '__init__'), None)
+        if init is not None:                        # what a part keeps for itself is made in its __init__
+            own |= {t.attr for n in ast.walk(init) if isinstance(n, ast.Assign) for t in n.targets
+                    if isinstance(t, ast.Attribute) and isinstance(t.value, ast.Name) and t.value.id == 'self'}
         mixed += ['%s.%s' % (part.__name__, n.attr) for n in ast.walk(cls) if isinstance(n, ast.Attribute) and
                   isinstance(n.value, ast.Name) and n.value.id == 'self' and n.attr not in own]
         mixed += ['%s is still a mixin of App' % part.__name__] if part in app_module.App.__mro__ else []
@@ -1844,3 +1848,96 @@ def windows_current_folder_tests():
         check('Windows: nor does starting a program by its name', not os.path.exists(mark))
     finally:
         os.chdir(here)
+
+
+def dialog_mouse_tests():
+    """Dialogs and windows: Enter keeps a choice; the mouse chooses, clicks, scrolls and lights what it is over."""
+    from tidea import term, updater
+    from tidea.widgets import ChecklistPopup
+    d = Dir()
+    d.write('a.py', b'print(1)\n')
+    a = make_app(d.root, ['a.py'])
+    a.resync_terminal = lambda: None
+    saved = updater.settings()
+
+    def click(x, y):
+        a.handle_mouse(term.Mouse(x, y, term.BUTTON1_PRESSED))
+        a.handle_mouse(term.Mouse(x, y, term.BUTTON1_RELEASED))
+
+    def hover(x, y):
+        a.handle_mouse(term.Mouse(x, y, term.HOVER))
+        a.draw()
+        return a.screen.cells[y][x][1][1] == 'hover_bg'
+    try:
+        a.settings_dialog()
+        dlg = a.popups[-1]
+        a.draw()
+        lang = dlg.fields[0]
+        start = lang.value
+        a.handle_key('Down')
+        a.handle_key('Enter')
+        check('settings: Enter keeps the choice and goes to the next field, the dialog stays',
+              a.popups and a.popups[-1] is dlg and dlg.focus == 1 and lang.value != start and a.project.config.get('lang') != {'Rust': 'rust'}.get(lang.value, '?'),
+              (dlg.focus, lang.value, bool(a.popups)))
+        a.draw()
+        row = next((ry, i, j) for ry, i, j in dlg.row_pos if i == 0 and j == 0)
+        click(dlg.rect[1] + 4, row[0])
+        check('settings: a click on a choice chooses it', lang.choice == 0 and dlg.focus == 0, (lang.choice, dlg.focus))
+        other = next(ry for ry, i, j in dlg.row_pos if i == 0 and j == 1)       # one that is not chosen: the chosen one has its own colour
+        check('settings: the mouse lights the choice it is over', hover(dlg.rect[1] + 6, other))
+        a.draw()
+        oy, ox1, ox2, _ = dlg.ok_pos[0]
+        check('settings: OK and Cancel are buttons too', [p[1] < p[2] for p in dlg.ok_pos] == [True, True] and hover(ox1 + 1, oy))
+        click(ox1 + 1, oy)
+        check('settings: a click on OK saves and closes', not a.popups and a.project.config.get('lang') == a.LANG_KEYS[lang.choices[0]],
+              (a.popups, a.project.config.get('lang')))
+        a.settings_dialog()
+        a.handle_key('C-s')
+        check('settings: Ctrl+S saves from any field', not a.popups)
+
+        toggled = []
+        a.popups.append(ChecklistPopup('Fields', ['one', 'two', 'three'], lambda chosen: toggled.append(chosen)))
+        a.draw()
+        cl = a.popups[-1]
+        y0 = cl.rect[0] + 2                                  # the second row
+        click(cl.rect[1] + 3, y0)
+        check('checklist: a click toggles the row', cl.sel == 1 and cl.checked == [True, False, True], (cl.sel, cl.checked))
+        check('checklist: and is lit under the mouse', hover(cl.rect[1] + 5, y0 + 1))
+        a.popups.clear()
+
+        from tidea.extras import PatchViewer
+        opened = []
+        pv = PatchViewer('Patch', '\n'.join('line %d' % i for i in range(200)), on_line=lambda *x: opened.append(x))
+        a.popups.append(pv)
+        a.draw()
+        click(5, 4)
+        check('patch: a click chooses the line', pv.sel == 2, pv.sel)
+        a.handle_mouse(term.Mouse(5, 6, getattr(term, 'BUTTON5_PRESSED')))
+        check('patch: the wheel moves', pv.sel == 5, pv.sel)
+        a.popups.clear()
+
+        git = ['git', '-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false']
+        if shutil.which('git'):
+            for args in (['init', '-q'], ['add', 'a.py'], ['commit', '-q', '-m', 'one']):
+                subprocess.run(git + args, cwd=d.root, capture_output=True)
+            d.write('a.py', b'print(2)\n')
+            a.git.__init__(d.root)
+            a.git_refresh()
+            a.git_checked = {p for _, p in a.git_items}
+            a.git_commit_dialog()
+            cp = a.popups[-1]
+            a.draw()
+            box = next(h for h in cp.hits if h[2] - h[1] == 4)
+            click(box[1] + 1, box[0])
+            first = cp.items[0][1]
+            check('commit: a click on the box takes the file out', first not in cp.checked, (first, cp.checked))
+            click(box[1] + 1, box[0])
+            check('commit: and again puts it back', first in cp.checked)
+            msg = next(h for h in cp.hits if h[1] == 3)
+            click(msg[1] + 3, msg[0])
+            check('commit: a click on the message goes there', cp.focus == 'message', cp.focus)
+            a.popups.clear()
+    finally:
+        updater.save_settings(saved)
+        a.set_theme(saved.get('theme', 'Darcula'))
+        a.stop_services()

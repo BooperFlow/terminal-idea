@@ -99,6 +99,10 @@ Ctrl+Alt+L aligns the code; Ctrl+Alt+M turns the selected lines into a procedure
 
 ## Editor
 
+- **View → Open in a New Window…** shows a tool window (Terminal, Claude, Run, Problems, Tests…) in a new terminal window,
+  for another screen: it is drawn live and takes keys and clicks; Ctrl+Q there closes it. The Terminal there is a shell of its own.
+  Inside tmux it opens a new window of tmux; without a graphical session the command to run elsewhere is shown and copied.
+
 - What the mouse is over (menus, buttons, tabs, rows of the project tree and of the tool windows) is highlighted; in a menu the mouse
   chooses the item. Terminals that do not report the moves of the mouse show no highlight.
 - Several carets: Alt+J adds the next occurrence, Alt+Shift+click adds a caret. Alt+drag selects a column.

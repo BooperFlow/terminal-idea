@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+- **Tool windows in windows of their own** (View → Open in a New Window…): the Terminal, Claude, the output of a program, Problems, Tests… in a new terminal window, on another screen if you like. They take keys and clicks and are drawn live; Ctrl+Q there closes that window only. A new window of tmux inside tmux; without a graphical session the IDE shows the command to run in another terminal.
+- Fixed: in Settings and other dialogs, Enter on a choice (theme, language, assistant…) closed the dialog at once. Now Enter keeps the choice and goes to the next field; Ctrl+S or the new **OK** button saves from anywhere.
+- **The mouse in dialogs and windows**: a click chooses a choice or a field, OK and Cancel are buttons; in the commit window a click on the box takes a file in or out and a click on the message goes there; lists with boxes, the changes of a file (hunks), patches and tables of notebooks answer clicks and the wheel. What the mouse is over is lit there too.
+- **Claude Code in full screen** (Alt+Shift+A) now runs in a terminal of the IDE: Alt+Shift+A goes back to the IDE while it goes on, and Alt+Shift+A again comes back to it; when it ends, the IDE is shown again.
+- Fixed: when Claude answered in the chat, the files it writes for itself (its memory in `~/.claude`) were opened in the editor and offered for review. Now they are not; a file outside the project is not opened by itself either (it stays in the review).
+
 ## 2.17.4
 - Fixed: in a remote project copied over ssh, a file saved while a sync was talking to the server could be overwritten by the server's version, or deleted when the server had deleted it. Now your file is kept and the server's version goes next to it (`….from-server`).
 - Fixed: a Jupyter kernel that ended at once and was being started again could be left running after it was stopped.

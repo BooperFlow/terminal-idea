@@ -293,12 +293,14 @@ class HunkPopup(Popup):
             self.top = start
         if start >= self.top + body - 3:
             self.top = max(0, start - 2)
+        self.hits = []
         for r in range(body):
             j = self.top + r
             if j >= len(rows):
                 break
             i, kind, text = rows[j]
             yy = y + 1 + r
+            self.hit(yy, x + 1, x + w - 1, lambda i=i, head=kind == 'H': (setattr(self, 'cur', i), head and self.sel.symmetric_difference_update({i})))
             if kind == 'H':
                 box = '[x]' if i in self.sel else '[ ]'
                 a = t.attr('white', 'popup_sel' if i == self.cur else 'header_bg', 'b')

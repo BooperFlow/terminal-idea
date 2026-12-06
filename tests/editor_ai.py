@@ -692,3 +692,93 @@ def assistant_revert_tests():
         check('revert: what was there is in Local History', any('my important work saved' in t for t in texts), [v['label'] for v in hist])
     finally:
         a.stop_services()
+
+
+def assistant_own_files_tests():
+    """What Claude Code writes for itself (its memory in ~/.claude) is neither opened in the editor nor offered for review;
+    a file outside the project is not opened by itself; one of the project is, as before."""
+    from tidea.claude import ClaudeChat
+    d = Dir()
+    d.write('a.py', b'x = 1\n')
+    home = Dir()
+    memory = home.path('.claude/projects/p/memory/note.md')
+    home.write('.claude/projects/p/memory/note.md', b'- remembered\n')
+    elsewhere = Dir()
+    elsewhere.write('notes.txt', b'n\n')
+    old = os.environ.get('CLAUDE_CONFIG_DIR')
+    os.environ['CLAUDE_CONFIG_DIR'] = home.path('.claude')
+    a = make_app(d.root, ['a.py'])
+    try:
+        ch = ClaudeChat(a)
+        for n, path in enumerate((memory, elsewhere.path('notes.txt'), d.path('a.py'))):
+            ch._event({'type': 'assistant', 'message': {'content': [{'type': 'tool_use', 'id': 't%d' % n, 'name': 'Write',
+                                                                       'input': {'file_path': path}}]}})
+        home.write('.claude/projects/p/memory/note.md', b'- remembered\n- more\n')
+        elsewhere.write('notes.txt', b'changed\n')
+        d.write('a.py', b'x = 2\n')
+        for n in range(3):
+            ch._event({'type': 'user', 'message': {'content': [{'type': 'tool_result', 'tool_use_id': 't%d' % n}]}})
+        a.process_queue()
+        names = [b.path for b in a.buffers]
+        check('assistant: its memory is not opened', memory not in names, names)
+        check('assistant: a file outside the project is not opened by itself', elsewhere.path('notes.txt') not in names, names)
+        check('assistant: a file of the project is, as before', a.buf and a.buf.path == d.path('a.py') and a.buf.lines[0] == 'x = 2', a.buf and a.buf.lines[:1])
+        check('assistant: its memory is not offered for review', memory not in ch.preimages and d.path('a.py') in ch.preimages, list(ch.preimages))
+    finally:
+        if old is None:
+            os.environ.pop('CLAUDE_CONFIG_DIR', None)
+        else:
+            os.environ['CLAUDE_CONFIG_DIR'] = old
+        a.stop_services()
+
+
+def assistant_fullscreen_tests():
+    """The assistant in full screen runs in a terminal of the IDE: Alt+Shift+A goes back to the IDE and again to it."""
+    if os.name == 'nt':
+        print('  skip  the stand-in assistant is a script for Linux and macOS')
+        return
+    import time
+    from tidea.claude import ClaudeChat
+    d = Dir()
+    d.write('a.py', b'x = 1\n')
+    fake = d.path('fake-claude')
+    d.write('fake-claude', ('#!%s\nimport sys\nprint("FAKE ASSISTANT READY", flush=True)\nfor line in sys.stdin:\n'
+                            '    if line.strip() == "bye":\n        break\n    print("GOT " + line.strip(), flush=True)\n' % sys.executable).encode())
+    os.chmod(fake, 0o755)
+    a = make_app(d.root, ['a.py'])
+    keep = ClaudeChat.__dict__['find']                         # a staticmethod: put back as it was
+    ClaudeChat.find = lambda self: fake
+    try:
+        def shown(text, secs=10):
+            end = time.time() + secs
+            while time.time() < end:
+                a.process_queue()
+                if text in screen_text(a):
+                    return True
+                time.sleep(0.05)
+            return False
+        a.handle_key('M-S-a')
+        check('full screen: the assistant is over the whole screen', shown('FAKE ASSISTANT READY') and a.zoomed is not None and
+              'Alt+Shift+A' in screen_text(a).split('\n')[-1], screen_text(a)[-300:])
+        for ch in 'hello':
+            a.handle_key(ch)
+        a.handle_key('Enter')
+        check('full screen: the keys go to it', shown('GOT hello'))
+        a.handle_key('M-S-a')
+        a.draw()
+        check('full screen: Alt+Shift+A goes back to the IDE, it goes on', a.zoomed is None and 'x = 1' in screen_text(a) and
+              a.ai_screens[a.ai_name()].alive, a.status_text)
+        a.handle_key('M-S-a')
+        check('full screen: and again to the same one', shown('GOT hello') and a.zoomed is a.ai_screens[a.ai_name()])
+        for ch in 'bye':
+            a.handle_key(ch)
+        a.handle_key('Enter')
+        end = time.time() + 10
+        while a.zoomed is not None and time.time() < end:
+            a.process_queue()
+            a.draw()
+            time.sleep(0.05)
+        check('full screen: when it ends, the IDE is there again', a.zoomed is None and 'x = 1' in screen_text(a), a.status_text)
+    finally:
+        ClaudeChat.find = keep
+        a.stop_services()
