@@ -7,11 +7,18 @@ import subprocess
 from .textfile import parse
 
 
+# Git runs programs named in the configuration of the repository (core.fsmonitor at every status, filters, hooks…):
+# in a project of someone else that is not trusted it does not run at all, and core.fsmonitor never runs by itself.
+SAFE = ['-c', 'core.fsmonitor=false']
+HELD = 'Git waits until you trust the project (File > Trust This Project…)'
+
+
 class Git:
-    def __init__(self, root):
+    def __init__(self, root, held=False):
         self.root = None
         self.head = None
         self._head_cache = {}
+        self.held = held                    # the project is not trusted: no git command runs
         exe = shutil.which('git')
         self.exe = exe
         if not exe:
@@ -33,12 +40,14 @@ class Git:
         """Like run, but the output stays bytes (contents of files in any encoding)."""
         if not self.exe:
             return 127, b'', 'git is not installed'
+        if self.held:
+            return 1, b'', HELD
         # ssh and gpg must not ask for a password in the middle of the screen: without a terminal they fail or open a window
         place = {'start_new_session': True} if os.name != 'nt' else {}
         place.update({'input': input} if input is not None else {'stdin': subprocess.DEVNULL})
         env = dict({k: v for k, v in os.environ.items() if k != 'GPG_TTY'}, GIT_TERMINAL_PROMPT='0', GIT_PAGER='cat', LC_ALL=os.environ.get('LC_ALL', 'C.UTF-8'), **(env or {}))
         try:
-            r = subprocess.run([self.exe] + args, cwd=cwd or self.root, capture_output=True, timeout=timeout, env=env, **place)
+            r = subprocess.run([self.exe] + SAFE + args, cwd=cwd or self.root, capture_output=True, timeout=timeout, env=env, **place)
         except (OSError, subprocess.TimeoutExpired) as e:
             return 1, b'', str(e)
         return r.returncode, r.stdout, r.stderr.decode('utf-8', 'replace')

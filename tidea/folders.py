@@ -149,7 +149,7 @@ class FoldersMixin:
         if folder:
             fg = gits.get(folder)
             if fg is None:
-                fg = gits[folder] = Git(folder)
+                fg = gits[folder] = Git(folder, held=not self.project.trusted)
             if fg.available and fg.root != (main.root if main else None):
                 want = fg
         if want is not g:
@@ -172,7 +172,7 @@ class FoldersMixin:
         """In a thread: the changes of all folders."""
         gits = self.__dict__.setdefault('folder_gits', {})
         for folder in folders:
-            g = gits.get(folder) or Git(folder)
+            g = gits.get(folder) or Git(folder, held=not self.project.trusted)
             if g.available:
                 g.refresh_head()
                 colours.update(colours_of(g, folder))

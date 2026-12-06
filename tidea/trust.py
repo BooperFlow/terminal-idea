@@ -34,7 +34,21 @@ def starts_by_itself(project):
     if languages.cargo():
         patterns += ('Cargo.toml', '*/Cargo.toml')
     found = [os.path.relpath(f, project.root) for p in patterns for f in glob.glob(os.path.join(glob.escape(project.root), p))]
+    if git_repository(project.root):
+        found.append('.git (its configuration can name programs that Git runs)')
     return found + ['.tidea/project.json: ' + k for k in HELD if project.config.get(k)]
+
+
+def git_repository(root):
+    """True when the folder or one above it is a Git repository (a .git folder, or a .git file of a worktree)."""
+    d = os.path.realpath(root)
+    while True:
+        if os.path.exists(os.path.join(d, '.git')):
+            return True
+        up = os.path.dirname(d)
+        if up == d:
+            return False
+        d = up
 
 
 class Trust(Part):

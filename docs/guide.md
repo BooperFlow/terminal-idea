@@ -43,8 +43,9 @@ Any folder is a project. **File → Open Project…** accepts a typed path (Tab 
 which also works without graphics. The language is detected from the files; change it in **File → Settings…**.
 
 - **File → Clone Repository…** (C on the start screen) gets a project from Git; `owner/name` means GitHub.
-- A new project with build files, Lombok or settings that name programs is opened for viewing first: the IDE asks whether you trust it, because build
-  tools and language servers run code from it. **File → Trust This Project…** does it later.
+- A new project with build files, Lombok, settings that name programs or a Git repository is opened for viewing first: the IDE asks whether
+  you trust it, because build tools, language servers and Git (through the configuration of the repository) run code from it. Until then Git
+  does not run in it. **File → Trust This Project…** does it later. A worktree of a trusted project is trusted.
 - **The project tree** follows the editor (File → Settings… turns that off) and shows the changes of Git in colour. Ctrl+C, Ctrl+X and Ctrl+V copy
   and move files; right click → Move… Packages, imports and includes of Java, Python, JavaScript, TypeScript, C and C++ are corrected.
 - **File → Add Folder to the Window…** shows and searches more folders. A file of another folder is built (Ctrl+F9) and tested in its folder,

@@ -39,7 +39,7 @@ def make_app(root, files=(), services=False, trusted=True):
             from tidea.diffview import LocalHistory
             from tidea.project import CACHE_HOME
             self.history = LocalHistory(CACHE_HOME)
-            self.git = Git(self.project.root)
+            self.git = Git(self.project.root, held=not self.project.trusted)
             self.vcs_stamp = 0
         ActionsMixin.start_services = start
     try:

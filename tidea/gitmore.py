@@ -5,6 +5,7 @@ import re
 from .util import shorten_home
 from .widgets import ConfirmDialog, Field, InputDialog, ListItem, ListPopup, TextViewer
 from .hooks import Part
+from .git import SAFE
 
 
 def worktrees(g):
@@ -19,6 +20,13 @@ def worktrees(g):
 
 class GitTools(Part):
     """Worktrees and bisect. An object of its own: app.gitmore."""
+    def open_worktree(self, path):
+        """A worktree is the repository of this project: trusted as much as this project is."""
+        if self.app.project and self.app.project.trusted:
+            from .trust import set_trust
+            set_trust(path, True)
+        self.app.open_project(path)
+
     def git_worktrees(self):
         g = self.app.git_ok()
         if not g:
@@ -38,7 +46,7 @@ class GitTools(Part):
             if not acts:
                 self.app.status('This folder is open already')
                 return
-            self.app.popups.append(ListPopup(branch, acts, lambda a: self.app.open_project(path) if a.value == 'open' else self.remove_worktree(g, path), filterable=False, width=60))
+            self.app.popups.append(ListPopup(branch, acts, lambda a: self.open_worktree(path) if a.value == 'open' else self.remove_worktree(g, path), filterable=False, width=60))
         self.app.popups.append(ListPopup('Worktrees', items, pick, width=90))
 
     def new_worktree(self, g):
@@ -54,7 +62,7 @@ class GitTools(Part):
             rc, out, err = g.run(['worktree', 'add'] + ([path, branch] if known else ['-b', branch, path]), timeout=300)
             if rc != 0:
                 return (err or out).strip().splitlines()[-1][-200:]
-            self.app.popups.append(ConfirmDialog('Worktree', 'The branch %s is in %s' % (branch, shorten_home(path)), [('Open It', lambda: self.app.open_project(path)), ('Stay Here', None)]))
+            self.app.popups.append(ConfirmDialog('Worktree', 'The branch %s is in %s' % (branch, shorten_home(path)), [('Open It', lambda: self.open_worktree(path)), ('Stay Here', None)]))
             return None
         self.app.popups.append(InputDialog('New Worktree', [Field('Branch (a new name makes a new branch):', ''), Field('Folder (empty = next to this project):', '', path=True)], ok, width=72))
 
@@ -111,7 +119,7 @@ class GitTools(Part):
         self.app.build_tool_view = True
         self.app.show_bottom('Build', focus=False)
         self.app.status('Looking for the commit…')
-        self.app.stream_commands('git bisect run', [[g.exe, 'bisect', 'run', 'sh', '-c', command]], g.root, lambda rc, out, ms: self.bisect_done(g, (rc, out, out)), here=True)
+        self.app.stream_commands('git bisect run', [[g.exe] + SAFE + ['bisect', 'run', 'sh', '-c', command]], g.root, lambda rc, out, ms: self.bisect_done(g, (rc, out, out)), here=True)
 
     def bisect_done(self, g, result):
         """After every step: the next question, or the answer."""
