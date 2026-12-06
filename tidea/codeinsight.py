@@ -186,12 +186,30 @@ class Intel:
         self.jdk_set = set()
         self.packages = set()
         self.loaded = False
+        self.loading = False        # the classes of the JDK are being read (Java is started only for Java and Kotlin)
         self.members_cache = {}
         self.lock = threading.Lock()
         self._lazy = {}
         self.jedi_lock = threading.Lock()
 
     def start(self):
+        """The classes of the JDK are read when the project has Java or Kotlin: a project of other languages starts no Java."""
+        threading.Thread(target=lambda: self.wanted() and self.need(), daemon=True).start()
+
+    def wanted(self):
+        p = self.app.project
+        if not p:
+            return False
+        if p.config.get('lang') in ('java', 'kotlin') or any(b.lang in ('java', 'kotlin') for b in list(self.app.buffers)):
+            return True
+        return bool(p.java_files())
+
+    def need(self):
+        """Read the classes of the JDK now (a Java or Kotlin file was opened), once."""
+        if self.loaded or self.loading:
+            return
+        self.loading = True
+        self.app.wake()
         threading.Thread(target=self._load, daemon=True).start()
 
     def _load(self):
@@ -215,6 +233,9 @@ class Intel:
             self.app.wake()
         except Exception as e:  # noqa: BLE001
             self.app.post(lambda e=e: self.app.status('JDK index unavailable: %s' % e, error=True))
+        finally:
+            self.loading = False
+            self.app.wake()
 
     def close(self):
         self.helper.close()

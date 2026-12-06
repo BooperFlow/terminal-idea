@@ -349,16 +349,25 @@ class ListPopup(Popup):
 
 
 class Field:
-    def __init__(self, label, value='', choices=None, path=False, secret=False):
+    def __init__(self, label, value='', choices=None, path=False, secret=False, key=None, chosen=None):
         self.label = label
         self.edit = LineEdit(value, select_all=True)
         self.choices = choices
-        self.choice = 0
+        self.choice = choices.index(chosen) if choices and chosen in choices else 0
         self.path = path
+        self.key = key              # the name of the value in a dialog of named fields (see named())
 
     @property
     def value(self):
         return self.choices[self.choice] if self.choices else self.edit.text
+
+
+def named(fields, vals):
+    """{key: value} of the fields of a dialog, from the values its on_ok gets: no field is found by its place."""
+    keys = [f.key for f in fields]
+    if None in keys or len(set(keys)) != len(keys):
+        raise ValueError('every field needs a key of its own')
+    return dict(zip(keys, vals))
 
 
 class InputDialog(Popup):

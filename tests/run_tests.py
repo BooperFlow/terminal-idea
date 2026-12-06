@@ -1060,7 +1060,8 @@ def main():
     shutil.rmtree(tmp, ignore_errors=True)
 
     print('Editor (tests/editor_tests.py)', flush=True)
-    r = subprocess.run([sys.executable, '-u', '-X', 'faulthandler', os.path.join(ROOT, 'tests', 'editor_tests.py')])     # its own process: own settings folder
+    jobs = os.environ.get('TIDEA_TEST_JOBS') or str(max(1, min(3, os.cpu_count() or 1)))     # groups at once, each its own settings folder
+    r = subprocess.run([sys.executable, '-u', '-X', 'faulthandler', os.path.join(ROOT, 'tests', 'editor_tests.py'), '--jobs', jobs])
     check('editor tests', r.returncode == 0, 'exit code %s' % r.returncode)
     print('Every menu command (tests/menu_tests.py)', flush=True)
     r = subprocess.run([sys.executable, os.path.join(ROOT, 'tests', 'menu_tests.py')])

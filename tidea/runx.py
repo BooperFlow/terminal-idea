@@ -125,8 +125,7 @@ class RunMixin:
                   Field('VM options:' if java else 'Interpreter / runtime options:', rc.get('vm', '')),
                   Field('Environment variables (NAME=value; …):', rc.get('env', '')),
                   Field('Working directory (empty = default):', rc.get('cwd', ''), path=True),
-                  Field('Before launch:', choices=['Build', 'Nothing'])]
-        fields[6].choice = 1 if rc.get('build') == 'no' else 0
+                  Field('Before launch:', choices=['Build', 'Nothing'], chosen='Nothing' if rc.get('build') == 'no' else 'Build')]
 
         def ok(vals):
             name, target, args, vm, env, cwd, before = [v.strip() if isinstance(v, str) else v for v in vals]
@@ -219,10 +218,8 @@ class RunMixin:
         fields = [Field('Condition (suspend only when true; empty = always):', cur),
                   Field('Pass count (suspend on the N-th hit; empty = every hit):', str(props.get('pass', '') or '')),
                   Field('Log expression (evaluated and printed on every hit):', props.get('log', '')),
-                  Field('Suspend the program:', choices=['yes', 'no (only log)']),
-                  Field('Enabled:', choices=['yes', 'no'])]
-        fields[3].choice = 0 if props.get('suspend', True) else 1
-        fields[4].choice = 0 if props.get('enabled', True) else 1
+                  Field('Suspend the program:', choices=['yes', 'no (only log)'], chosen='yes' if props.get('suspend', True) else 'no (only log)'),
+                  Field('Enabled:', choices=['yes', 'no'], chosen='yes' if props.get('enabled', True) else 'no')]
 
         def ok(vals):
             cond, passc, log, susp, en = [v.strip() for v in vals]

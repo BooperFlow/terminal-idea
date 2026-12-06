@@ -1,5 +1,6 @@
 """AI assistants (Claude Code, OpenCode) in the IDE: chat windows, edits and their review."""
 import os
+import re
 import shlex
 import subprocess
 
@@ -13,10 +14,17 @@ AI_TABS = assistants.NAMES          # the tool windows of all assistants (see as
 
 
 def ai_text(text, name):
-    """The interface texts are written for Claude; the same text for another assistant."""
-    if name == 'Claude' or text in AI_TABS:
+    """The interface texts are written for Claude; the same text for another assistant. Whole words only
+    (ClaudeChat stays), and "a Claude Code" gets the article of the new name (an OpenCode, a Gemini)."""
+    if name == 'Claude' or not text or text in AI_TABS:
         return text
-    return text.replace('a Claude Code', 'an ' + name).replace('Claude Code', name).replace('Claude', name).replace('`claude`', '`%s`' % name.lower())
+
+    def article(m):
+        a = 'an' if name[:1].lower() in 'aeiou' else 'a'
+        return (a.capitalize() if m.group(1) == 'A' else a) + ' ' + name
+    text = re.sub(r'\b(a|A) Claude Code\b', article, text)
+    text = re.sub(r'\bClaude(?: Code)?\b', lambda m: name, text)
+    return text.replace('`claude`', '`%s`' % name.lower())
 
 
 class AssistantMixin:

@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+- **Signed updates**: the AppImage and Windows install an update only when its checksums and version carry the signature of the Terminal IDEA key (the key of the APT repository); a release made by someone else, or an old one under a new name, is not installed.
+- A project without Java or Kotlin starts no Java (about 180 MB less memory); the first Java or Kotlin file starts it.
+- The texts of the AI functions name the assistant you use (Gemini, Aider…) correctly, with the right article, and in Russian too.
+- Fixed: the Russian interface showed English texts for the assistants of `assistants.json`.
+- For developers: the editor tests run in groups at once (about half the time); `packaging/release.py` tags a release only after CI has passed on main, and CI publishes nothing else; functions of the IDE may not grow past 120 lines.
+
 ## 2.16.1
 - Fixed, on Python 3.8 to 3.10: new code in a running Python program (Ctrl+F9) missed the methods of classes; debugging a notebook cell failed; a child Python program under the debugger had a wrong name.
 - Fixed: Java did not compile with JDK 17.

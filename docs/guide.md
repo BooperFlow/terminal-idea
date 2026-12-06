@@ -34,7 +34,8 @@ the application is not signed by Apple. It needs JDK 17 or newer (`brew install 
 **From the sources.** Python 3.8+ and JDK 17+: `python3 -m tidea`.
 
 **Updates.** The AppImage and the Windows version look for new releases once a day. **Help → Updates: …** chooses between asking, installing
-automatically and not checking.
+automatically and not checking. An update is installed only when its checksums and its version are signed with the key of Terminal IDEA
+(the key of the APT repository, `packaging/apt/terminal-idea-archive-keyring.asc`).
 
 ## Projects
 

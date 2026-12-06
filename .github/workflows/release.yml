@@ -93,6 +93,29 @@ jobs:
           name: deb
           path: dist/*.deb
 
+  main-passed:
+    name: The commit of the tag passed CI on main
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+    steps:
+      - name: Wait for the run of this commit on main (packaging/release.py tags only after it)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for i in $(seq 1 120); do
+            r=$(gh run list -R "$GITHUB_REPOSITORY" --workflow release.yml --branch main --event push --commit "$GITHUB_SHA" \
+                --json status,conclusion --jq 'if length == 0 then "none" else .[0] | "\(.status) \(.conclusion)" end')
+            case "$r" in
+              "completed success") echo "CI passed on main for $GITHUB_SHA"; exit 0 ;;
+              completed*) echo "::error::CI on main for this commit: $r: no release"; exit 1 ;;
+              none) echo "::error::this commit was never pushed to main: no release"; exit 1 ;;
+            esac
+            sleep 30
+          done
+          echo "::error::CI on main did not end within an hour"; exit 1
+
   python38:
     name: Python 3.8, the oldest the IDE runs on
     runs-on: ubuntu-latest
@@ -213,7 +236,7 @@ jobs:
           path: |
             ~/.m2/repository
             ~/.gradle/caches/modules-2
-          key: libraries-${{ hashFiles('tests/editor_tests.py') }}
+          key: libraries-${{ hashFiles('tests/editor_*.py', 'tests/common.py') }}
           restore-keys: libraries-
       - name: Debuggers may attach to running programs; rr may record them
         run: |
@@ -371,7 +394,7 @@ jobs:
   publish:
     name: GitHub release + APT repository
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [deb, python38, appimage, windows, languages]   # macOS is tested on every push; hosted macOS runners are sometimes unavailable
+    needs: [main-passed, deb, python38, appimage, windows, languages]   # macOS is tested on every push; hosted macOS runners are sometimes unavailable
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -401,6 +424,11 @@ jobs:
           mv terminal-idea_*_all.deb terminal-idea_all.deb   # one stable name (releases/latest/download/); the APT repo is built already
           files="terminal-idea_all.deb $(ls *.AppImage) TerminalIDEA-Setup-x64.exe TerminalIDEA-windows-x64.zip"
           sha256sum $files > SHA256SUMS
+          # what the IDE updates itself from: the checksums and the version, signed with the key of the APT repository
+          { echo "# version ${GITHUB_REF_NAME#v}"; sha256sum $files; } > UPDATES.sha256
+          gpg --batch --yes --detach-sign -o UPDATES.sha256.sig UPDATES.sha256
+          python3 -c "import sys; sys.path.insert(0, '..'); from tidea.signature import verify; verify(open('UPDATES.sha256', 'rb').read(), open('UPDATES.sha256.sig', 'rb').read())"   # the IDE takes it
+          files="$files UPDATES.sha256 UPDATES.sha256.sig"
           # notes: only this version's changes (first section of CHANGELOG.md) + how to install
           { echo "## What's new"; awk '/^## /{n++} n==1' ../CHANGELOG.md | tail -n +2; echo; cat ../packaging/RELEASE_NOTES.md; } > notes.md
           if gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then   # re-run: just refresh the assets

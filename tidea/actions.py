@@ -13,7 +13,7 @@ from .javatools import Analyzer, Builder, java_bin
 from .project import Project, add_recent_project, create_project, recent_projects
 from .trust import set_trust
 from .util import rel, shorten_home
-from .widgets import ConfirmDialog, Field, FileBrowser, InputDialog, ListItem, ListPopup, MenuPopup, TextViewer
+from .widgets import ConfirmDialog, Field, FileBrowser, InputDialog, ListItem, ListPopup, MenuPopup, TextViewer, named
 from .editing import EditingMixin
 from .panels import PanelsMixin
 from .fixes import FixesMixin
@@ -153,52 +153,51 @@ class ActionsMixin(EditingMixin, PanelsMixin, FixesMixin, RunningMixin, VcsMixin
         cstds, cxxstds = ['c17', 'c11', 'c99', 'c23', 'gnu17'], ['c++20', 'c++17', 'c++23', 'c++14', 'gnu++20']
         modes = ['ask', 'auto', 'off']
         st = updater.settings()
-        fields = [Field('Project language:', choices=langs), Field('C standard:', choices=cstds),
-                  Field('C++ standard:', choices=cxxstds),
-                  Field('Python interpreter (empty = system python3):', cfg.get('python', '')),
-                  Field('Extra C/C++ compiler flags:', cfg.get('cflags', '')),
-                  Field('Java preview features (--enable-preview):', choices=['on', 'off']),
-                  Field('Updates:', choices=['ask before installing', 'install automatically', 'do not check']),
-                  Field('Theme:', choices=list(THEMES)),
-                  Field('Interface language:', choices=['auto (system)', 'English', 'Русский']),
-                  Field(self.ai('Claude completions while typing (gray text, Tab accepts; uses your Claude plan):'), choices=['off', 'on']),
-                  Field('Editor tab limit (older unmodified tabs close):', choices=['20', '10', '30', 'unlimited']),
-                  Field('AI assistant:', choices=[label for label, _ in assistants.choices()]),
-                  Field('The project tree follows the editor:', choices=['on', 'off']),
-                  Field(self.ai('Claude reviews the changes before a commit (marks possible bugs):'), choices=['off', 'on'])]
-        fields[12].choice = 0 if st.get('tree_follow', True) else 1
-        fields[13].choice = 1 if st.get('ai_review_commit') else 0
         values = [v for _, v in assistants.choices()]
-        fields[11].choice = values.index(st['assistant']) if st.get('assistant') in values else (len(values) - 1 if st.get('assistant') == 'all' else 0)
-        fields[9].choice = 1 if st.get('claude_completions') else 0
-        fields[10].choice = {20: 0, 10: 1, 30: 2, 0: 3}.get(st.get('tab_limit', 20), 0)
-        fields[8].choice = {'en': 1, 'ru': 2}.get(st.get('ui_lang', 'auto'), 0)
-        fields[7].choice = list(THEMES).index(st.get('theme', 'Darcula')) if st.get('theme', 'Darcula') in THEMES else 0
-        fields[0].choice = langs.index(cur_lang)
-        fields[1].choice = cstds.index(cfg['cstd']) if cfg.get('cstd') in cstds else 0
-        fields[2].choice = cxxstds.index(cfg['cxxstd']) if cfg.get('cxxstd') in cxxstds else 0
-        fields[5].choice = 0 if p.preview else 1
-        fields[6].choice = modes.index(st['update_mode'])
+        labels = [label for label, _ in assistants.choices()]
+        cur_ai = st.get('assistant')
+        ai_label = labels[values.index(cur_ai)] if cur_ai in values else (labels[-1] if cur_ai == 'all' else labels[0])
+        updates = ['ask before installing', 'install automatically', 'do not check']
+        tabs_label = {20: '20', 10: '10', 30: '30', 0: 'unlimited'}.get(st.get('tab_limit', 20), '20')
+        fields = [Field('Project language:', choices=langs, key='lang', chosen=cur_lang),
+                  Field('C standard:', choices=cstds, key='cstd', chosen=cfg.get('cstd')),
+                  Field('C++ standard:', choices=cxxstds, key='cxxstd', chosen=cfg.get('cxxstd')),
+                  Field('Python interpreter (empty = system python3):', cfg.get('python', ''), key='python'),
+                  Field('Extra C/C++ compiler flags:', cfg.get('cflags', ''), key='cflags'),
+                  Field('Java preview features (--enable-preview):', choices=['on', 'off'], key='preview', chosen='on' if p.preview else 'off'),
+                  Field('Updates:', choices=updates, key='updates', chosen=updates[modes.index(st['update_mode'])]),
+                  Field('Theme:', choices=list(THEMES), key='theme', chosen=st.get('theme', 'Darcula')),
+                  Field('Interface language:', choices=['auto (system)', 'English', 'Русский'], key='ui',
+                        chosen={'en': 'English', 'ru': 'Русский'}.get(st.get('ui_lang', 'auto'))),
+                  Field(self.ai('Claude completions while typing (gray text, Tab accepts; uses your Claude plan):'), choices=['off', 'on'],
+                        key='ghost', chosen='on' if st.get('claude_completions') else 'off'),
+                  Field('Editor tab limit (older unmodified tabs close):', choices=['20', '10', '30', 'unlimited'], key='tabs', chosen=tabs_label),
+                  Field('AI assistant:', choices=labels, key='assistant', chosen=ai_label),
+                  Field('The project tree follows the editor:', choices=['on', 'off'], key='follow',
+                        chosen='on' if st.get('tree_follow', True) else 'off'),
+                  Field(self.ai('Claude reviews the changes before a commit (marks possible bugs):'), choices=['off', 'on'], key='review',
+                        chosen='on' if st.get('ai_review_commit') else 'off')]
 
         def ok(vals):
-            lang, cstd, cxxstd, py, cflags, preview, upd, theme, ui, ghost, tabs, assistant, follow, review = vals
+            v = named(fields, vals)
+            lang, py, theme, ui, tabs = v['lang'], v['python'], v['theme'], v['ui'], v['tabs']
             if py.strip() and not os.path.isfile(os.path.expanduser(py.strip())):
                 return 'Python interpreter not found: %s' % py
             old = (cfg.get('lang'), cfg.get('preview', True))
             cfg['lang'] = self.LANG_KEYS[lang]
-            cfg['cstd'], cfg['cxxstd'] = cstd, cxxstd
+            cfg['cstd'], cfg['cxxstd'] = v['cstd'], v['cxxstd']
             cfg['python'] = os.path.expanduser(py.strip())
-            cfg['cflags'] = cflags.strip()
-            cfg['preview'] = preview == 'on'
+            cfg['cflags'] = v['cflags'].strip()
+            cfg['preview'] = v['preview'] == 'on'
             p.save_config()
             set_python(cfg['python'])
             s2 = updater.settings()
-            s2['update_mode'] = modes[['ask before installing', 'install automatically', 'do not check'].index(upd)]
+            s2['update_mode'] = modes[updates.index(v['updates'])]
             s2['theme'] = theme
-            s2['claude_completions'] = ghost == 'on'
-            s2['assistant'] = dict(assistants.choices())[assistant]
-            s2['tree_follow'] = follow == 'on'
-            s2['ai_review_commit'] = review == 'on'
+            s2['claude_completions'] = v['ghost'] == 'on'
+            s2['assistant'] = dict(assistants.choices())[v['assistant']]
+            s2['tree_follow'] = v['follow'] == 'on'
+            s2['ai_review_commit'] = v['review'] == 'on'
             s2['tab_limit'] = 0 if tabs == 'unlimited' else int(tabs)
             updater.save_settings(s2)
             from .i18n import set_lang
@@ -555,6 +554,8 @@ class ActionsMixin(EditingMixin, PanelsMixin, FixesMixin, RunningMixin, VcsMixin
         b.line_shift_hook = lambda row, delta, b=b: (self.shift_overlays(b, row, delta), self.shift_breakpoints(b.path, row, delta),
                                                      editorx.shift_folds(b, row, delta),
                                                      self.shift_bookmarks(b.path, row, delta) if hasattr(self, 'shift_bookmarks') else None)
+        if b.lang in ('java', 'kotlin') and getattr(self, 'intel', None):
+            self.intel.need()                       # Java starts with the first Java or Kotlin file, not with every project
         return b
 
     def open_file(self, path, row=None, col=None, focus=True, push=True):

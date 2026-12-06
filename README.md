@@ -219,5 +219,7 @@ Each item is in the menus (F10) and described in the [guide](docs/guide.md).
 
 ## Development
 
-Python 3.8+ without third-party packages. Run from the sources with `python3 -m tidea`, test with `python3 tests/run_tests.py`,
+Python 3.8+ without third-party packages. Run from the sources with `python3 -m tidea`, test with `python3 tests/run_tests.py`
+(the editor tests alone: `python3 tests/editor_tests.py --jobs 3`; static checks: `python3 tests/lint.py`),
 redraw the pictures on this page with `python3 packaging/screenshots.py`.
+Release with `python3 packaging/release.py X.Y.Z`: it pushes the version to main, waits for CI there and only then tags it.

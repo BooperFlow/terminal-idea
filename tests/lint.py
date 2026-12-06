@@ -1,4 +1,4 @@
-"""Static checks: pyflakes (a line with "# noqa" is left alone), and code that Python 3.8 cannot run.
+"""Static checks: pyflakes (a line with "# noqa" is left alone), code that Python 3.8 cannot run, and functions that grow too long.
 
 python3 tests/lint.py; exit code 1 when something is found. Without pyflakes only the Python 3.8 checks run.
 """
@@ -22,6 +22,12 @@ METHODS = {'removeprefix': '3.9', 'removesuffix': '3.9', 'is_relative_to': '3.9'
 MODULES = {'zoneinfo': '3.9', 'graphlib': '3.9', 'tomllib': '3.11'}
 KEYWORDS = {('subprocess', 'process_group'): '3.11'}
 GENERIC = {'list', 'dict', 'tuple', 'set', 'frozenset', 'type'}
+
+# A function of the IDE has at most LONG lines. Those that were longer when the rule came may not grow: split them, then
+# lower or remove their number here.
+LONG = 120
+LONGER = {'tidea/app.py:App.draw_text_line': 156, 'tidea/highlight.py:tokenize_rust': 150, 'tidea/javaparse.py:parse': 199,
+          'tidea/refactor.py:extract_method': 173, 'tidea/terminal.py:TermEmu._csi': 131}
 
 
 def files():
@@ -90,6 +96,24 @@ def py38(path, src):
     return found
 
 
+def long_functions(rel, tree):
+    """[(line, message)] of the functions that are longer than they may be."""
+    found = []
+
+    def walk(node, prefix):
+        for n in ast.iter_child_nodes(node):
+            if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                name = '%s:%s%s' % (rel.replace(os.sep, '/'), prefix, n.name)
+                size, allowed = n.end_lineno - n.lineno + 1, LONGER.get(name, LONG)
+                if size > allowed:
+                    found.append((n.lineno, '%s has %d lines, more than %d: split it' % (n.name, size, allowed)))
+                walk(n, prefix + n.name + '.')
+            elif isinstance(n, ast.ClassDef):
+                walk(n, prefix + n.name + '.')
+    walk(tree, '')
+    return found
+
+
 def pyflakes_messages(path, src):
     try:
         from pyflakes import api, reporter
@@ -122,6 +146,8 @@ def main():
         rel = os.path.relpath(path, ROOT)
         if rel.startswith('tidea' + os.sep) or rel.startswith('bin' + os.sep):     # what the IDE runs (tests may use newer Python)
             problems += ['%s:%d: %s' % (rel, n, m) for n, m in py38(path, src) if not noqa(lines, n)]
+            if rel.startswith('tidea' + os.sep):
+                problems += ['%s:%d: %s' % (rel, n, m) for n, m in long_functions(rel, ast.parse(src))]
         got = pyflakes_messages(path, src)
         if got is None:
             flakes = False
