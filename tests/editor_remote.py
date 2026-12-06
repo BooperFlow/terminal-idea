@@ -1099,12 +1099,20 @@ def views_fallback_tests():
     a = make_app(d.root, ['a.py'])
     keep = views.new_window
     views.new_window = lambda argv, title, env=None: None
+    import tidea.session as session
+    keep_self = session.self_command
+    session.self_command = lambda: ['/a/very/long/path/of/the/python/of/this/machine/' + 'x' * 120 + '/python3', '-m', 'tidea']
     try:
         a.views.open('Problems')
         text = screen_text(a)
         clip = a.clipboard.get()[0]
         check('views: without a window the command is shown', '--view' in text and 'clipboard' in text, text[-400:])
         check('views: and copied', '--view' in clip and a.views.address in clip, clip)
+        pop = a.popups[-1]
+        shown = [l for l in pop.lines if l.strip() and not l.startswith(('No window', 'Run this'))]
+        check('views: a long command is shown whole, in lines', ''.join(shown).replace(' ', '') == clip.replace(' ', '') and all(len(l) <= 80 for l in shown) and
+              all(l in text for l in shown), (shown, text[-600:]))
     finally:
         views.new_window = keep
+        session.self_command = keep_self
         a.stop_services()

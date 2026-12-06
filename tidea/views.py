@@ -200,9 +200,12 @@ class Views(Part):
             if env.get('PYTHONPATH'):
                 cmd = 'PYTHONPATH=%s %s' % (shlex.quote(env['PYTHONPATH']), cmd)
             self.app.clipboard.set(cmd)
+            import textwrap
+            width = max(30, min(80, self.app.W - 12))        # a long path of Python: the whole command, in lines
             self.app.popups.append(TextViewer('%s in a window of its own' % tab, [
                 'No window can be opened here (no graphical session, not in tmux).',
-                'Run this in another terminal (it is in the clipboard):', '', cmd]))
+                'Run this in another terminal (it is in the clipboard):', ''] +
+                textwrap.wrap(cmd, width, break_long_words=True, break_on_hyphens=False)))
 
     def choose(self):
         """View > Open in a New Window…: which tool window."""
