@@ -339,6 +339,17 @@ GUESTS_TYPE = re.compile(rb'\x1b\]777;tidea-guests-type;([01])\x07')
 MARK = b'\x1b]777;'
 
 
+def log(*what):
+    """TIDEA_SESSION_LOG=file: what the session and its IDE say to each other, for finding what goes wrong."""
+    path = os.environ.get('TIDEA_SESSION_LOG')
+    if path:
+        try:
+            with open(path, 'a', encoding='utf-8') as f:
+                f.write('%.3f %d %s\n' % (time.time(), os.getpid(), ' '.join(str(w) for w in what)))
+        except OSError:
+            pass
+
+
 def split_mark(data):
     """(what can be handled now, what waits): a mark of the IDE (detach, guests, share) cut in two by a read waits for its
     end, or it would be neither seen nor kept from the terminals. Ordinary escape codes go on at once."""
@@ -399,12 +410,19 @@ class Hub:
             self.write_state()
 
     def output(self, data):
+        if b'777' in self.held + data:
+            whole = self.held + data
+            log('hub: output with a mark', [whole[max(0, i - 4):i + 60] for i in [m.start() for m in re.finditer(rb'\x1b\]777', whole)]],
+                'held before:', self.held[:40], 'size:', len(data))
         data, self.held = split_mark(self.held + data)
+        if self.held:
+            log('hub: holds', self.held[:80])
         detach = DETACH in data
         if detach:
             data = data.replace(DETACH, b'')
         for m in GUESTS_TYPE.finditer(data):
             self.guests_type = m.group(1) == b'1'
+            log('hub: guests type', self.guests_type)
             self.write_state()
         data = GUESTS_TYPE.sub(b'', data)
         for m in SHARE.finditer(data):
@@ -540,8 +558,9 @@ class Hub:
             with open(tmp, 'w', encoding='utf-8') as f:
                 json.dump(state, f)
             os.replace(tmp, self.sock_path[:-5] + '.guests')
-        except OSError:
-            pass
+            log('hub: state', state, self.sock_path[:-5] + '.guests')
+        except OSError as e:
+            log('hub: state not written', e)
 
     def close(self):
         for c in list(self.clients):
@@ -824,6 +843,7 @@ class SessionPart(Part):
     def toggle_guests_type(self):
         st = self.guests_state() or {}
         on = not st.get('typing')
+        log('ide: guests type', on, 'state read:', st, os.environ.get('TIDEA_SESSION'))
         self.app.term.write('\x1b]777;tidea-guests-type;%d\x07' % int(on))
         self.app.status('Guests may type now' if on else 'Guests only watch')
 

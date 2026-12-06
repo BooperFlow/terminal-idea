@@ -686,10 +686,18 @@ def session_guest_tests():
     d.write('a.py', b'x = 1\n')
     trust.set_trust(d.root, True)
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    env = dict(os.environ, SSH_CONNECTION='10.0.0.1 5000 10.0.0.2 22', TERM='xterm-256color', PYTHONPATH=root)
+    slog = os.path.join(HOME, 'session-guests.log')
+    env = dict(os.environ, SSH_CONNECTION='10.0.0.1 5000 10.0.0.2 22', TERM='xterm-256color', PYTHONPATH=root, TIDEA_SESSION_LOG=slog)
     env.pop('TIDEA_SESSION', None)
     py = sys.executable
     owner = guest = other = None
+
+    def session_log():
+        try:
+            with open(slog, encoding='utf-8') as f:
+                return f.read()[-3000:]
+        except OSError as e:
+            return str(e)
     try:
         owner = PtyClient([py, '-m', 'tidea', d.path('a.py')], env)
         check('guests: the owner runs the IDE', owner.wait_for('Edit'))
@@ -721,7 +729,7 @@ def session_guest_tests():
             owner.send(b'\x1b')                      # close what is open, if anything
             owner.pump(0.5)
         check('guests: the owner\'s menu offers it', offered)
-        check('guests: the session lets them type', typing())
+        check('guests: the session lets them type', typing(), session_log())
         guest.clear()
         owner.clear()
         guest.send(b'WWW\x13')                      # typed and saved (Ctrl+S): the file says it, whatever frames drew it
