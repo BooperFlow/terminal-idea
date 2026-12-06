@@ -947,21 +947,57 @@ def remote_copy_tests():
 
 
 def session_mark_tests():
-    """A mark of the IDE (guests may type, detach) cut in two by a read is still seen, and none of it reaches the terminals."""
+    """A mark of the IDE (guests may type, detach) cut in two by a read is still seen, and none of it reaches the terminals;
+    a mark without the key of the session (a program's output) does nothing."""
     from tidea import session
-    full = b'frame\x1b[31m\x1b]777;tidea-guests-type;1\x07rest'
+
+    def hub():
+        h = session.Hub.__new__(session.Hub)
+        h.held, h.guests_type, h.sent, h.key = b'', False, [], b'0123abcd'
+        h.write_state = lambda: None
+        h.owner = lambda: None
+        h.send = lambda c, data: h.sent.append(data)
+        h.clients = {'t': {'role': 'owner'}}
+        h.opened = []
+        h.open_share = h.opened.append
+        return h
+    full = b'frame\x1b[31m\x1b]777;tidea-guests-type;0123abcd;1\x07rest'
     for cut in range(len(full) + 1):
-        hub = session.Hub.__new__(session.Hub)
-        hub.held, hub.guests_type, hub.clients, hub.sent = b'', False, {}, []
-        hub.write_state = lambda: None
-        hub.owner = lambda: None
-        hub.send = lambda c, data: hub.sent.append(data)
-        hub.clients = {'t': {'role': 'owner'}}
-        hub.output(full[:cut])
-        hub.output(full[cut:])
-        shown = b''.join(hub.sent)
-        if not hub.guests_type or b'777' in shown or shown != b'frame\x1b[31mrest':
-            check('session: a mark cut at %d is seen and not shown' % cut, False, (hub.guests_type, shown))
+        h = hub()
+        h.output(full[:cut])
+        h.output(full[cut:])
+        shown = b''.join(h.sent)
+        if not h.guests_type or b'777' in shown or shown != b'frame\x1b[31mrest':
+            check('session: a mark cut at %d is seen and not shown' % cut, False, (h.guests_type, shown))
             break
     else:
         check('session: a mark cut anywhere by a read is seen and not shown', True)
+    h = hub()
+    h.output(b'remote: hi\x1b]777;tidea-guests-type;1\x07\x1b]777;tidea-share;nobody\x07\x1b]777;tidea-guests-type;ffff;1\x07'
+             b'\x1b]777;tidea-share;ffff;nobody\x07done')
+    check('session: marks without the key of the session do nothing', not h.guests_type and not h.opened, (h.guests_type, h.opened))
+    check('session: and the ones like ours are not shown', b''.join(h.sent).count(b'777') == 2 and b'tidea-guests-type;ffff' not in b''.join(h.sent),
+          b''.join(h.sent))
+    old = session.KEY
+    session.KEY = '0123abcd'
+    try:
+        h = hub()
+        h.output(session.mark('share', 'ann').encode())
+        check('session: the marks the IDE makes are taken', h.opened == ['ann'], h.opened)
+    finally:
+        session.KEY = old
+
+
+def terminal_flood_tests():
+    """Escape codes with huge numbers (from cat of a file, say) neither eat the memory nor stop the terminal."""
+    import time
+    from tidea.terminal import TermEmu
+    t = TermEmu(24, 80)
+    t0 = time.time()
+    for code in ('\x1b[2000000000@', '\x1b[999999999999X', '\x1b[99999999S', '\x1b[99999999T', '\x1b[99999999L', '\x1b[99999999b',
+                 '\x1b[99999999;99999999H', '\x1b[99999999P', '\x1b[' + '9' * 5000 + 'm'):
+        t.feed('ab' + code + 'cd')
+    longest = max(len(l) for l in t.lines)
+    check('terminal: huge numbers in escape codes do no harm', time.time() - t0 < 2 and longest <= 80, (round(time.time() - t0, 2), longest))
+    t.feed('\x1b[2;3Hxy')
+    check('terminal: and it goes on as before', t.row == 1 and t.col == 4, (t.row, t.col))

@@ -304,7 +304,7 @@ class TermEmu:
         params = ''.join(ch for ch in params if ch.isdigit() or ch in ';:')
         nums = []
         for p in params.replace(':', ';').split(';') if params else []:
-            nums.append(int(p) if p.isdigit() else None)
+            nums.append((min(int(p), 65535) if len(p) < 6 else 65535) if p.isdigit() else None)    # a program's output decides them
         n1 = nums[0] if nums and nums[0] else 1
         if private == '?':
             if final in 'hl':
@@ -394,7 +394,7 @@ class TermEmu:
             while len(line) < self.col:
                 line.append((' ', None))
             self._split_wide(line, self.col, self.col)
-            line[self.col:self.col] = [(' ', None)] * n1
+            line[self.col:self.col] = [(' ', None)] * min(n1, self.cols)     # what goes past the screen is cut off anyway
             self._split_wide(line, self.cols, self.cols)
             del line[self.cols:]
         elif final == 'X':
