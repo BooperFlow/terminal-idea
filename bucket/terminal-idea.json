@@ -1,10 +1,10 @@
 {
-    "version": "2.17.0",
+    "version": "2.17.1",
     "description": "Terminal IDE in the style of IntelliJ IDEA for Java, Kotlin, C, C++, Python, Rust, Go, JavaScript, TypeScript and assembly",
     "homepage": "https://github.com/BooperFlow/terminal-idea",
     "license": "Proprietary",
-    "url": "https://github.com/BooperFlow/terminal-idea/releases/download/v2.17.0/TerminalIDEA-windows-x64.zip",
-    "hash": "415b7affc64b0131d8f10a63a920764eac48274563573810cfb74c31f5d900c4",
+    "url": "https://github.com/BooperFlow/terminal-idea/releases/download/v2.17.1/TerminalIDEA-windows-x64.zip",
+    "hash": "57c598c19bbc8252bbbde202dd80bbff4e6054a695bab093afca17321a518984",
     "bin": [
         [
             "tidea.exe",
