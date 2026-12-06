@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.17.0
 - **Signed updates**: the AppImage and Windows install an update only when its checksums and version carry the signature of the Terminal IDEA key (the key of the APT repository); a release made by someone else, or an old one under a new name, is not installed.
 - A project without Java or Kotlin starts no Java (about 180 MB less memory); the first Java or Kotlin file starts it.
 - The texts of the AI functions name the assistant you use (Gemini, Aider…) correctly, with the right article, and in Russian too.
