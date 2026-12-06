@@ -87,6 +87,7 @@ SUITES = [          # (group, title, test) in the order they always had
     ('ai', 'Reverting an assistant\'s change', editor_ai.assistant_revert_tests),
     ('editing', 'Mouse hover', editor_editing.hover_tests),
     ('remote', 'Remote projects without sshfs', editor_remote.remote_copy_tests),
+    ('remote', 'Saving while a remote copy syncs', editor_remote.sync_race_tests),
     ('notebooks', 'Databases', editor_notebooks.database_tests),
     ('editing', 'Search everywhere', editor_editing.search_tests),
     ('running', 'Assembly', editor_running.assembly_editor_tests),
