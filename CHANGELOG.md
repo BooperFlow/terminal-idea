@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.18.0
 - **Tool windows in windows of their own** (View → Open in a New Window…): the Terminal, Claude, the output of a program, Problems, Tests… in a new terminal window, on another screen if you like. They take keys and clicks and are drawn live; Ctrl+Q there closes that window only. A new window of tmux inside tmux; without a graphical session the IDE shows the command to run in another terminal.
 - Fixed: in Settings and other dialogs, Enter on a choice (theme, language, assistant…) closed the dialog at once. Now Enter keeps the choice and goes to the next field; Ctrl+S or the new **OK** button saves from anywhere.
 - **The mouse in dialogs and windows**: a click chooses a choice or a field, OK and Cancel are buttons; in the commit window a click on the box takes a file in or out and a click on the message goes there; lists with boxes, the changes of a file (hunks), patches and tables of notebooks answer clicks and the wheel. What the mouse is over is lit there too.
