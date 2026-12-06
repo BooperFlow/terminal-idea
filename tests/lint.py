@@ -114,6 +114,32 @@ def long_functions(rel, tree):
     return found
 
 
+def local_imports(rel, tree, folder):
+    """[(line, message)] of names imported from a module of the same folder that it does not have (pyflakes checks one
+    file at a time: a helper that moved away is found only when that test runs)."""
+    found = []
+    for n in ast.walk(tree):
+        if not isinstance(n, ast.ImportFrom) or n.level or not n.module or '.' in n.module:
+            continue
+        path = os.path.join(folder, n.module + '.py')
+        if not os.path.isfile(path):
+            continue
+        with open(path, encoding='utf-8') as f:
+            mod = ast.parse(f.read())
+        names = set()
+        for m in ast.walk(mod):
+            if isinstance(m, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and m in mod.body:
+                names.add(m.name)
+            elif isinstance(m, ast.Assign) and m in mod.body:
+                names.update(t.id for t in m.targets if isinstance(t, ast.Name))
+            elif isinstance(m, (ast.Import, ast.ImportFrom)) and m in mod.body:
+                names.update((a.asname or a.name).split('.')[0] for a in m.names)
+        for a in n.names:
+            if a.name != '*' and a.name not in names:
+                found.append((n.lineno, '%s has no %s' % (n.module, a.name)))
+    return found
+
+
 def pyflakes_messages(path, src):
     try:
         from pyflakes import api, reporter
@@ -148,6 +174,8 @@ def main():
             problems += ['%s:%d: %s' % (rel, n, m) for n, m in py38(path, src) if not noqa(lines, n)]
             if rel.startswith('tidea' + os.sep):
                 problems += ['%s:%d: %s' % (rel, n, m) for n, m in long_functions(rel, ast.parse(src))]
+        if rel.startswith('tests' + os.sep):
+            problems += ['%s:%d: %s' % (rel, n, m) for n, m in local_imports(rel, ast.parse(src), os.path.dirname(path))]
         got = pyflakes_messages(path, src)
         if got is None:
             flakes = False

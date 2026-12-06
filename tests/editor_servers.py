@@ -154,10 +154,20 @@ def update_tests():
           signature.verify(b'abc', _sign(seed, b'abc', 10)[1], public))
     d = Dir()
     arch = {'arm64': 'aarch64', 'amd64': 'x86_64'}.get(platform.machine().lower(), platform.machine().lower())
-    image = 'Terminal_IDEA-%s.AppImage' % arch
+    if os.name == 'nt':                 # Windows downloads the setup, which runs when the IDE ends
+        import tempfile
+        image = 'TerminalIDEA-Setup-x64.exe'
+        target = os.path.join(tempfile.gettempdir(), image)
+    else:
+        image = 'Terminal_IDEA-%s.AppImage' % arch
+        target = d.path('old/Terminal_IDEA.AppImage')
     d.write('web/' + image, b'the new version')
     running = d.path('old/Terminal_IDEA.AppImage')
     d.write('old/Terminal_IDEA.AppImage', b'the old version')
+
+    def installed():
+        with open(target, 'rb') as f:
+            return f.read()
 
     class Web(http.server.SimpleHTTPRequestHandler):
         def __init__(self, *a, **k):
@@ -179,7 +189,8 @@ def update_tests():
             {'name': n, 'browser_download_url': base + n, 'size': os.path.getsize(d.path('web/' + n))} for n in assets]}).encode())
 
     def install():
-        d.write('old/Terminal_IDEA.AppImage', b'the old version')
+        with open(target, 'wb') as f:
+            f.write(b'the old version')
         try:
             updater.download_and_install(updater.fetch_latest(timeout=10), timeout=10)
             return 'installed'
@@ -191,27 +202,31 @@ def update_tests():
     updater.can_install = lambda: (True, '')
     try:
         release(newer)
-        check('updates: a signed newer release is installed', install() == 'installed' and d.read('old/Terminal_IDEA.AppImage') == b'the new version')
+        check('updates: a signed newer release is installed', install() == 'installed' and installed() == b'the new version')
         release(newer, signed=False)
         got = install()
-        check('updates: an unsigned release is not', 'not signed' in got and d.read('old/Terminal_IDEA.AppImage') == b'the old version', got)
+        check('updates: an unsigned release is not', 'not signed' in got and installed() == b'the old version', got)
         release(newer, key=other)
         got = install()
-        check('updates: nor one signed by another key', 'not installed' in got and d.read('old/Terminal_IDEA.AppImage') == b'the old version', got)
+        check('updates: nor one signed by another key', 'not installed' in got and installed() == b'the old version', got)
         release(older)
         got = install()
-        check('updates: nor an old release under a new name', 'not newer' in got and d.read('old/Terminal_IDEA.AppImage') == b'the old version', got)
+        check('updates: nor an old release under a new name', 'not newer' in got and installed() == b'the old version', got)
         release(newer, content=b'another file')
         got = install()
-        check('updates: nor a file that is not the signed one', 'checksum mismatch' in got and d.read('old/Terminal_IDEA.AppImage') == b'the old version', got)
+        check('updates: nor a file that is not the signed one', 'checksum mismatch' in got and installed() == b'the old version', got)
         release(newer)
         sums = d.read('web/UPDATES.sha256')
         d.write('web/UPDATES.sha256', sums.replace(newer.encode(), b'99.0.0'))           # a newer version written in by hand
         got = install()
-        check('updates: nor changed checksums', 'not installed' in got and d.read('old/Terminal_IDEA.AppImage') == b'the old version', got)
-        check('updates: nothing is left next to the program', sorted(os.listdir(d.path('old'))) == ['Terminal_IDEA.AppImage'], os.listdir(d.path('old')))
+        check('updates: nor changed checksums', 'not installed' in got and installed() == b'the old version', got)
+        left = [x for x in os.listdir(os.path.dirname(target)) if x.startswith('.' + os.path.basename(target))]
+        check('updates: nothing is left next to the program', not left, left)
     finally:
         updater.API_LATEST, signature.RELEASE_KEY, appimage, updater.can_install = keep
+        updater.pending_installer = None            # Windows: the test's setup is not run when the tests end
+        if os.name == 'nt' and os.path.exists(target):
+            os.remove(target)
         if appimage is None:
             os.environ.pop('APPIMAGE', None)
         else:

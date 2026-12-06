@@ -13,8 +13,8 @@ import sys
 import tempfile
 import time
 
-import editor_tests
-from editor_tests import Dir, check, debug_in_container, pump
+import common as editor_tests          # the helpers of the editor tests
+from common import Dir, check, debug_in_container, pump
 from harness import HOME, keys, make_app
 
 from tidea import containers, sqlhelp, tools

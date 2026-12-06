@@ -149,10 +149,7 @@ def download_and_install(info, progress=None, timeout=30):
         raise RuntimeError('the signed version (%s) is not newer than this one (%s)' % (signed or '?', __version__))
     if os.name == 'nt':      # download the installer; it runs after the IDE exits (see run_pending_installer)
         import tempfile
-        target = os.path.join(tempfile.gettempdir(), 'TerminalIDEA-Setup-x64.exe')
-        if os.path.exists(target):
-            os.remove(target)
-        open(target, 'wb').close()
+        target = os.path.join(tempfile.gettempdir(), 'TerminalIDEA-Setup-x64.exe')    # replaced only when the download is right
     else:
         target = os.path.realpath(appimage_path())
     name = info.get('image_name') or ''
