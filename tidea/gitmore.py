@@ -4,6 +4,7 @@ import re
 
 from .util import shorten_home
 from .widgets import ConfirmDialog, Field, InputDialog, ListItem, ListPopup, TextViewer
+from .hooks import Part
 
 
 def worktrees(g):
@@ -16,9 +17,10 @@ def worktrees(g):
     return res
 
 
-class GitMoreMixin:
+class GitTools(Part):
+    """Worktrees and bisect. An object of its own: app.gitmore."""
     def git_worktrees(self):
-        g = self.git_ok()
+        g = self.app.git_ok()
         if not g:
             return
         found = worktrees(g)
@@ -34,10 +36,10 @@ class GitMoreMixin:
             if not main and path != g.root:
                 acts.append(ListItem('Remove the Folder', 'the branch stays', 'remove', 'error'))
             if not acts:
-                self.status('This folder is open already')
+                self.app.status('This folder is open already')
                 return
-            self.popups.append(ListPopup(branch, acts, lambda a: self.open_project(path) if a.value == 'open' else self.remove_worktree(g, path), filterable=False, width=60))
-        self.popups.append(ListPopup('Worktrees', items, pick, width=90))
+            self.app.popups.append(ListPopup(branch, acts, lambda a: self.app.open_project(path) if a.value == 'open' else self.remove_worktree(g, path), filterable=False, width=60))
+        self.app.popups.append(ListPopup('Worktrees', items, pick, width=90))
 
     def new_worktree(self, g):
         base = os.path.dirname(g.root) if os.path.basename(g.root) else g.root
@@ -52,20 +54,20 @@ class GitMoreMixin:
             rc, out, err = g.run(['worktree', 'add'] + ([path, branch] if known else ['-b', branch, path]), timeout=300)
             if rc != 0:
                 return (err or out).strip().splitlines()[-1][-200:]
-            self.popups.append(ConfirmDialog('Worktree', 'The branch %s is in %s' % (branch, shorten_home(path)), [('Open It', lambda: self.open_project(path)), ('Stay Here', None)]))
+            self.app.popups.append(ConfirmDialog('Worktree', 'The branch %s is in %s' % (branch, shorten_home(path)), [('Open It', lambda: self.app.open_project(path)), ('Stay Here', None)]))
             return None
-        self.popups.append(InputDialog('New Worktree', [Field('Branch (a new name makes a new branch):', ''), Field('Folder (empty = next to this project):', '', path=True)], ok, width=72))
+        self.app.popups.append(InputDialog('New Worktree', [Field('Branch (a new name makes a new branch):', ''), Field('Folder (empty = next to this project):', '', path=True)], ok, width=72))
 
     def remove_worktree(self, g, path):
         def remove(force):
             rc, out, err = g.run(['worktree', 'remove'] + (['--force'] if force else []) + [path], timeout=120)
             if rc == 0:
-                self.status('Removed %s' % shorten_home(path))
+                self.app.status('Removed %s' % shorten_home(path))
             elif not force and ('modified' in err or 'untracked' in err):
-                self.popups.append(ConfirmDialog('Worktree', 'There are files in %s that are not committed. They will be lost.' % shorten_home(path),
+                self.app.popups.append(ConfirmDialog('Worktree', 'There are files in %s that are not committed. They will be lost.' % shorten_home(path),
                                                  [('Delete Them', lambda: remove(True)), ('Cancel', None)], default=1, danger=True))
             else:
-                self.status((err or out).strip()[-200:], error=True)
+                self.app.status((err or out).strip()[-200:], error=True)
         remove(False)
 
     # ================================================================ bisect
@@ -74,21 +76,21 @@ class GitMoreMixin:
         return bool(p) and os.path.exists(os.path.join(g.root, p))
 
     def git_bisect(self):
-        g = self.git_ok()
+        g = self.app.git_ok()
         if not g:
             return
         if self.bisecting(g):
             self.bisect_question(g)
             return
-        self.save_all(quiet=True)
-        if self.unsaved():
+        self.app.save_all(quiet=True)
+        if self.app.unsaved():
             return
         if g.run(['status', '--porcelain', '--untracked-files=no'])[1].strip():
-            self.status('Commit or stash your changes first: old versions of the files are needed', error=True)
+            self.app.status('Commit or stash your changes first: old versions of the files are needed', error=True)
             return
         log = g.run(['log', '--date=short', '--format=%h  %ad  %s', '-n', '300'])[1].splitlines()[1:]
         if not log:
-            self.status('There are no older commits')
+            self.app.status('There are no older commits')
             return
 
         def picked(it):
@@ -102,44 +104,44 @@ class GitMoreMixin:
                 else:
                     self.bisect_done(g, (rc, out, err))
                 return None
-            self.popups.append(InputDialog('Find the Commit with the Mistake', [Field('Command that fails when the mistake is there (empty = you try it yourself):', '')], ok, width=84))
-        self.popups.append(ListPopup('Which commit still worked?', [ListItem(x, '', x.split()[0], None) for x in log], picked, width=min(120, self.W - 4)))
+            self.app.popups.append(InputDialog('Find the Commit with the Mistake', [Field('Command that fails when the mistake is there (empty = you try it yourself):', '')], ok, width=84))
+        self.app.popups.append(ListPopup('Which commit still worked?', [ListItem(x, '', x.split()[0], None) for x in log], picked, width=min(120, self.app.W - 4)))
 
     def bisect_run(self, g, command):
-        self.build_tool_view = True
-        self.show_bottom('Build', focus=False)
-        self.status('Looking for the commit…')
-        self.stream_commands('git bisect run', [[g.exe, 'bisect', 'run', 'sh', '-c', command]], g.root, lambda rc, out, ms: self.bisect_done(g, (rc, out, out)), here=True)
+        self.app.build_tool_view = True
+        self.app.show_bottom('Build', focus=False)
+        self.app.status('Looking for the commit…')
+        self.app.stream_commands('git bisect run', [[g.exe, 'bisect', 'run', 'sh', '-c', command]], g.root, lambda rc, out, ms: self.bisect_done(g, (rc, out, out)), here=True)
 
     def bisect_done(self, g, result):
         """After every step: the next question, or the answer."""
         rc, out, err = result
         g.refresh_head()
-        self.check_external_changes()
-        self.git_refresh()
+        self.app.check_external_changes()
+        self.app.git_refresh()
         m = re.search(r'^([0-9a-f]{40}) is the first \'?(?:bad|new)\'? commit', out, re.M)              # newer Git has quotes
         if m:
             sha = m.group(1)
             about = g.run(['log', '-1', '--date=short', '--format=%h  %an, %ad%n%s', sha])[1].strip()
-            self.popups.append(ConfirmDialog('The mistake came with this commit', about, [('Show It', lambda: self.bisect_show(g, sha)), ('Back to My Branch', lambda: self.bisect_reset(g))]))
+            self.app.popups.append(ConfirmDialog('The mistake came with this commit', about, [('Show It', lambda: self.bisect_show(g, sha)), ('Back to My Branch', lambda: self.bisect_reset(g))]))
         elif 'commit could be any of' in out + err:
-            self.status('Only skipped commits are left: the mistake came with one of them', error=True)
+            self.app.status('Only skipped commits are left: the mistake came with one of them', error=True)
         elif rc != 0:
-            self.status('Bisect: %s' % ((err or out).strip().splitlines() or ['failed'])[-1][-200:], error=True)
+            self.app.status('Bisect: %s' % ((err or out).strip().splitlines() or ['failed'])[-1][-200:], error=True)
         else:
             self.bisect_question(g, out)
 
     def bisect_show(self, g, sha):
         self.bisect_reset(g)
-        self.popups.append(TextViewer('Commit %s' % sha[:8], g.run(['show', '--stat', '-p', '--format=fuller', sha])[1].split('\n'), width=120))
+        self.app.popups.append(TextViewer('Commit %s' % sha[:8], g.run(['show', '--stat', '-p', '--format=fuller', sha])[1].split('\n'), width=120))
 
     def bisect_reset(self, g):
-        self.save_all(quiet=True)
+        self.app.save_all(quiet=True)
         rc, out, err = g.run(['bisect', 'reset'], timeout=120)
         g.refresh_head()
-        self.check_external_changes()
-        self.git_refresh()
-        self.status('You are on %s again' % g.branch() if rc == 0 else (err or out).strip()[-200:], error=rc != 0)
+        self.app.check_external_changes()
+        self.app.git_refresh()
+        self.app.status('You are on %s again' % g.branch() if rc == 0 else (err or out).strip()[-200:], error=rc != 0)
 
     def bisect_question(self, g, out=''):
         now = g.run(['log', '-1', '--date=short', '--format=%h  %ad  %s'])[1].strip()
@@ -148,10 +150,10 @@ class GitMoreMixin:
 
         def step(answer):
             def fn():
-                self.save_all(quiet=True)
+                self.app.save_all(quiet=True)
                 self.bisect_done(g, g.run(['bisect', answer], timeout=120))
             return fn
-        self.popups.append(ConfirmDialog('Find the Commit with the Mistake', 'The files are now as in this commit:\n%s%s\nIs the mistake there? Later: try it, then open this menu item again.' % (now, left),
+        self.app.popups.append(ConfirmDialog('Find the Commit with the Mistake', 'The files are now as in this commit:\n%s%s\nIs the mistake there? Later: try it, then open this menu item again.' % (now, left),
                                          [('It Works', step('good')), ('Mistake', step('bad')), ('Cannot Tell', step('skip')), ('Later', None), ('Stop', lambda: self.bisect_reset(g))], default=3))
 
     def add_menus(self, menus):

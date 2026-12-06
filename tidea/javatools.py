@@ -226,10 +226,17 @@ def _unesc(s):
 
 
 class Helper:
+    """The Java process of the IDE (IdeaHelper): checks, builds, the classes and members of the JDK. One process serves the
+    analysis and the completion at once: each request has a number and its answer comes back with it, so a question asked
+    while typing does not wait for the check of a big project."""
+
     def __init__(self):
         self.proc = None
-        self.lock = threading.Lock()
+        self.lock = threading.Lock()            # starting the process and writing requests
         self.error = None
+        self.waiting = {}                       # number -> {'rows': [...], 'done': Event, 'failed': bool} of the running process
+        self.next_id = 0
+        self.closed = False                     # closed by the IDE: no request starts it again
 
     def _start(self):
         hdir = helper_dir()
@@ -240,39 +247,70 @@ class Helper:
             [jb, '-XX:+UseSerialGC', '-Xss8m', '-Xshare:auto', '-cp', hdir, 'IdeaHelper'],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
             text=True, encoding='utf-8', errors='replace', bufsize=1, **popen_group_kwargs())
+        self.waiting = {}
+        threading.Thread(target=self._read, args=(self.proc, self.waiting), daemon=True).start()
+
+    def _read(self, proc, waiting):
+        """The answers of one process, to the requests that wait for them; when it ends, the waiting ones fail."""
+        try:
+            for l in proc.stdout:
+                l = l.rstrip('\r\n')
+                rid, _, rest = l.partition('\t')
+                slot = waiting.get(rid[1:]) if rid.startswith('#') else None
+                if slot is None:
+                    continue
+                if rest == 'END':
+                    waiting.pop(rid[1:], None)
+                    slot['done'].set()
+                else:
+                    slot['rows'].append([_unesc(x) for x in rest.split('\t')])
+        except (OSError, ValueError):
+            pass
+        for slot in list(waiting.values()):
+            slot['failed'] = True
+            slot['done'].set()
+        waiting.clear()
 
     def request(self, *fields):
         line = '\t'.join(_esc(f) for f in fields)
-        with self.lock:
-            last = None
-            for _ in range(2):
-                try:
+        last = None
+        for _ in range(2):
+            slot = {'rows': [], 'done': threading.Event(), 'failed': False}
+            try:
+                with self.lock:
+                    if self.closed:
+                        raise RuntimeError('the Java helper is closed')
                     if self.proc is None or self.proc.poll() is not None:
                         self._start()
-                    self.proc.stdin.write(line + '\n')
+                    self.next_id += 1
+                    rid = str(self.next_id)
+                    self.waiting[rid] = slot
+                    self.proc.stdin.write('#%s\t%s\n' % (rid, line))
                     self.proc.stdin.flush()
-                    rows = []
-                    while True:
-                        l = self.proc.stdout.readline()
-                        if not l:
-                            raise BrokenPipeError('helper process exited')
-                        l = l.rstrip('\r\n')
-                        if l == 'END':
-                            self.error = None
-                            return rows
-                        rows.append([_unesc(x) for x in l.split('\t')])
-                except (OSError, ValueError) as e:
-                    last = e
+            except (OSError, ValueError) as e:
+                last = e
+                self.proc = None
+                continue
+            slot['done'].wait()
+            if not slot['failed']:
+                self.error = None
+                return slot['rows']
+            last = BrokenPipeError('helper process exited')
+            with self.lock:
+                if self.proc is not None and self.proc.poll() is not None:
                     self.proc = None
-            self.error = str(last)
-            raise RuntimeError(self.error)
+        self.error = str(last)
+        raise RuntimeError(self.error)
 
     def close(self):
-        p = self.proc
+        with self.lock:
+            self.closed = True
+            p = self.proc
         if p and p.poll() is None:
             try:
-                p.stdin.write('QUIT\n')
-                p.stdin.flush()
+                with self.lock:
+                    p.stdin.write('QUIT\n')
+                    p.stdin.flush()
                 p.wait(timeout=1)
             except Exception:
                 try:
@@ -407,7 +445,8 @@ class Analyzer(threading.Thread):
     def __init__(self, app):
         super().__init__(daemon=True)
         self.app = app
-        self.helper = Helper()
+        intel = getattr(app, 'intel', None)
+        self.helper = intel.helper if intel is not None else Helper()        # one Java process for the analysis and completion
         self.cv = threading.Condition()
         self.due = 0.0
         self.stopped = False

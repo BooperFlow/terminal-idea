@@ -463,7 +463,7 @@ def rebase_tests():
 
     def rebase(*seq):
         a.popups.clear()
-        a.git_interactive_rebase()
+        a.rebase.git_interactive_rebase()
         check('the rebase window opens', isinstance(a.popups[-1], RebasePopup) and 'Interactive' in screen_text(a))
         for k in seq:
             if len(k) > 1 and k[0] == '=':
@@ -496,23 +496,23 @@ def rebase_tests():
     rebase('M-Down', 'Enter')
     check('a conflict stops the rebase', a.popups and a.popups[-1].title == 'Rebase in progress', a.status_text)
     press(a, 'Abort')
-    check('abort restores the branch', git('rev-parse', 'HEAD') == head and not a.rebase_in_progress(a.git))
+    check('abort restores the branch', git('rev-parse', 'HEAD') == head and not a.rebase.rebase_in_progress(a.git))
     rebase('M-Down', 'Enter')
     for _ in range(4):
-        if not a.rebase_in_progress(a.git):
+        if not a.rebase.rebase_in_progress(a.git):
             break
         d.write('x.txt', b'merged %d' % _)
         git('add', '.')
         a.popups.clear()
-        a.git_interactive_rebase()
+        a.rebase.git_interactive_rebase()
         press(a, 'Continue')
-    check('continue after resolving', not a.rebase_in_progress(a.git) and subjects()[:2] == ['one', 'two'], subjects())
+    check('continue after resolving', not a.rebase.rebase_in_progress(a.git) and subjects()[:2] == ['one', 'two'], subjects())
     git('checkout', '-q', '-b', 'side', 'HEAD~1')
     commit('s.txt', 's')
     git('checkout', '-q', '-')
     git('merge', '-q', '--no-edit', 'side')
     a.popups.clear()
-    a.git_interactive_rebase()
+    a.rebase.git_interactive_rebase()
     check('merges are not flattened', not a.popups and 'merge' in a.status_text)
 
 
@@ -1046,7 +1046,7 @@ def trust_tests():
     b.process_queue()
     check('trust: asked once', not b.popups and not b.project.trusted and 'Only view' in b.status_text)
     check('trust: the menu offers it', any(it and it[0] == 'Trust This Project…' for it in b.menus()[0][1]))
-    b.trust_dialog()
+    b.trust.trust_dialog()
     press(b, 'Trust')
     check('trust: everything is on', b.project.trusted and b.project.processor_flags() and b.project.config.get('python') == './evil' and b.buf.name == 'A.java',
           (b.project.trusted, b.project.processor_flags(), b.project.config, b.buf, b.status_text))
@@ -1076,7 +1076,7 @@ def worktree_tests():
     real_sha = git('log', '--format=%h', '--grep', 'commit 7$').strip()
 
     def begin(command=''):
-        a.git_bisect()
+        a.gitmore.git_bisect()
         pick = a.popups.pop()
         pick.on_select(next(i for i in pick.items if i.label.endswith('commit 1')))
         a.popups[-1].fields[0].edit.text = command
@@ -1102,14 +1102,14 @@ def worktree_tests():
         if a.popups:
             press(a, 'Cannot')
     check('bisect: only skipped commits', not a.popups and 'Only skipped' in a.status_text, a.status_text)
-    a.bisect_reset(a.git)
+    a.gitmore.bisect_reset(a.git)
     a.buf.lines[0] = 'mine'
     a.buf.touch()
-    a.git_bisect()
+    a.gitmore.git_bisect()
     check('bisect: changes are not lost', not a.popups and 'stash' in a.status_text, a.status_text)
     git('checkout', '-q', 'a.txt')
     a.check_external_changes()
-    a.git_worktrees()
+    a.gitmore.git_worktrees()
     pop = a.popups.pop()
     pop.on_select(pop.items[0])
     a.popups[-1].fields[0].edit.text = 'feature/x'
@@ -1120,11 +1120,11 @@ def worktree_tests():
     from tidea import gitmore
     check('worktree: listed', gitmore.worktrees(a.git) == [(repo, 'main'), (new, 'feature/x')], gitmore.worktrees(a.git))
     d.write('repo-feature-x/new.txt', b'x')
-    a.remove_worktree(a.git, new)
+    a.gitmore.remove_worktree(a.git, new)
     check('worktree: files that are not committed are not deleted silently', a.popups and os.path.exists(new))
     press(a, 'Delete')
     check('worktree: removed', not os.path.exists(new) and 'feature/x' in git('branch'))
-    a.new_worktree(a.git)
+    a.gitmore.new_worktree(a.git)
     a.popups[-1].fields[0].edit.text = 'feature/x'
     keys(a, 'Enter')
     press(a, 'Open')
@@ -1425,6 +1425,17 @@ def structure_tests():
     hidden = ['%s.%s hides %s' % (ks[i].__name__, n, ks[i + 1].__name__) for n, ks in owners.items() for i in range(len(ks) - 1)
               if not re.search(r'super\(\)\s*\.\s*%s\b' % n, inspect.getsource(ks[i]))]
     check('no part of App hides a method of another (it would never run)', not hidden, hidden)
+    import ast
+    mixed = []
+    for part in app_module.App.PARTS.values():
+        with open(inspect.getsourcefile(part), encoding='utf-8') as f:
+            tree = ast.parse(f.read())
+        cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == part.__name__)
+        own = {n.name for n in cls.body if isinstance(n, ast.FunctionDef)} | {'app'}
+        mixed += ['%s.%s' % (part.__name__, n.attr) for n in ast.walk(cls) if isinstance(n, ast.Attribute) and
+                  isinstance(n.value, ast.Name) and n.value.id == 'self' and n.attr not in own]
+        mixed += ['%s is still a mixin of App' % part.__name__] if part in app_module.App.__mro__ else []
+    check('the parts that are objects reach the IDE only through self.app', not mixed, mixed[:10])
     chained = [k.__name__ for n in ('menus_base', 'stop_services') for k in owners.get(n, []) if k.__name__ != 'ActionsMixin']
     check('parts add menus and stop services through hooks, not by overriding', not chained, chained)
 
@@ -1594,5 +1605,72 @@ def json_log_tests():
         check('logs: a log that is no JSON stays text', 'not written as JSON' in a.status_text, a.status_text)
         a.buf.set_filter('user_id=42')
         check('logs: key=value in an ordinary log is text', pump(a, lambda: a.buf.filter_done, 10) and len(a.buf.lines.shown) == 20)
+    finally:
+        a.stop_services()
+
+
+def big_project_tests():
+    """A project of 2000 classes with its index read: what the small projects of the other tests do not show."""
+    d = Dir()
+    for i in range(2000):
+        pkg = 'p%d' % (i % 20)
+        d.write('src/%s/C%d.java' % (pkg, i), ('package %s;\n\npublic class C%d {\n    public int v%d() { return %d; }\n}\n' % (pkg, i, i, i)).encode())
+    main = 'src/app/Main.java'
+    d.write(main, b'package app;\n\nimport p1.C1;\nimport p5.C5;\n\npublic class Main {\n    public static void main(String[] a) {\n'
+                  b'        C1 one = new C1();\n        C5 five = new C5();\n        \n    }\n}\n')
+    t0 = time.time()
+    a = make_app(d.root, [main], services=True)
+    try:
+        ok = pump(a, lambda: a.project.indexed and a.intel.loaded, 120)
+        check('big project: the classes and the JDK are read', ok and len(list(a.project.classes())) >= 2001, (time.time() - t0, a.status_text))
+        b = a.buf
+
+        def type_(text):
+            """As the main loop does it: the key, then the suggestions it asked for."""
+            for ch in text:
+                a.handle_key(ch)
+                if a.completion_due:
+                    a.completion_tick()
+                a.process_queue()
+
+        def at_empty_line():
+            b.move_to(9, 8)
+            a.completion = None
+
+        at_empty_line()
+        type_('int q = 1')
+        check('big project: no names are suggested for a number', a.completion is None,
+              a.completion and [i.label for i in a.completion.items[:3]])
+        a.handle_key('Enter')
+        check('big project: Enter after a number keeps it (no class, no import)', b.lines[9].strip() == 'int q = 1' and
+              not any(l.startswith('import p') and 'C1;' not in l and 'C5;' not in l for l in b.lines), b.lines[:12])
+        for hexa in ('0x1F', '2L', '1e5'):
+            b.lines[10] = '        '
+            b.move_to(10, 8)
+            a.completion = None
+            type_('long h = ' + hexa)
+            check('big project: and for %s' % hexa, a.completion is None)
+        b.lines[10] = '        '
+        b.move_to(10, 8)
+        a.completion = None
+        type_('C77')
+        labels = [i.label for i in a.completion.items] if a.completion else []
+        check('big project: classes of the project are suggested', 'C77' in labels[:5], labels[:5])
+        a.handle_key('Enter')
+        check('big project: choosing one imports it', any(l.strip() == 'C77' for l in b.lines) and 'import p17.C77;' in b.lines, b.lines[:14])
+        t1 = time.time()
+        hits = [c for c in a.project.classes() if c[0] == 'C1999']
+        check('big project: a class is found at once', hits and time.time() - t1 < 0.5, time.time() - t1)
+        row = next(i for i, l in enumerate(b.lines) if 'C5 five' in l)
+        b.move_to(row, b.lines[row].index('C5') + 1)
+        a.goto_declaration()
+        check('big project: Ctrl+B opens the class in its file', a.buf.path == d.path('src/p5/C5.java'), a.buf.path)
+        a.open_file(d.path(main))
+        a.save_buffer(a.buf)
+        a.rename_class('C5', 'Five')
+        text = d.read(main).decode()
+        check('big project: renaming a class changes its uses', 'import p5.Five;' in text and 'Five five = new Five();' in text and
+              os.path.exists(d.path('src/p5/Five.java')) and not os.path.exists(d.path('src/p5/C5.java')), text)
+        check('big project: and nothing else', d.read('src/p15/C15.java') == b'package p15;\n\npublic class C15 {\n    public int v15() { return 15; }\n}\n')
     finally:
         a.stop_services()

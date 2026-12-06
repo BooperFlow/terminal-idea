@@ -10,12 +10,25 @@ NAMES = ('add_menus', 'on_stop_services')       # every part may have its own: t
 
 
 def each(obj, name, base_first=False):
-    """The methods `name` of every class of obj, the class that comes first in App first (or last)."""
+    """The methods `name` of every class of obj, the class that comes first in App first (or last), then those of its
+    parts that are objects of their own (obj.parts, see Part)."""
     mro = type(obj).__mro__
     for k in (reversed(mro) if base_first else mro):
         f = vars(k).get(name)
         if f is not None:
             yield f.__get__(obj, type(obj))
+    for part in getattr(obj, 'parts', ()):
+        f = getattr(type(part), name, None)
+        if f is not None:
+            yield f.__get__(part, type(part))
+
+
+class Part:
+    """A part of the IDE that is an object of its own instead of a mixin of App: it reaches the IDE through self.app, and
+    App reaches it through the attribute named in PARTS (app.py). It may have add_menus and on_stop_services like a mixin."""
+
+    def __init__(self, app):
+        self.app = app
 
 
 def call_all(obj, name, *args, base_first=False):

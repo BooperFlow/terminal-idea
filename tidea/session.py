@@ -16,6 +16,7 @@ import socket
 import struct
 import sys
 import time
+from .hooks import Part
 
 WINDOWS = os.name == 'nt'
 DETACH = b'\x1b]777;tidea-detach\x07'          # written by the IDE: the server lets the terminal go
@@ -774,7 +775,8 @@ def list_sessions():
     return 0
 
 
-class SessionMixin:
+class SessionPart(Part):
+    """The session of this IDE: guests, sharing, detaching. An object of its own: app.session_ui."""
     def guests_state(self):
         sock = os.environ.get('TIDEA_SESSION')
         if not sock:
@@ -787,28 +789,28 @@ class SessionMixin:
 
     def session_tick(self):
         """Guests who come and go are told in the status bar."""
-        if not os.environ.get('TIDEA_SESSION') or time.time() - getattr(self, '_guests_time', 0) < 1:
+        if not os.environ.get('TIDEA_SESSION') or time.time() - getattr(self.app, '_guests_time', 0) < 1:
             return
-        self._guests_time = time.time()
+        self.app._guests_time = time.time()
         st = self.guests_state() or {}
         n = st.get('guests', 0)
-        if n != getattr(self, '_guests', 0):
-            came = n > getattr(self, '_guests', 0)
+        if n != getattr(self.app, '_guests', 0):
+            came = n > getattr(self.app, '_guests', 0)
             if st.get('typing'):
-                self.status('A guest watches this session (%d)' % n if came else 'A guest has left (%d left)' % n)
+                self.app.status('A guest watches this session (%d)' % n if came else 'A guest has left (%d left)' % n)
             else:
-                self.status('A guest watches this session (%d); guests only watch' % n if came else 'A guest has left (%d left); guests only watch' % n)
-            self._guests = n
-            self.dirty = True
-        if st.get('error') and st.get('error') != getattr(self, '_guests_error', None):
-            self.status('Not shared: %s' % st['error'], error=True)
-        self._guests_error = st.get('error')
+                self.app.status('A guest watches this session (%d); guests only watch' % n if came else 'A guest has left (%d left); guests only watch' % n)
+            self.app._guests = n
+            self.app.dirty = True
+        if st.get('error') and st.get('error') != getattr(self.app, '_guests_error', None):
+            self.app.status('Not shared: %s' % st['error'], error=True)
+        self.app._guests_error = st.get('error')
 
     def toggle_guests_type(self):
         st = self.guests_state() or {}
         on = not st.get('typing')
-        self.term.write('\x1b]777;tidea-guests-type;%d\x07' % int(on))
-        self.status('Guests may type now' if on else 'Guests only watch')
+        self.app.term.write('\x1b]777;tidea-guests-type;%d\x07' % int(on))
+        self.app.status('Guests may type now' if on else 'Guests only watch')
 
     def share_session_dialog(self):
         from .widgets import Field, InputDialog
@@ -818,29 +820,29 @@ class SessionMixin:
             user = vals[0].strip()
             if user and not re.fullmatch(r'[\w.-]+', user):
                 return 'Type the name of a user of this computer'
-            self.term.write('\x1b]777;tidea-share;%s\x07' % user)
+            self.app.term.write('\x1b]777;tidea-share;%s\x07' % user)
             if not user:
-                self.status('The session is not shared any more')
+                self.app.status('The session is not shared any more')
                 return None
 
             def told():
                 st2 = self.guests_state() or {}
                 if st2.get('share'):
                     cmd = 'tidea --join %s' % st2['share']
-                    self.clipboard.set(cmd)
-                    self.status('%s joins with: %s (copied)' % (user, cmd))
-            self.post(lambda: self.post(told))
+                    self.app.clipboard.set(cmd)
+                    self.app.status('%s joins with: %s (copied)' % (user, cmd))
+            self.app.post(lambda: self.app.post(told))
             return None
-        self.popups.append(InputDialog('Share Session', [Field('Another user of this computer (empty = stop sharing):', st.get('user') or '')], ok,
+        self.app.popups.append(InputDialog('Share Session', [Field('Another user of this computer (empty = stop sharing):', st.get('user') or '')], ok,
                                        width=76, hint='Users of your own account join with: tidea --join'))
 
     def detach_session(self):
         if not os.environ.get('TIDEA_SESSION'):
-            self.status('This IDE does not run in a session: it ends with its terminal (start it with --session, or over SSH)')
+            self.app.status('This IDE does not run in a session: it ends with its terminal (start it with --session, or over SSH)')
             return
-        self.save_all(quiet=True)
-        self.term.write(DETACH.decode('ascii'))
-        self.status('Detached: `tidea` shows it again')
+        self.app.save_all(quiet=True)
+        self.app.term.write(DETACH.decode('ascii'))
+        self.app.status('Detached: `tidea` shows it again')
 
     def add_menus(self, menus):
         if os.environ.get('TIDEA_SESSION'):

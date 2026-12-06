@@ -6,6 +6,7 @@ from . import languages, lsp
 from .project import CONFIG_HOME, load_json, recent_projects, save_json
 from .util import shorten_home
 from .widgets import ConfirmDialog
+from .hooks import Part
 
 FILE = os.path.join(CONFIG_HOME, 'trusted.json')
 # build tools and language servers run code from these as soon as they read the project
@@ -36,10 +37,11 @@ def starts_by_itself(project):
     return found + ['.tidea/project.json: ' + k for k in HELD if project.config.get(k)]
 
 
-class TrustMixin:
+class Trust(Part):
+    """Trusted projects. An object of its own: app.trust."""
     def check_trust(self):
         """Called for a project that is being opened, before anything of it is used."""
-        p = self.project
+        p = self.app.project
         trusted = is_trusted(p)
         if trusted:
             return
@@ -48,23 +50,23 @@ class TrustMixin:
         if starts_by_itself(p):
             p.restrict(HELD)
             set_trust(p.root, False)
-            self.post(lambda: p is self.project and (self.trust_dialog() if trusted is None else self.status('Only view: File > Trust This Project… turns everything on')))
+            self.app.post(lambda: p is self.app.project and (self.trust_dialog() if trusted is None else self.app.status('Only view: File > Trust This Project… turns everything on')))
 
     def trust_dialog(self):
-        p = self.project
+        p = self.app.project
         if not p or p.trusted:
-            self.status('This project is trusted')
+            self.app.status('This project is trusted')
             return
 
         def yes():
             set_trust(p.root, True)
-            self.open_project(p.root)
+            self.app.open_project(p.root)
         found = starts_by_itself(p)
-        self.popups.append(ConfirmDialog('Do you trust this project?', '%s\n\nThe IDE reads it with build tools and language servers, and they can run code from it:\n%s\n\nWithout trust you can read and edit the files.' %
+        self.app.popups.append(ConfirmDialog('Do you trust this project?', '%s\n\nThe IDE reads it with build tools and language servers, and they can run code from it:\n%s\n\nWithout trust you can read and edit the files.' %
                                          (shorten_home(p.root), ', '.join(found[:4]) or ', '.join(p.held)), [('Trust', yes), ('Only View', None)], default=1))
 
     def add_menus(self, menus):
-        if self.project and not self.project.trusted:
+        if self.app.project and not self.app.project.trusted:
             items = menus[0][1]
             at = next(i for i, it in enumerate(items) if it and it[0].startswith('Open Project'))
             items.insert(at + 1, ('Trust This Project…', '', self.trust_dialog))

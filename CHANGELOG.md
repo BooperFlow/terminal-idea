@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+- Fixed: in a Java project with classes like `C1`, a number followed by Enter (`int q = 1` ⏎) was replaced by a class name and an import was added. Numbers get no suggestions now.
+- One Java process instead of two for a Java project (about 130 MB less on a big project); a question asked while typing does not wait for the check of the project.
+- For developers: tests on a project of 2000 classes; refactorings and generated code are tested by compiling and running the result; worktrees and bisect, Java threads and memory, live profiling, interactive rebase, the session and trusted projects are objects of their own (`hooks.Part`) instead of mixins of App.
+
 ## 2.17.0
 - **Signed updates**: the AppImage and Windows install an update only when its checksums and version carry the signature of the Terminal IDEA key (the key of the APT repository); a release made by someone else, or an old one under a new name, is not installed.
 - A project without Java or Kotlin starts no Java (about 180 MB less memory); the first Java or Kotlin file starts it.

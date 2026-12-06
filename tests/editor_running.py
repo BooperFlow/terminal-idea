@@ -650,11 +650,11 @@ def java_monitor_tests():
     try:
         proc.stdout.readline()
         time.sleep(1)
-        a.java_monitor_dialog()
+        a.javamon.java_monitor_dialog()
         check('java monitor: the program is listed', pump(a, lambda: a.popups, 30) and any(i.value['pid'] == proc.pid for i in a.popups[-1].items),
               a.popups and [i.detail for i in a.popups[-1].items])
         a.popups.clear()
-        a.java_monitor(proc.pid, 'Thread.print -l', 'threads')
+        a.javamon.java_monitor(proc.pid, 'Thread.print -l', 'threads')
         check('java monitor: the deadlock is found and shown', pump(a, lambda: 'Deadlock' in a.status_text, 30) and
               a.buf.lines[a.buf.row].startswith('Found one Java-level deadlock') and 'threads of' in a.buf.name, (a.status_text, a.buf.name))
         text = '\n'.join(a.buf.lines[i] for i in range(len(a.buf.lines)))
@@ -662,12 +662,12 @@ def java_monitor_tests():
         path = a.buf.path
         a.close_tab(a.cur)
         check('java monitor: the dump is gone with its tab', not os.path.exists(path))
-        a.java_monitor(proc.pid, 'GC.class_histogram', 'memory')
+        a.javamon.java_monitor(proc.pid, 'GC.class_histogram', 'memory')
         check('java monitor: memory by class', pump(a, lambda: 'Memory by class' in a.status_text, 30) and
               any('java.lang.String' in a.buf.lines[i] for i in range(min(40, len(a.buf.lines)))), a.status_text)
         proc.kill()
         proc.wait()
-        a.java_monitor(proc.pid, 'Thread.print -l', 'threads')
+        a.javamon.java_monitor(proc.pid, 'Thread.print -l', 'threads')
         check('java monitor: a program that has ended', pump(a, lambda: 'did not answer' in a.status_text, 30), a.status_text)
     finally:
         if proc.poll() is None:
@@ -699,8 +699,64 @@ def lazy_java_tests():
     a = make_app(e.root, ['notes.txt'], services=True)
     try:
         check('lazy Java: a project with Java files reads the JDK at once', pump(a, lambda: a.intel.loaded, 60), a.status_text)
+        a.open_file(e.path('src/Main.java'))
+        a.analyzer.schedule(0)
+        pump(a, lambda: a.analyzer.last_ms, 60)
+        procs = {id(h.proc) for h in (a.intel.helper, a.analyzer.helper) if h.proc is not None}
+        check('one Java process: the analysis and the completion share it', a.analyzer.helper is a.intel.helper and len(procs) == 1, len(procs))
+        shared = a.intel.helper
     finally:
         a.stop_services()
+    time.sleep(0.5)
+    check('one Java process: it ends with the IDE', shared.proc is None or shared.proc.poll() is not None)
+
+
+def helper_requests_tests():
+    """A quick question to the Java process is answered while it checks a big project."""
+    import threading
+    from tidea.javatools import Helper
+    d = Dir()
+    files = []
+    for i in range(1500):
+        d.write('src/p/C%d.java' % i, ('package p;\npublic class C%d { int f(int a) { return a + %d; } C%d next() { return new C%d(); } }\n'
+                                      % (i, i, (i + 1) % 1500, (i + 1) % 1500)).encode())
+        files += [d.path('src/p/C%d.java' % i), '']
+    h = Helper()
+    try:
+        check('helper: it answers', h.request('PING')[0][0] == 'PONG')
+        done = {}
+
+        def check_all():
+            t = time.time()
+            done['rows'] = h.request('CHECK', '', '', '', *files)
+            done['secs'] = time.time() - t
+        th = threading.Thread(target=check_all)
+        th.start()
+        time.sleep(0.3)
+        t = time.time()
+        rows = h.request('MEMBERS', '', 'java.lang.String')
+        quick = time.time() - t
+        th.join(120)
+        check('helper: a quick question does not wait for the check', 'secs' in done and quick < done['secs'] and
+              any(r[0] == 'M' and r[1] == 'length' for r in rows), (round(quick, 2), round(done.get('secs', -1), 2)))
+        check('helper: and the check answers whole', 'rows' in done and any(r[0] == 'OK' for r in done['rows']), done.get('rows', [])[:3])
+        answers = []
+        threads = [threading.Thread(target=lambda n=n: answers.append((n, h.request('MEMBERS', '', 'java.util.List')))) for n in range(8)]
+        for x in threads:
+            x.start()
+        for x in threads:
+            x.join(60)
+        check('helper: answers of requests at once do not mix', len(answers) == 8 and len({repr(r) for _, r in answers}) == 1, len(answers))
+        h.proc.kill()
+        h.proc.wait()
+        check('helper: a process that ended is started again', h.request('PING')[0][0] == 'PONG')
+    finally:
+        h.close()
+    try:
+        h.request('PING')
+        check('helper: a closed one is not started again', False)
+    except RuntimeError:
+        check('helper: a closed one is not started again', h.proc is None or h.proc.poll() is not None)
 
 
 def logpoint_tests():
@@ -816,7 +872,7 @@ def live_profile_tests():
     finally:
         proc.kill()
         proc.wait()
-    a.show_python_samples(out)
+    a.profiler.show_python_samples(out)
     pump(a, lambda: a.lists.get('Profiler'), 5)
     text = [''.join(c[0] for c in cells) for cells, _ in a.lists.get('Profiler', [])]
     check('Python: the sampler finds where the time goes', ok and any('crunch()' in t for t in text) and any('hoard()' in t for t in text), text[:6])
@@ -834,7 +890,7 @@ def live_profile_tests():
         proc = subprocess.Popen([py314, busy_py], stdin=subprocess.DEVNULL)
         try:
             pump(a, lambda: False, 1.0)
-            a.profile_process({'lang': 'python', 'pid': proc.pid, 'exe': py314}, 2, True)
+            a.profiler.profile_process({'lang': 'python', 'pid': proc.pid, 'exe': py314}, 2, True)
             ok = pump(a, lambda: a.lists.get('Profiler'), 60)
             text = [''.join(c[0] for c in cells) for cells, _ in a.lists.get('Profiler', [])]
             check('Python 3.14: a running program is profiled', ok and any('crunch()' in t for t in text), (a.status_text, text[:5]))
@@ -861,7 +917,7 @@ def live_profile_tests():
         found = a.processes()
         how = next((h for _, h in found if h['pid'] == proc.pid), None)
         check('Java: the running program is found', how and how['lang'] == 'java', found)
-        a.profile_process(how or {'lang': 'java', 'pid': proc.pid}, 3, True)
+        a.profiler.profile_process(how or {'lang': 'java', 'pid': proc.pid}, 3, True)
         ok = pump(a, lambda: a.lists.get('Profiler'), 90)
         text = [''.join(c[0] for c in cells) for cells, _ in a.lists.get('Profiler', [])]
         check('Java: CPU samples of the running program', ok and any('Busy.work' in t for t in text), (a.status_text, text[:5]))

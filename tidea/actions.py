@@ -59,7 +59,7 @@ class ActionsMixin(EditingMixin, PanelsMixin, FixesMixin, RunningMixin, VcsMixin
             self.save_workspace()
             self.stop_services()
         self.project = Project(path)
-        self.check_trust()
+        self.trust.check_trust()
         if lang:
             self.project.config['lang'] = lang
             self.project.save_config()

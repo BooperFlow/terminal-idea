@@ -19,6 +19,7 @@ import editor_editing
 import editor_notebooks
 import editor_remote
 import editor_running
+import editor_refactor
 import editor_servers
 
 SUITES = [          # (group, title, test) in the order they always had
@@ -33,6 +34,7 @@ SUITES = [          # (group, title, test) in the order they always had
     ('editing', 'Interactive rebase', editor_editing.rebase_tests),
     ('editing', 'Speed', editor_editing.speed_tests),
     ('editing', 'Big projects', editor_editing.index_tests),
+    ('editing', 'A project of 2000 classes', editor_editing.big_project_tests),
     ('running', 'Program output and terminal', editor_running.output_tests),
     ('editing', 'Settings', editor_editing.settings_tests),
     ('editing', 'Project panel', editor_editing.project_panel_tests),
@@ -67,6 +69,7 @@ SUITES = [          # (group, title, test) in the order they always had
     ('ai', 'More AI assistants', editor_ai.assistant_registry_tests),
     ('editing', 'Parts of the IDE', editor_editing.structure_tests),
     ('running', 'Java only when it is used', editor_running.lazy_java_tests),
+    ('running', 'One Java process for everything', editor_running.helper_requests_tests),
     ('editing', 'Settings dialog', editor_editing.settings_dialog_tests),
     ('ai', 'Texts of other assistants', editor_ai.ai_text_tests),
     ('ai', 'Spelling of commit messages', editor_ai.commit_spelling_tests),
@@ -89,6 +92,8 @@ SUITES = [          # (group, title, test) in the order they always had
     ('ai', 'Files before the edits of OpenCode', editor_ai.snapshot_tests),
     ('servers', 'Russian', lambda: translation_tests.run(check)),
     ('servers', 'Signed updates', editor_servers.update_tests),
+    ('refactor', 'What refactorings do to a program', editor_refactor.refactor_tests),
+    ('refactor', 'Generated code', editor_refactor.codegen_tests),
 ]
 GROUPS = list(dict.fromkeys(g for g, _, _ in SUITES))
 

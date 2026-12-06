@@ -16,7 +16,7 @@ from .containers import ContainersMixin
 from .servers import ServersMixin
 from .treeview import TreeMixin
 from .autotest import AutoTestMixin
-from .gitmore import GitMoreMixin
+from .gitmore import GitTools
 from .folders import FoldersMixin
 from .livedebug import LiveDebugMixin
 from .notebook import NotebookMixin
@@ -24,17 +24,17 @@ from .bigfile import BigFileMixin, UserMessage
 from .terminal import TerminalTabsMixin
 from .containerwin import ContainersWindowMixin
 from .debugmore import DebugMoreMixin
-from .javamon import JavaMonitorMixin
-from .session import SessionMixin
+from .javamon import JavaMonitor
+from .session import SessionPart
 from .spell import SpellMixin
 from .assistant import AssistantFileMixin
 from .remotesync import RemoteSyncMixin
 from .sqlhelp import SqlMixin
-from .trust import TrustMixin
+from .trust import Trust
 from .testdebug import TestDebugMixin, test_rows
 from .runx import RunMixin
 from .multidebug import MultiDebugMixin
-from .liveprofile import LiveProfileMixin
+from .liveprofile import LiveProfiler
 from .nbvars import NotebookVarsMixin
 from .aireview import AiReviewMixin
 from .langx import LangMixin
@@ -43,7 +43,7 @@ from .tools import ToolsMixin
 from .extras import ExtrasMixin, WiringMixin
 from .more import MoreMixin, MoreWiringMixin, load_user_themes
 from .vim import VimMixin
-from .rebase import RebaseMixin
+from .rebase import Rebase
 from .overlays import OverlayMixin
 from .codeinsight import class_name
 from .javatools import Console
@@ -126,9 +126,17 @@ class FindBar:
         return self.matches
 
 
-class App(RemoteSyncMixin, LiveProfileMixin, NotebookVarsMixin, AiReviewMixin, AssistantFileMixin, SpellMixin, SessionMixin, JavaMonitorMixin, DebugMoreMixin, ContainersWindowMixin, TerminalTabsMixin, BigFileMixin, NotebookMixin, FoldersMixin, AutoTestMixin, LiveDebugMixin, SqlMixin, GitMoreMixin, TrustMixin, TreeMixin, ContainersMixin, TestDebugMixin, ServersMixin, VimMixin, RebaseMixin, OverlayMixin, RemoteMixin, MoreWiringMixin, MoreMixin, WiringMixin, ExtrasMixin, ToolsMixin, FeaturesMixin, DebugMixin, LangMixin, RunMixin, MultiDebugMixin, GitMixin, ActionsMixin):
+class App(RemoteSyncMixin, NotebookVarsMixin, AiReviewMixin, AssistantFileMixin, SpellMixin, DebugMoreMixin, ContainersWindowMixin, TerminalTabsMixin, BigFileMixin, NotebookMixin, FoldersMixin, AutoTestMixin, LiveDebugMixin, SqlMixin, TreeMixin, ContainersMixin, TestDebugMixin, ServersMixin, VimMixin, OverlayMixin, RemoteMixin, MoreWiringMixin, MoreMixin, WiringMixin, ExtrasMixin, ToolsMixin, FeaturesMixin, DebugMixin, LangMixin, RunMixin, MultiDebugMixin, GitMixin, ActionsMixin):
+    # parts of the IDE that are objects of their own (hooks.Part), not mixins: attribute -> class
+    PARTS = {'gitmore': GitTools, 'javamon': JavaMonitor, 'profiler': LiveProfiler, 'rebase': Rebase, 'session_ui': SessionPart,
+             'trust': Trust}
+
     def __init__(self, scr, path=None):
         self.term = scr
+        self.parts = []
+        for name, part in self.PARTS.items():
+            setattr(self, name, part(self))
+            self.parts.append(getattr(self, name))
         threading.excepthook = self.thread_error
         sys.setswitchinterval(0.001)     # background threads give way to the screen sooner
         from .updater import settings as _settings
@@ -347,7 +355,7 @@ class App(RemoteSyncMixin, LiveProfileMixin, NotebookVarsMixin, AiReviewMixin, A
         self.git_follow()
         self.sync_tick()
         self.multidebug_tick()
-        self.session_tick()
+        self.session_ui.session_tick()
         b = self.buf
         if b and b.lang and self.text_rect[2]:
             self.request_lsp_inlays(b, b.top, b.top + self.text_rect[2])

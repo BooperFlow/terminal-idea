@@ -1830,7 +1830,7 @@ class FeaturesMixin:
                                          ('Mute Breakpoints', '', self.toggle_mute_breakpoints)])
         add('Git', 'Branches…', [('Stash Changes…', '', self.git_stash), ('Unstash Changes…', '', self.git_unstash),
                                  ('Resolve Conflicts…', '', self.resolve_conflicts),
-                                 ('Interactive Rebase…', '', self.git_interactive_rebase),
+                                 ('Interactive Rebase…', '', self.rebase.git_interactive_rebase),
                                  ('Select Changes to Commit…', '', self.git_select_hunks)])
         for title, items in menus:
             if title == 'Run':
