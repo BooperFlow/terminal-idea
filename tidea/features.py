@@ -1129,11 +1129,16 @@ class FeaturesMixin:
         lang = b.lang
         family = EXTS['c'] + EXTS['cpp'] if lang in ('c', 'cpp') else EXTS.get(lang, ())
         files = [b.path] + [f for f in self.project.walk_files(None, family, limit=5000) if f != b.path]
-        bufs = {x.path: x for x in self.buffers}
+        bufs = {os.path.realpath(x.path): x for x in self.buffers if x.path}      # a file reached by a link is the open one too
         total = 0
         changed = 0
+        done = set()
         for f in files:
-            x = bufs.get(f)
+            real = os.path.realpath(f)
+            if real in done:
+                continue                                    # the same file under another name (a link)
+            done.add(real)
+            x = bufs.get(real)
             text = x.text() if x else '\n'.join(self._file_lines(f))
             new, n = refactor.change_signature_text(text, lang, name, new_name, params, new_params, defaults,
                                                     decl_pos=off if f == b.path else None)

@@ -146,34 +146,48 @@ def read_text(path, default=''):
 
 def write_bytes(path, data):
     """Replace the file in one step. Read-only files are refused; hard links and files in a folder where nothing can
-    be created are written in place."""
-    d = os.path.dirname(os.path.abspath(path))
+    be created are written in place. A link is kept: its target gets the new text, as in other editors. The temporary
+    file has a name nobody can guess and is made new, so a link that someone put in its place is not followed, and it
+    is on the disk (fsync) before it replaces the file."""
+    import tempfile
+    path = os.path.realpath(path)
+    d = os.path.dirname(path)
     os.makedirs(d, exist_ok=True)
     exists = os.path.exists(path)
     if exists and not os.access(path, os.W_OK):
         raise PermissionError(13, 'the file is read-only', path)
-    tmp = os.path.join(d, '.%s.tidea-tmp' % digest(os.path.basename(path).encode('utf-8', 'replace'))[:12])
-    f = None
+    fd = tmp = None
     if not (exists and os.stat(path).st_nlink > 1):
         try:
-            f = open(tmp, 'wb')
+            fd, tmp = tempfile.mkstemp(dir=d, prefix='.%s.' % digest(os.path.basename(path).encode('utf-8', 'replace'))[:12],
+                                       suffix='.tidea-tmp')
         except OSError:
             if not exists:
                 raise
-    if f is None:
+    if fd is None:
         with open(path, 'wb') as f:
             f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
         return
     try:
-        with f:
+        with os.fdopen(fd, 'wb') as f:
             f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
         if exists:
             shutil.copymode(path, tmp)
+        else:
+            os.chmod(tmp, 0o666 & ~_UMASK)           # a new file gets the usual permissions, not those of a temporary one
         os.replace(tmp, path)
     except BaseException:
         if os.path.exists(tmp):
             os.remove(tmp)
         raise
+
+
+_UMASK = os.umask(0)
+os.umask(_UMASK)
 
 
 def rewrite(path, text):

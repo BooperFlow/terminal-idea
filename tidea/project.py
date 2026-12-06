@@ -53,12 +53,28 @@ def forget_json(path=None):
 
 def save_json(path, data):
     forget_json(path)
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = path + '.tmp'
-    with open(tmp, 'w', encoding='utf-8') as f:
-        json.dump(data, f, indent=2, ensure_ascii=False)
-    os.replace(tmp, path)
+    save_private(path, json.dumps(data, indent=2, ensure_ascii=False).encode('utf-8'))
     forget_json(path)
+
+
+def save_private(path, data):
+    """A file of the IDE itself (settings, .tidea of a project): written whole and then put in place. The temporary file has a
+    name nobody can guess and is made new (a link that a project put there is not followed), and a link at path is replaced,
+    not written through."""
+    import tempfile
+    d = os.path.dirname(os.path.abspath(path))
+    os.makedirs(d, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=d, prefix='.' + os.path.basename(path) + '.', suffix='.tmp')
+    try:
+        with os.fdopen(fd, 'wb') as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+        raise
 
 
 def recent_projects():
@@ -129,11 +145,21 @@ class TreeNode:
         self.path, self.name, self.is_dir, self.depth = path, name, is_dir, depth
 
 
+def project_dir(root):
+    """The .tidea folder of a project; when the project made it a link or a file, a folder of the IDE in its cache instead:
+    what the IDE writes there must not land outside the project."""
+    d = os.path.join(root, '.tidea')
+    if os.path.islink(d) or (os.path.exists(d) and not os.path.isdir(d)):
+        import hashlib
+        return os.path.join(CACHE_HOME, 'projects', hashlib.sha1(os.path.realpath(root).encode('utf-8', 'replace')).hexdigest()[:16])
+    return d
+
+
 class Project:
     def __init__(self, root):
         self.root = os.path.realpath(root)
         self.name = os.path.basename(self.root) or self.root
-        self.cfg_dir = os.path.join(self.root, '.tidea')
+        self.cfg_dir = project_dir(self.root)
         self.config = load_json(os.path.join(self.cfg_dir, 'project.json'), {})
         self.config.setdefault('run_configs', [])
         self.config.setdefault('selected', '')
@@ -207,6 +233,8 @@ class Project:
     def compile_flags(self):
         """Extra javac flags: --release, --enable-preview and the Lombok processor."""
         rel = str(self.config.get('release') or '').strip()
+        if not rel.isdigit() or not 6 <= int(rel) <= 99:
+            rel = ''                # a number only: anything else would go to javac as flags (-processor of a jar of the project)
         ver = rel or (self.jdk_major if self.preview_works else '')
         if 0 < self.java_there < self.jdk_major and not (rel.isdigit() and int(rel) < self.java_there):
             ver = self.java_there

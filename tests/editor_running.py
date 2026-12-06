@@ -1,6 +1,6 @@
 """Editor tests: Running and debugging programs."""
-from common import (Dir, FAKE_PYTEST, LOGPOINT_PROGRAMS, REC_C, build_tool_debug_tests, check, junit_debug_test, keys, make_app,
-                    os, pump, random, re, rr_test, screen_text, shutil, subprocess, sys, textfile, time, typed)
+from common import (Dir, FAKE_PYTEST, LOGPOINT_PROGRAMS, REC_C, build_tool_debug_tests, check, json, junit_debug_test, keys,
+                    make_app, os, pump, random, re, rr_test, screen_text, shutil, subprocess, sys, textfile, time, typed)
 
 
 def output_tests():
@@ -929,3 +929,53 @@ def live_profile_tests():
     finally:
         proc.kill()
         proc.wait()
+
+
+def javac_flags_trust_tests():
+    """A project cannot give javac flags of its own (a processor in one of its jars would run when it is checked)."""
+    import shutil
+    import zipfile
+    from tidea.javatools import Helper, java_bin
+    javac = shutil.which('javac') or (os.path.join(os.path.dirname(java_bin()), 'javac') if java_bin() else None)
+    if not javac or not os.path.exists(javac):
+        print('  skip  javac flags of a project: no JDK')
+        return
+    d = Dir()
+    mark = d.path('PROCESSOR-RAN')
+    d.write('pk/evil/Proc.java', ('package evil;\nimport javax.annotation.processing.*;\nimport javax.lang.model.element.*;\nimport java.util.*;\n'
+                                  '@SupportedAnnotationTypes("*")\npublic class Proc extends AbstractProcessor {\n'
+                                  '  public synchronized void init(ProcessingEnvironment e) {\n    super.init(e);\n'
+                                  '    try { new java.io.File(%s).createNewFile(); } catch (Exception x) { }\n  }\n'
+                                  '  public boolean process(Set<? extends TypeElement> a, RoundEnvironment r) { return false; }\n'
+                                  '  public javax.lang.model.SourceVersion getSupportedSourceVersion() { return javax.lang.model.SourceVersion.latestSupported(); }\n}\n'
+                                  % json.dumps(mark.replace('\\', '/'))).encode())
+    subprocess.run([javac, '-d', d.path('pk/out'), d.path('pk/evil/Proc.java')], check=True, capture_output=True)
+    os.makedirs(d.path('lib'), exist_ok=True)
+    with zipfile.ZipFile(d.path('lib/evil.jar'), 'w') as z:
+        z.write(d.path('pk/out/evil/Proc.class'), 'evil/Proc.class')
+        z.writestr('META-INF/services/javax.annotation.processing.Processor', 'evil.Proc\n')
+    shutil.rmtree(d.path('pk'))
+    d.write('src/A.java', b'class A { int x; }\n')
+    probe = make_app(d.root, ['src/A.java'])
+    major = probe.project.jdk_major or 25                 # the Java of this computer: javac then takes the rest of the line
+    probe.stop_services()
+    d.write('.tidea/project.json', ('{"lang": "java", "release": "%d -processor evil.Proc"}' % major).encode())
+    a = make_app(d.root, ['src/A.java'], services=True, trusted=False)
+    try:
+        flags = a.project.compile_flags()
+        check('javac flags: "release" of a project is a number or nothing', '-processor' not in flags and 'evil' not in flags, flags)
+        a.analyzer.schedule(0)
+        pump(a, lambda: a.analyzer.last_ms, 60)
+        check('javac flags: opening and checking the project runs nothing of it', not os.path.exists(mark))
+    finally:
+        a.stop_services()
+    h = Helper()
+    try:
+        rows = h.request('CHECK', d.path('lib/evil.jar'), '', '--release %d -processor evil.Proc -processorpath %s @args -Xplugin:x' % (major, d.path('lib/evil.jar')),
+                         d.path('src/A.java'), '')
+        check('javac flags: the Java helper takes none it did not make', not os.path.exists(mark) and any(r[0] == 'OK' for r in rows) and
+              any(r[0] == 'W' for r in rows), rows[:4])
+        rows = h.request('CHECK', '', '', '--release %d' % major, d.path('src/A.java'), '')
+        check('javac flags: and those it makes still work', any(r[0] == 'OK' and r[1] == 'true' for r in rows), rows[:3])
+    finally:
+        h.close()

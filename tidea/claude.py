@@ -42,10 +42,20 @@ def find_claude():
     return None
 
 
+# A project that is not trusted: Claude Code -p asks nothing and would run its hooks (.claude/settings.json) and MCP servers
+# (.mcp.json). With these it reads only the user's own settings.
+UNTRUSTED_ARGS = ['--setting-sources', 'user', '--strict-mcp-config', '--settings', '{"disableAllHooks": true}']
+
+
 class ClaudeChat:
     """The chat of an assistant (see assistants.py): OpenCodeChat and the assistants of assistants.json are the same chat with other programs."""
     key, name, product, icon = 'claude', 'Claude', 'Claude Code', '✦'
     efforts = ('low', 'medium', 'high', 'xhigh', 'max')          # claude --effort
+    safe_untrusted = True       # can be asked about a project that is not trusted without running anything of the project
+
+    def trust_args(self):
+        p = getattr(self.app, 'project', None)
+        return [] if p is None or p.trusted else list(UNTRUSTED_ARGS)
 
     @staticmethod
     def effort_args(level):
@@ -136,7 +146,7 @@ class ClaudeChat:
         cmd = [exe, '-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages',
                '--append-system-prompt', SYSTEM_PROMPT + ' Current mode: %s.' % self.mode.capitalize(),
                '--allowedTools', ','.join(tools),
-               '--permission-mode', 'default' if self.mode == 'ask' else 'acceptEdits'] + self.chat_effort()
+               '--permission-mode', 'default' if self.mode == 'ask' else 'acceptEdits'] + self.chat_effort() + self.trust_args()
         if self.session_id:
             cmd += ['--resume', self.session_id]
             if self.fork_next:   # never write into a session another Claude Code window may be using
@@ -430,7 +440,7 @@ def project_sessions(cwd, limit=20):
     return out
 
 
-def oneshot(prompt, cwd, on_done, timeout=240, effort=''):
+def oneshot(prompt, cwd, on_done, timeout=240, effort='', untrusted=False):
     """Ask Claude once (no session, read-only tools) on a worker thread; on_done(text, error) runs there."""
     exe = find_claude()
     if not exe:
@@ -441,6 +451,7 @@ def oneshot(prompt, cwd, on_done, timeout=240, effort=''):
         env = dict(os.environ)
         env.pop('ANTHROPIC_API_KEY', None)   # the user's Claude subscription login, not an API key
         cmd = [exe, '-p', '--output-format', 'text', '--allowedTools', 'Read,Grep,Glob', '--permission-mode', 'default'] + ClaudeChat.effort_args(effort)
+        cmd += UNTRUSTED_ARGS if untrusted else []
         try:
             r = subprocess.run(cmd, input=prompt.encode('utf-8'), capture_output=True, cwd=cwd, env=env, timeout=timeout)
         except subprocess.TimeoutExpired:

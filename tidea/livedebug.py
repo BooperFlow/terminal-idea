@@ -163,9 +163,8 @@ class PythonLive(Live, PythonBackend):
         start = 'exec(compile(open(%r, encoding="utf-8").read(), %r, "exec"), {"__name__": "tidea_live", "__file__": %r, "PORT": %d})' % (helper, helper, helper, port)
         code = "exec(bytes.fromhex('%s').decode())" % start.encode().hex()           # nothing in it needs quoting
         script = os.path.join(self.app.project.cfg_dir, 'attach.gdb')
-        os.makedirs(os.path.dirname(script), exist_ok=True)
-        with open(script, 'w') as f:
-            f.write(PYTHON_ATTACH.format(code=code))
+        from .project import save_private
+        save_private(script, PYTHON_ATTACH.format(code=code).encode('utf-8'))
         try:
             place = script
             if elsewhere(self.app):

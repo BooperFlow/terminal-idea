@@ -274,9 +274,9 @@ class ToolsMixin:
             con.write('\n' + text + '\n', 'out')
             hist = os.path.join(self.project.cfg_dir, 'http-history')
             try:
-                os.makedirs(hist, exist_ok=True)
-                with open(os.path.join(hist, time.strftime('%Y%m%d-%H%M%S') + '.txt'), 'w', encoding='utf-8') as f:
-                    f.write('%s %s\nHTTP %d %s\n\n%s\n' % (method, url, status, reason, text))
+                from .project import save_private
+                save_private(os.path.join(hist, time.strftime('%Y%m%d-%H%M%S') + '.txt'),
+                             ('%s %s\nHTTP %d %s\n\n%s\n' % (method, url, status, reason, text)).encode('utf-8'))
             except OSError:
                 pass
             self.post(lambda: self.status('HTTP %d %s in %d ms' % (status, reason, ms), error=status >= 400))

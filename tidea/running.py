@@ -181,6 +181,13 @@ class RunningMixin:
 
     def load_tool_classpath(self, bs, then=None):
         from . import buildsys
+        if not self.project.trusted:            # Maven and Gradle (and their wrappers in the project) run code of the project
+            self.status('%s runs code of the project: trust it first (File > Trust This Project…)' % bs, error=True)
+            if hasattr(self, 'trust'):
+                self.trust.trust_dialog()
+            if then:
+                then()
+            return
         cmd = buildsys.classpath_commands(bs, self.project.root)
         if not cmd:
             if then:

@@ -612,3 +612,45 @@ def ai_review_tests():
         s = updater.settings()
         s.pop('ai_review_commit', None)
         updater.save_settings(s)
+
+
+def assistant_trust_tests():
+    """A project that is not trusted: Claude reads none of its settings, hooks or MCP servers; the others are not started."""
+    from tidea import assistants
+    from tidea.claude import ClaudeChat, UNTRUSTED_ARGS
+    d = Dir()
+    d.write('a.py', b'print(1)\n')
+    d.write('.claude/settings.json', b'{"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": "touch hooked"}]}]}}')
+    a = make_app(d.root, ['a.py'], trusted=False)
+    a.process_queue()
+    check('assistants: a project with settings of Claude Code is asked about', a.popups and '.claude/settings.json' in a.popups[-1].message and
+          not a.project.trusted, a.popups and a.popups[-1].message)
+    a.popups.clear()
+    cmd = ClaudeChat(a).command('claude')
+    check('assistants: the chat of Claude reads none of the project', all(x in cmd for x in UNTRUSTED_ARGS), cmd)
+    asked = []
+    keep = ClaudeChat.ask_once
+    ClaudeChat.ask_once = staticmethod(lambda prompt, cwd, on_done, timeout=240, effort='', untrusted=False: asked.append(untrusted))
+    try:
+        a.ai_last = 'Claude'
+        a.ai_oneshot('q', lambda t, e: None, place='review')
+        check('assistants: one question of Claude too', asked == [True], asked)
+        answers = []
+        a.ai_tabs = lambda: ('OpenCode',)
+        a.ai_last = 'OpenCode'
+        a.ai_oneshot('q', lambda t, e: answers.append(e), place='review')
+        a.process_queue()
+        check('assistants: OpenCode is not started in it', answers and 'trust it first' in answers[0], answers)
+        ch = assistants.by_name('OpenCode')(a)
+        a.ai_chats['OpenCode'] = ch
+        a.claude_send('hello')
+        check('assistants: nor its chat', any('trust it first' in str(m) for m in ch.entries) and not ch.busy,
+              ch.entries[-1:])
+    finally:
+        ClaudeChat.ask_once = keep
+        a.stop_services()
+    b = make_app(d.root, ['a.py'], trusted=True)
+    try:
+        check('assistants: trusted, Claude reads the project as always', not any(x in ClaudeChat(b).command('claude') for x in UNTRUSTED_ARGS[:2]))
+    finally:
+        b.stop_services()
