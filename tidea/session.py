@@ -336,6 +336,19 @@ def serve(sock_path, argv, env, rows, cols, where):
 
 
 GUESTS_TYPE = re.compile(rb'\x1b\]777;tidea-guests-type;([01])\x07')
+MARK = b'\x1b]777;'
+
+
+def split_mark(data):
+    """(what can be handled now, what waits): a mark of the IDE (detach, guests, share) cut in two by a read waits for its
+    end, or it would be neither seen nor kept from the terminals. Ordinary escape codes go on at once."""
+    i = data.rfind(b'\x1b')
+    if i < 0 or len(data) - i > 512:
+        return data, b''
+    tail = data[i:]
+    if b'\x07' in tail or not (MARK.startswith(tail) or tail.startswith(MARK)):
+        return data, b''
+    return data[:i], tail
 SHARE = re.compile(rb'\x1b\]777;tidea-share;([\w.-]*)\x07')
 
 
@@ -363,6 +376,7 @@ class Hub:
         self.clients = {}                   # socket -> {'role': 'owner'|'guest', 'buf': bytes, 'uid': …}
         self.guests_type = False
         self.share = None                   # (socket, path, folder, user)
+        self.held = b''                     # the beginning of a mark of the IDE that the next output completes
         self.write_state()
 
     def owner(self):
@@ -385,6 +399,7 @@ class Hub:
             self.write_state()
 
     def output(self, data):
+        data, self.held = split_mark(self.held + data)
         detach = DETACH in data
         if detach:
             data = data.replace(DETACH, b'')

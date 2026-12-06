@@ -930,3 +930,24 @@ def remote_copy_tests():
     finally:
         os.environ['PATH'] = old_path
         a.stop_services()
+
+
+def session_mark_tests():
+    """A mark of the IDE (guests may type, detach) cut in two by a read is still seen, and none of it reaches the terminals."""
+    from tidea import session
+    full = b'frame\x1b[31m\x1b]777;tidea-guests-type;1\x07rest'
+    for cut in range(len(full) + 1):
+        hub = session.Hub.__new__(session.Hub)
+        hub.held, hub.guests_type, hub.clients, hub.sent = b'', False, {}, []
+        hub.write_state = lambda: None
+        hub.owner = lambda: None
+        hub.send = lambda c, data: hub.sent.append(data)
+        hub.clients = {'t': {'role': 'owner'}}
+        hub.output(full[:cut])
+        hub.output(full[cut:])
+        shown = b''.join(hub.sent)
+        if not hub.guests_type or b'777' in shown or shown != b'frame\x1b[31mrest':
+            check('session: a mark cut at %d is seen and not shown' % cut, False, (hub.guests_type, shown))
+            break
+    else:
+        check('session: a mark cut anywhere by a read is seen and not shown', True)

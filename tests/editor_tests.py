@@ -62,6 +62,7 @@ SUITES = [          # (group, title, test) in the order they always had
     ('running', 'New code in a Python program', editor_running.python_new_code_tests),
     ('running', 'Java threads and memory', editor_running.java_monitor_tests),
     ('remote', 'Sessions over SSH', editor_remote.session_tests),
+    ('remote', 'Marks of the IDE cut by a read', editor_remote.session_mark_tests),
     ('remote', 'Guests in a session', editor_remote.session_guest_tests),
     ('remote', 'Windows: sessions and spelling', editor_remote.windows_session_tests),
     ('ai', 'A spell checker that ends', editor_ai.spell_helper_crash_tests),
