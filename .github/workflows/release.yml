@@ -10,6 +10,11 @@ on:
 permissions:
   contents: read
 
+env:
+  # the editor tests one group after another, as before: groups at once on the few processors of CI made tests that
+  # measure time fail now and then (logpoints, settings, guests, attaching, the end of a Go program)
+  TIDEA_TEST_JOBS: '1'
+
 jobs:
   deb:
     name: Debian package (built and installed on Debian 13)
@@ -355,7 +360,6 @@ jobs:
       - name: Tests (languages, Python + Java debugger, C via MinGW gdb when present)
         env:
           TIDEA_PY314: ${{ steps.py314.outputs.python-path }}
-          TIDEA_TEST_JOBS: '2'            # few processors: three groups at once made timing tests fail now and then
         run: python tests/run_tests.py
       - name: Build tidea.exe
         run: |
