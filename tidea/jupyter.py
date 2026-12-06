@@ -210,6 +210,7 @@ class JupyterKernel:
         self.ready = threading.Event()
         self.error = None
         self.info, self.iopub_seen = None, False
+        self.life = threading.Lock()         # starting and stopping the process: a start again after stop() starts nothing
         self._start()
 
     def _start(self):
@@ -229,8 +230,11 @@ class JupyterKernel:
             json.dump(conn, f)
         argv = [a.replace('{connection_file}', self.conn_file).replace('{resource_dir}', spec['dir']) for a in spec['argv']]
         env = dict(os.environ, **{k: str(v) for k, v in (spec.get('env') or {}).items()})
-        self.proc = proc = subprocess.Popen(argv, cwd=folder, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                            **popen_group_kwargs())
+        with self.life:
+            if self.stopping:                   # stopped while the kernel that ended at once was about to start again
+                return
+            self.proc = proc = subprocess.Popen(argv, cwd=folder, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                                stderr=subprocess.STDOUT, **popen_group_kwargs())
         threading.Thread(target=self._log, args=(proc,), daemon=True).start()
         threading.Thread(target=self._connect, args=(proc,), daemon=True).start()
 
@@ -389,7 +393,8 @@ class JupyterKernel:
     def stop(self, wait=False):
         """Ask the kernel to end; one that does not within 3 s is killed. wait: now (the IDE ends: a thread would end with it
         and leave the kernel running), else in the background."""
-        self.stopping = True
+        with self.life:
+            self.stopping = True
         if self.proc.poll() is None:
             self.request('control', 'shutdown_request', {'restart': False})
 
