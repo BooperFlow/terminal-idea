@@ -981,3 +981,19 @@ def javac_flags_trust_tests():
         check('javac flags: and those it makes still work', any(r[0] == 'OK' and r[1] == 'true' for r in rows), rows[:3])
     finally:
         h.close()
+
+
+def gdb_quoting_tests():
+    """A line break in a file name or condition stays inside the C string of gdb/MI: it starts no other command."""
+    import shutil
+    from tidea.debugger import GdbBackend
+    d = Dir()
+    mark = d.path('RAN')
+    name = 'x.c\n-interpreter-exec console "shell touch %s"' % mark
+    q = GdbBackend._q(name)
+    check('gdb: a name with a line break is one line', '\n' not in q and '\r' not in q, q)
+    if not shutil.which('gdb'):
+        print('  skip  gdb itself: not installed')
+        return
+    r = subprocess.run(['gdb', '--interpreter=mi', '-nx', '-q'], input='-break-insert -f %s\n-gdb-exit\n' % q, capture_output=True, text=True, timeout=30)
+    check('gdb: and gdb takes it as one name', not os.path.exists(mark) and r.stdout.count('^done') == 1, r.stdout[-300:])

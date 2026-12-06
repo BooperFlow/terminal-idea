@@ -441,8 +441,8 @@ class ForeignKernel(Kernel):
         self.waiting = []
         self.jk.interrupt()
 
-    def stop(self):
-        self.jk.stop()
+    def stop(self, wait=False):
+        self.jk.stop(wait)
 
     def ended(self):
         if self.running is not None and not self.jk.stopping:
@@ -778,14 +778,14 @@ class NotebookMixin:
             return None
         return super().action_stop()
 
-    def stop_notebooks(self, keep=()):
+    def stop_notebooks(self, keep=(), wait=False):
         for uid, k in list(self.kernels.items()):
             if uid not in keep:
                 del self.kernels[uid]
-                k.stop()
+                k.stop(wait) if isinstance(k, ForeignKernel) else k.stop()
 
     def on_stop_services(self):
-        self.stop_notebooks()
+        self.stop_notebooks(wait=True)             # the IDE ends: no kernel is left running
 
     def restart_services(self):
         kernels, self.__dict__['_kernels'] = self.kernels, {}            # new settings do not end the notebooks

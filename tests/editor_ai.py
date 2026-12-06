@@ -654,3 +654,41 @@ def assistant_trust_tests():
         check('assistants: trusted, Claude reads the project as always', not any(x in ClaudeChat(b).command('claude') for x in UNTRUSTED_ARGS[:2]))
     finally:
         b.stop_services()
+
+
+def assistant_revert_tests():
+    """Reverting an assistant's change does not silently undo what the user did after it."""
+    d = Dir()
+    d.write('a.txt', b'original\n')
+    a = make_app(d.root, ['a.txt'])
+    try:
+        pre = {d.path('a.txt'): b'original\n', d.path('new.txt'): None}
+        d.write('a.txt', b'by claude\n')                       # what the assistant did
+        d.write('new.txt', b'made by claude\n')
+        a.buf.reload()
+        a.claude_review_offer(pre, 'Claude')
+        offer = a.popups.pop()
+        d.write('a.txt', b'my important work saved\n')         # the user goes on: saves one file, types in the other
+        a.buf.reload()
+        n = a.open_file(d.path('new.txt'))
+        n.lines[0] = 'my unsaved words'
+        n.changed(0)
+        press_ = next(fn for label, fn in offer.buttons if label == 'Revert All')
+        press_()
+        ask = a.popups[-1] if a.popups else None
+        check('revert: changes made after the assistant are asked about first', ask is not None and 'a.txt' in ask.message and 'new.txt' in ask.message,
+              ask and ask.message)
+        check('revert: and nothing is undone before', d.read('a.txt') == b'my important work saved\n' and os.path.exists(d.path('new.txt')))
+        next(fn for label, fn in ask.buttons if label == 'Revert All Anyway')()
+        a.popups.clear()
+        hist = a.history.list(d.path('a.txt'))
+        check('revert: done when the user says so', d.read('a.txt') == b'original\n' and not os.path.exists(d.path('new.txt')))
+        check('revert: the unsaved text stays in its tab', any(b.path == d.path('new.txt') and b.lines[0] == 'my unsaved words' for b in a.buffers),
+              [b.name for b in a.buffers])
+        texts = []
+        for v in hist:
+            with open(v['file'], encoding='utf-8', errors='replace') as f:
+                texts.append(f.read())
+        check('revert: what was there is in Local History', any('my important work saved' in t for t in texts), [v['label'] for v in hist])
+    finally:
+        a.stop_services()

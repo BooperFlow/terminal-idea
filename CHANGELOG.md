@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.17.4
+- Fixed: reverting an assistant's change (Revert, Revert All) undid what you had changed after it without a word and closed a tab with unsaved text. Now it asks when a file was changed since, keeps what was there in Local History, and leaves a tab with unsaved text open.
+- **Security**: the messages of the IDE to its session (Guests May Type, Share Session, Detach) carry a key of the session, so a program whose output reaches the terminal (git clone, Claude Code full screen) cannot forge them.
+- Fixed: an escape code with a huge number (`printf '\e[2000000000@'`, or `cat` of such a file) in the terminal ate the memory, and one with thousands of digits stopped the terminal.
+- Fixed: a Jupyter kernel that did not answer was left running when the IDE ended, and connection files of restarted kernels stayed in the temporary folder.
+- gdb: a line break in a file name or a condition cannot end a command and start another.
+
 ## 2.17.3
 - **Security**: a `"release"` setting in a project's `.tidea/project.json` could carry javac flags, so checking the project ran an annotation processor of one of its jars, without any question. The value is a number now, and the Java helper takes only the flags the IDE itself makes.
 - **Security**: a project could put links where the IDE writes its temporary and own files (`.tidea/…`) and so overwrite files outside it. Temporary files now have names nobody can guess and are made new; the IDE's own files replace a link instead of writing through it; a `.tidea` that is a link is not used.
