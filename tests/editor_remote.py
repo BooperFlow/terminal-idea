@@ -1001,3 +1001,43 @@ def terminal_flood_tests():
     check('terminal: huge numbers in escape codes do no harm', time.time() - t0 < 2 and longest <= 80, (round(time.time() - t0, 2), longest))
     t.feed('\x1b[2;3Hxy')
     check('terminal: and it goes on as before', t.row == 1 and t.col == 4, (t.row, t.col))
+
+
+def sync_race_tests():
+    """A file saved here while a sync talks to the server is neither overwritten by the server's version nor deleted."""
+    if os.name == 'nt':
+        print('  skip  the stand-in ssh is a script for Linux and macOS')
+        return
+    import time
+    from tidea.remotesync import Mirror
+    bins = Dir()
+    os.chmod(bins.write('ssh', ('#!%s\n' % sys.executable + FAKE_SSH_COPY).encode()), 0o755)
+    old_path = os.environ['PATH']
+    os.environ['PATH'] = bins.root + os.pathsep + old_path
+    try:
+        srv, here = Dir(), Dir()
+        srv.write('a.py', b'one\n')
+        srv.write('b.py', b'gone soon\n')
+        m = Mirror('host', srv.root, here.root, os.path.join(here.root, '..', 'state-%d.json' % os.getpid()))
+        m.sync()
+        check('sync race: the first sync copies the files', here.read('a.py') == b'one\n' and here.read('b.py') == b'gone soon\n')
+        time.sleep(1.1)
+        srv.write('a.py', b'changed on the server\n')        # the server changes a.py and removes b.py
+        os.remove(srv.path('b.py'))
+        real_fetch, real_list = m.fetch, m.remote_list
+
+        def save_meanwhile(*a, **k):                         # the user saves while the server is asked
+            here.write('a.py', b'my words, saved now\n')
+            here.write('b.py', b'my words in b\n')
+            return real_list(*a, **k)
+        m.remote_list = save_meanwhile
+        res = m.sync()
+        m.remote_list, m.fetch = real_list, real_fetch
+        check('sync race: a file saved meanwhile is not overwritten', here.read('a.py') == b'my words, saved now\n' and
+              here.read('a.py.from-server') == b'changed on the server\n' and 'a.py' in res['conflicts'], (here.read('a.py'), res))
+        check('sync race: nor deleted', here.read('b.py') == b'my words in b\n' and 'b.py' not in res['deleted_here'], res)
+        res = m.sync()
+        check('sync race: the next sync takes them to the server', srv.read('a.py') == b'my words, saved now\n' and
+              srv.read('b.py') == b'my words in b\n', (srv.read('a.py'), srv.read('b.py'), res))
+    finally:
+        os.environ['PATH'] = old_path

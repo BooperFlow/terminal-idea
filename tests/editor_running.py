@@ -784,7 +784,9 @@ def logpoint_tests():
             a.action_debug()
             ended = pump(a, lambda: a.debug and a.debug.state == 'terminated' and text_().count('i * 10 = ') >= 3, 90)
             check('%s: a logpoint prints and does not stop' % lang, ended and all('i * 10 = %d' % v in text_() for v in (0, 10, 20)) and 'total' in text_(),
-                  text_()[-400:])
+                  {'console': text_()[-400:], 'ended': ended, 'state': a.debug and a.debug.state, 'status': a.status_text,   # it fails now and then
+                   'breakpoints': a.all_breakpoints(lang) if hasattr(a, 'all_breakpoints') else None, 'props': dict(a._bp_props()),
+                   'logpoint': a.logpoint(path, row) if hasattr(a, 'logpoint') else None})
             a._bp_props().clear()
             a.action_debug()
             pump(a, lambda: a.debug and a.debug.suspended, 90)

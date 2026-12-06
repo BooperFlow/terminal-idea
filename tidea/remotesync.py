@@ -166,25 +166,44 @@ class Mirror:
         os.utime(p, (mtime, mtime))
         return os.stat(p)
 
-    def pull(self, rels):
-        """Files of the server to this computer."""
-        got = {}
+    def stamp(self, rel):
+        """(mtime_ns, size) of the file here now, or None."""
+        try:
+            st = os.lstat(self.local_path(rel))
+        except (OSError, SyncError):
+            return None
+        return (st.st_mtime_ns, st.st_size)
+
+    def pull(self, rels, before=None):
+        """Files of the server to this computer -> ({rel: stamps}, [rel changed here meanwhile]). before: {rel: stamp} when
+        the round began; a file saved here since then is kept, and the server's one goes next to it (….from-server)."""
+        got, late = {}, []
         for rel, (data, mtime, mode, size) in self.fetch(rels).items():
+            if before is not None and self.stamp(rel) != (tuple(before[rel]) if rel in before else None):
+                self.write_local(rel, data, mtime, mode, name=rel + self.CONFLICT)
+                late.append(rel)
+                continue
             st = self.write_local(rel, data, mtime, mode)
             got[rel] = (st.st_mtime_ns, st.st_size, mtime, size)
-        return got
+        return got, late
 
     def delete_remote(self, rels):
         if rels:
             data = b''.join(b'./' + rel.encode('utf-8', 'surrogateescape') + b'\0' for rel in rels)
             self.run('cd %s && xargs -0 rm -f --' % shlex.quote(self.path), data)
 
-    def delete_local(self, rels):
+    def delete_local(self, rels, before=None):
+        """Remove files here that the server removed -> the ones kept because they were changed here meanwhile."""
+        kept = []
         for rel in rels:
+            if before is not None and self.stamp(rel) != (tuple(before[rel]) if rel in before else None):
+                kept.append(rel)                # saved here since the round began: it goes to the server next time
+                continue
             try:
                 os.remove(self.local_path(rel))
-            except OSError:
+            except (OSError, SyncError):
                 pass
+        return kept
 
     # ---------- the sync
     CONFLICT = '.from-server'
@@ -224,9 +243,11 @@ class Mirror:
             to_pull = sorted(changed_there - changed_here - gone_here)
             to_del_there = sorted(gone_here - changed_there)
             to_del_here = sorted(gone_there - changed_here)
-            for rel, v in self.pull(to_pull).items():
+            pulled, late = self.pull(to_pull, local)
+            for rel, v in pulled.items():
                 state[rel] = list(v)
                 res['pulled'].append(rel)
+            res['conflicts'] += late                 # saved here while the server's version came: both are kept
             for rel, v in self.push(to_push).items():
                 state[rel] = list(v)
                 res['pushed'].append(rel)
@@ -234,8 +255,8 @@ class Mirror:
                 self.delete_remote(to_del_there)
                 res['deleted_there'] = to_del_there
             if to_del_here:
-                self.delete_local(to_del_here)
-                res['deleted_here'] = to_del_here
+                kept = self.delete_local(to_del_here, local)
+                res['deleted_here'] = [r for r in to_del_here if r not in kept]
             for rel in to_del_there + to_del_here:
                 state.pop(rel, None)
             if any(res.values()):

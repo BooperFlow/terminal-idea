@@ -391,6 +391,24 @@ def notebook_vars_tests():
         languages.set_python('')
 
 
+def running(pid):
+    """True when the process runs (a killed one that nobody has waited for yet, a zombie, does not); it is killed then."""
+    if not pid:
+        return False
+    try:
+        os.kill(pid, 0)
+    except OSError:
+        return False
+    r = subprocess.run(['ps', '-o', 'stat=', '-p', str(pid)], capture_output=True, text=True)
+    if r.stdout.strip().startswith('Z') or not r.stdout.strip():
+        return False
+    try:
+        os.kill(pid, 9)
+    except OSError:
+        pass
+    return True
+
+
 def kernel_exit_tests():
     """A Jupyter kernel that does not answer is not left running when the IDE ends, and its connection files go."""
     if os.name == 'nt':
@@ -398,6 +416,7 @@ def kernel_exit_tests():
         return
     import glob
     import tempfile
+    import time
     d = Dir()
     # the first start ends at once (the IDE starts it again, with a new connection file), the second does not answer
     d.write('k.py', b'import os, signal, sys, time\nif not os.path.exists(sys.argv[1] + ".once"):\n    open(sys.argv[1] + ".once", "w").close()\n'
@@ -408,18 +427,20 @@ def kernel_exit_tests():
     script = ('import sys, time\nsys.path.insert(0, %r)\nfrom tidea.jupyter import JupyterKernel\n'
               'spec = {"name": "deaf", "dir": %r, "argv": [sys.executable, %r, %r]}\n'
               'k = JupyterKernel(None, None, spec, %r, lambda m: None, lambda: None)\n'
-              'time.sleep(3)\nk.stop(wait=True)\n'
-              % (root, d.root, d.path('k.py'), d.path('pid'), d.root))
+              'import os\nend = time.time() + 30\nwhile not os.path.exists(%r) and time.time() < end:\n    time.sleep(0.1)\n'
+              'time.sleep(0.3)\nk.stop(wait=True)\n'
+              % (root, d.root, d.path('k.py'), d.path('pid'), d.root, d.path('pid')))
     subprocess.run([sys.executable, '-c', script], timeout=60, capture_output=True)
     pid = int(d.read('pid') or b'0')
-    alive = False
-    if pid:
-        try:
-            os.kill(pid, 0)
-            alive = True
-            os.kill(pid, 9)
-        except OSError:
-            pass
+    alive = running(pid)
     check('kernels: one that does not answer is not left running when the IDE ends', pid and not alive, pid)
     left = set(glob.glob(os.path.join(tempfile.gettempdir(), 'tidea-kernel-*.json'))) - before
     check('kernels: no connection file of it is left, also of a start before', not left, sorted(left))
+    # stopped at once, while the first start is ending: the IDE must not start it again after it was stopped
+    os.remove(d.path('pid'))
+    os.remove(d.path('pid.once'))
+    script2 = script.replace('import os\nend = time.time() + 30', 'k.stop(wait=True)\nimport os\nend = time.time() + 3')
+    subprocess.run([sys.executable, '-c', script2], timeout=60, capture_output=True)
+    time.sleep(1)
+    pid = int(d.read('pid') or b'0') if os.path.exists(d.path('pid')) else 0
+    check('kernels: stopped while it starts again, none is left', not running(pid), pid)
