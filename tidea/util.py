@@ -21,8 +21,26 @@ def cw(ch):
     return 2 if unicodedata.east_asian_width(ch) in ('W', 'F') else 1
 
 
+def _narrow_class():
+    """A regex class of the printable characters below U+3000 that take one cell each (Latin, Cyrillic, box drawing…)."""
+    runs, start = [], None
+    for o in range(0x20, 0x3000):
+        one = not (0x7f <= o < 0xa0) and cw(chr(o)) == 1
+        if one and start is None:
+            start = o
+        elif not one and start is not None:
+            runs.append((start, o - 1))
+            start = None
+    if start is not None:
+        runs.append((start, 0x2fff))
+    return ''.join(re.escape(chr(a)) + ('-' + re.escape(chr(b)) if b > a else '') for a, b in runs)
+
+
+narrow = re.compile('[%s]*' % _narrow_class()).fullmatch      # narrow(s) -> a match when each character is one cell
+
+
 def swidth(s):
-    if s.isascii():
+    if s.isascii() or narrow(s):
         return len(s)
     return sum(cw(c) for c in s)
 

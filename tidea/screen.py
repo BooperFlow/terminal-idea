@@ -7,7 +7,7 @@ is sent with a single write, wrapped in synchronized-output mode, with the curso
 """
 import os
 
-from .util import cw
+from .util import cw, narrow
 
 
 class Screen:
@@ -40,6 +40,16 @@ class Screen:
             return
         row = self.cells[y]
         end = self.w if maxw is None else min(self.w, x + maxw)
+        if x >= 0 and (text.isprintable() if text.isascii() else narrow(text)):   # the usual case: one cell a character, at once
+            n = min(len(text), end - x)
+            if n <= 0:
+                return
+            if x > 0 and row[x][0] == '':          # overwriting the right half of a wide char
+                row[x - 1] = (' ', row[x - 1][1])
+            row[x:x + n] = [(ch, style) for ch in (text if n == len(text) else text[:n])]
+            if x + n < self.w and row[x + n][0] == '':
+                row[x + n] = (' ', style)
+            return
         for ch in text:
             if x >= end:
                 break

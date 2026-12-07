@@ -71,6 +71,7 @@ class View:
         self.screen = Screen(app.theme, write=self.send)
         self.term = None                     # the Terminal window: a shell of its own
         self.click = []
+        self.bsel = self.bsel_anchor = self.mouse_down = None      # text selected with the mouse, as at the bottom of the IDE
 
     def send(self, data):
         if self.closed:
@@ -223,15 +224,18 @@ class Views(Part):
     def as_view(self, view):
         """For a moment the IDE draws and takes keys for this window: its size, its tool window, its terminal."""
         app = self.app
-        names = ('screen', 'H', 'W', 'bottom_tab', 'focus', 'click', 'terminal', 'r_bottom')
+        names = ('screen', 'H', 'W', 'bottom_tab', 'focus', 'click', 'terminal', 'r_bottom', 'r_project', 'zoomed', 'bsel',
+                 'bsel_anchor', 'mouse_down')
         saved = {n: getattr(app, n, None) for n in names}
         try:
             app.screen, app.H, app.W = view.screen, view.h, view.w
             app.bottom_tab, app.focus, app.click = view.tab, 'bottom', []
-            app.terminal, app.r_bottom = view.term, (0, 0, view.h, view.w)
+            app.terminal, app.r_bottom, app.r_project, app.zoomed = view.term, (0, 0, view.h, view.w), (0, 0, 0, 0), None
+            app.bsel, app.bsel_anchor, app.mouse_down = view.bsel, view.bsel_anchor, view.mouse_down
             yield
         finally:
             view.click = app.click
+            view.bsel, view.bsel_anchor, view.mouse_down = app.bsel, app.bsel_anchor, app.mouse_down
             for n, v in saved.items():
                 setattr(app, n, v)
 
@@ -265,6 +269,7 @@ class Views(Part):
                 cursor = app.draw_session(view.term, 1, 0, view.h - 1, view.w, True)
             else:
                 cursor = app.draw_tab_body(view.tab, body)
+            app.draw_bsel()
             view.screen.flush(cursor)
 
     def event(self, view, msg):
@@ -276,9 +281,22 @@ class Views(Part):
             view.screen.invalidate()
         elif 'k' in msg:
             k = msg['k']
+            if isinstance(k, list):
+                k = tuple(k)                 # ('Paste', text) comes as a list in JSON
+            if not (isinstance(k, str) or len(k) == 2 and k[0] == 'Paste' and isinstance(k[1], str)):
+                return
             if k == 'C-q':
                 self.closed(view)
                 return
+            if view.bsel and k not in ('FocusIn', 'FocusOut'):
+                copy = k in ('C-c', 'C-S-c', 'C-Insert', 'M-w')
+                if copy:
+                    with self.as_view(view):
+                        app.bsel_copy()
+                view.bsel = None
+                if copy:
+                    app.dirty = True
+                    return
             with self.as_view(view):
                 if view.tab == 'Terminal' and view.term is not None:
                     if not app.terminal_key(k):
@@ -295,13 +313,20 @@ class Views(Part):
             x, y, bstate = msg['m']
             with self.as_view(view):
                 if bstate & curses.BUTTON4_PRESSED or bstate & curses.BUTTON5_PRESSED:
-                    up = bool(bstate & curses.BUTTON4_PRESSED)
-                    if view.tab == 'Terminal' and view.term is not None:
-                        view.term.scroll = max(0, view.term.scroll + (3 if up else -3))
-                    else:
-                        for _ in range(3):
-                            app.bottom_key('Up' if up else 'Down')
+                    app.scroll_at(max(1, y), x, -3 if bstate & curses.BUTTON4_PRESSED else 3)   # as at the bottom of the IDE
+                    app.bsel = None
+                elif bstate & curses.HOVER:
+                    return
+                elif bstate & curses.BUTTON1_RELEASED:
+                    if app.mouse_down:
+                        app.bsel_mouse('release', y, x)      # a selection is copied when the button is let go
+                    app.mouse_down = None
+                elif bstate & curses.REPORT_MOUSE_POSITION:
+                    if app.mouse_down:
+                        app.bsel_mouse('drag', y, x)
                 elif bstate & (curses.BUTTON1_PRESSED | curses.BUTTON1_CLICKED):
+                    app.bsel_mouse('press', y, x)
+                    app.mouse_down = ('bsel',) if app.bsel_anchor else None
                     for ry, x1, x2, cb in reversed(view.click):
                         if ry == y and x1 <= x < x2:
                             cb()

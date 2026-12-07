@@ -764,6 +764,33 @@ def assistant_fullscreen_tests():
             a.handle_key(ch)
         a.handle_key('Enter')
         check('full screen: the keys go to it', shown('GOT hello'))
+        from tidea import term as curses
+        from tidea import errlog
+        rows = screen_text(a).split('\n')
+        y = next(i for i, r in enumerate(rows) if 'GOT hello' in r)
+        x = rows[y].index('GOT hello')
+        log = errlog.path()
+        before = os.path.getsize(log) if os.path.exists(log) else 0
+        a.clipboard.set('')
+        for bstate, xx in ((curses.HOVER, x), (curses.BUTTON1_PRESSED, x), (curses.REPORT_MOUSE_POSITION, x + 4),
+                           (curses.REPORT_MOUSE_POSITION, x + 8)):
+            a.handle_mouse(curses.Mouse(xx, y, bstate)) if bstate & curses.HOVER else a.handle_key(curses.Mouse(xx, y, bstate))
+        a.draw()
+        check('full screen: the mouse selects its text', a.bsel is not None and
+              a.screen.cells[y][x][1] == a.theme.attr('white', 'selection'), a.bsel)
+        a.handle_key(curses.Mouse(x + 8, y, curses.BUTTON1_RELEASED))
+        check('full screen: and letting go copies it', a.clipboard.get()[0] == 'GOT hello', a.clipboard.get())
+        a.clipboard.set('')
+        a.handle_key('C-c')
+        check('full screen: Ctrl+C copies the selection, the assistant goes on', a.clipboard.get()[0] == 'GOT hello' and
+              a.ai_screens[a.ai_name()].alive and a.bsel is None, a.clipboard.get())
+        a.handle_key(curses.Mouse(x, y, curses.BUTTON4_PRESSED))
+        check('full screen: the wheel scrolls', a.zoomed.scroll == 3, a.zoomed.scroll)
+        a.handle_key(curses.Mouse(x, y, curses.BUTTON5_PRESSED))
+        a.handle_key(('Paste', 'pasted'))
+        a.handle_key('Enter')
+        check('full screen: pasted text goes to it', shown('GOT pasted'))
+        check('full screen: no errors from the mouse', (os.path.getsize(log) if os.path.exists(log) else 0) == before)
         a.handle_key('M-S-a')
         a.draw()
         check('full screen: Alt+Shift+A goes back to the IDE, it goes on', a.zoomed is None and 'x = 1' in screen_text(a) and

@@ -236,8 +236,8 @@ class SpellMixin:
         return sp
 
     def spell_on(self):
-        from .updater import settings
-        return settings().get('spell', True) is not False
+        from .updater import setting
+        return setting('spell', True) is not False
 
     def toggle_spell(self):
         from .updater import save_settings, settings

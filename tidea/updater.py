@@ -52,6 +52,12 @@ def settings():
     return st
 
 
+def setting(name, default=None):
+    """One setting, read many times a frame (view options, spelling): the file is not parsed again each time."""
+    st = load_json_often(SETTINGS_FILE, {}, shared=True)
+    return st.get(name, default) if isinstance(st, dict) else default
+
+
 def save_settings(st):
     save_json(SETTINGS_FILE, st)
 

@@ -26,8 +26,9 @@ def load_json(path, default):
 _json_texts = {}         # path -> (when checked, file stamp, text)
 
 
-def load_json_often(path, default):
-    """load_json for files asked for many times per second: the disk is looked at twice a second at most."""
+def load_json_often(path, default, shared=False):
+    """load_json for files asked for many times per second: the disk is looked at twice a second at most.
+    shared: the same object each time, parsed once, for callers that only read it (many times a frame)."""
     now = time.monotonic()
     hit = _json_texts.get(path)
     if hit is None or now - hit[0] > 0.5:
@@ -36,10 +37,18 @@ def load_json_often(path, default):
             stamp = (st.st_mtime_ns, st.st_size)
             if hit is None or hit[1] != stamp:
                 with open(path, encoding='utf-8') as f:
-                    hit = (now, stamp, f.read())
+                    hit = (now, stamp, f.read(), None)
         except (OSError, ValueError):
-            hit = (now, None, '')
+            hit = (now, None, '', None)
         hit = _json_texts[path] = (now,) + hit[1:]
+    if shared:
+        if hit[3] is None:
+            try:
+                parsed = json.loads(hit[2])
+            except ValueError:
+                parsed = default
+            hit = _json_texts[path] = hit[:3] + (parsed,)
+        return hit[3]
     try:
         return json.loads(hit[2])            # a new object each time: callers change what they get
     except ValueError:

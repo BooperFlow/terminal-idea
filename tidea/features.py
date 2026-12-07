@@ -518,7 +518,7 @@ class FeaturesMixin:
     # ================================================================ autosave, crash recovery, focus
     def view_opt(self, name, default=True):
         from . import updater
-        return updater.settings().get('view_' + name, default)
+        return updater.setting('view_' + name, default)
 
     def toggle_view_option(self, name):
         from . import updater
@@ -1434,6 +1434,8 @@ class FeaturesMixin:
 
     # ================================================================ selecting text in the bottom tool windows
     def bottom_body(self):
+        if getattr(self, 'zoomed', None) is not None:         # the assistant over the whole screen: all but the last line
+            return (0, 0, self.H - 1, self.W)
         by, bx, bh, bw = self.r_bottom
         return (by + 1, bx, bh - 1, bw) if bh > 1 else None
 
@@ -1449,13 +1451,14 @@ class FeaturesMixin:
         if not r:
             return ''
         (y1, x1), (y2, x2) = r
+        body = self.bottom_body() or (0, 0, 0, len(self.screen.cells[0]) if self.screen.cells else 0)
         out = []
         for y in range(y1, y2 + 1):
             if not (0 <= y < len(self.screen.cells)):
                 continue
             row = self.screen.cells[y]
-            a = x1 if y == y1 else 0
-            e = x2 + 1 if y == y2 else len(row)
+            a = x1 if y == y1 else body[1]
+            e = x2 + 1 if y == y2 else body[1] + body[3]
             out.append(''.join(c[0] for c in row[a:e]).rstrip())
         return '\n'.join(out).strip('\n')
 
@@ -1472,7 +1475,8 @@ class FeaturesMixin:
         if kind == 'press':
             self.bsel = None
             inside = bool(body) and body[0] <= y < body[0] + body[2] and body[1] <= x < body[1] + body[3]
-            full_screen_app = self.bottom_tab == 'Terminal' and self.terminal and self.terminal.emu.alt is not None
+            full_screen_app = (getattr(self, 'zoomed', None) is None and self.bottom_tab == 'Terminal' and self.terminal
+                               and self.terminal.emu.alt is not None)
             if inside and not full_screen_app:
                 self.bsel_anchor = (y, x)
             else:
@@ -1497,13 +1501,16 @@ class FeaturesMixin:
         if not r:
             return
         (y1, x1), (y2, x2) = r
+        body = self.bottom_body()
+        if not body:
+            return
         sel = self.theme.attr('white', 'selection')
         for y in range(y1, y2 + 1):
             if not (0 <= y < len(self.screen.cells)):
                 continue
             row = self.screen.cells[y]
-            a = x1 if y == y1 else self.r_bottom[1]
-            e = x2 + 1 if y == y2 else self.r_bottom[1] + self.r_bottom[3]
+            a = x1 if y == y1 else body[1]
+            e = x2 + 1 if y == y2 else body[1] + body[3]
             for x in range(max(0, a), min(len(row), e)):
                 row[x] = (row[x][0], sel)
 

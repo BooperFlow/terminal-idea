@@ -239,6 +239,27 @@ class Terminal:
         self._own = []                  # the real input and error output while the IDE has the screen
         self._last_size = None
         self._utf8 = codecs.getincrementaldecoder('utf-8')('replace')
+        # wake(): another thread has something to show (output of a terminal, a window of its own, a language server):
+        # read_key returns at once instead of at its timeout, at most about 60 times a second
+        self._wake_r = self._wake_w = None
+        self._wake_pending = self.woken = False
+        self._last_woken = 0.0
+        if not WINDOWS:
+            try:
+                self._wake_r, self._wake_w = os.pipe()
+                os.set_blocking(self._wake_r, False)
+                os.set_blocking(self._wake_w, False)
+            except OSError:
+                self._wake_r = self._wake_w = None
+
+    def wake(self):
+        if self._wake_w is None or self._wake_pending:
+            return
+        self._wake_pending = True
+        try:
+            os.write(self._wake_w, b'.')
+        except OSError:                 # full: it is awake already
+            pass
 
     # ------------------------------------------------------------ lifecycle
     def start(self):
@@ -335,6 +356,14 @@ class Terminal:
                 return 'Resize'
             remaining = deadline - time.time()
             text = self._read(max(0.0, remaining))
+            if self.woken:
+                self.woken = False
+                if self.decoder.paste is None and not text:
+                    now = time.time()
+                    if now - self._last_woken >= 0.016:
+                        self._last_woken = now
+                        return None
+                    deadline = min(deadline, self._last_woken + 0.016)     # soon, not at once: at most ~60 frames a second
             if text:
                 self.decoder.feed(text)
                 # an escape sequence may arrive in pieces: give it a moment, then treat a lone ESC as the Esc key
@@ -360,10 +389,21 @@ class Terminal:
         if WINDOWS:
             return self._win_read(timeout)
         import select
+        fds = [self.in_fd] if self._wake_r is None else [self.in_fd, self._wake_r]
         try:
-            r, _, _ = select.select([self.in_fd], [], [], timeout)
+            r, _, _ = select.select(fds, [], [], timeout)
         except InterruptedError:
             return ''
+        if self._wake_r is not None and self._wake_r in r:
+            self._wake_pending = False
+            try:
+                while os.read(self._wake_r, 4096):
+                    pass
+            except OSError:
+                pass
+            self.woken = True
+            if self.in_fd not in r:
+                return ''
         if not r:
             return ''
         try:

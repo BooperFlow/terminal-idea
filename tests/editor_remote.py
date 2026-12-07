@@ -1116,3 +1116,147 @@ def views_fallback_tests():
         views.new_window = keep
         session.self_command = keep_self
         a.stop_services()
+
+
+def views_input_tests():
+    """A window of its own: pasted text, the wheel, text selected with the mouse and Ctrl+C there (the IDE side, no pty)."""
+    import socket
+    from tidea import term as curses
+    from tidea.views import View
+    d = Dir()
+    d.write('a.py', b'x = 1\n')
+    a = make_app(d.root, ['a.py'])
+    s1, s2 = socket.socketpair()
+    try:
+        name = a.ai_name()
+        view = View(a, s1, name, 20, 80)
+        a.views.list.append(view)
+        ch = a.claude_chat()
+        a.draw()
+        a.views.event(view, {'k': ['Paste', 'pasted text']})          # JSON has no tuples
+        check('views: pasted text goes into the question of the assistant', ch.input == 'pasted text', ch.input)
+        a.views.event(view, {'k': ['Paste', 7]})
+        a.views.event(view, {'k': ['a', 'b', 'c']})
+        check('views: a key that is no key is left alone', ch.input == 'pasted text', ch.input)
+        ch.input = ''
+        for i in range(60):
+            ch.add('assistant', 'answer line %d' % i)
+        a.views.event(view, {'m': [5, 5, curses.BUTTON4_PRESSED]})
+        check('views: the wheel scrolls the assistant, it does not bring back the last question', ch.input == '' and ch.scroll == 3,
+              (ch.input, ch.scroll))
+        a.views.event(view, {'m': [5, 5, curses.BUTTON5_PRESSED]})
+        a.draw()
+        cells = view.screen.cells
+        row = next((y for y in range(1, len(cells)) if ''.join(c[0] for c in cells[y]).strip()), None)
+        line = ''.join(c[0] for c in cells[row]).rstrip()
+        x0 = len(line) - len(line.lstrip())
+        a.clipboard.set('')
+        a.views.event(view, {'m': [x0, row, curses.BUTTON1_PRESSED]})
+        a.views.event(view, {'m': [x0 + 3, row, curses.REPORT_MOUSE_POSITION]})
+        a.draw()
+        check('views: a drag selects', view.bsel is not None and view.screen.cells[row][x0][1] == a.theme.attr('white', 'selection'),
+              view.bsel)
+        check('views: the selection is not the IDE\'s', not getattr(a, 'bsel', None))
+        a.views.event(view, {'m': [x0 + 3, row, curses.BUTTON1_RELEASED]})
+        check('views: letting go copies it', a.clipboard.get()[0] == line.strip()[:4], (a.clipboard.get(), line))
+        a.clipboard.set('')
+        a.views.event(view, {'k': 'C-c'})
+        check('views: Ctrl+C copies the selection', a.clipboard.get()[0] == line.strip()[:4] and view.bsel is None, a.clipboard.get())
+        a.views.event(view, {'m': [x0, row, curses.HOVER]})
+        check('views: a mouse that only moves changes nothing', view.bsel is None)
+    finally:
+        a.views.list = []
+        s1.close()
+        s2.close()
+        a.stop_services()
+
+
+def drawing_tests():
+    """Frames drawn fast: one cell a character at once gives the same cells as one at a time; wake() ends the wait for a key."""
+    import random
+    import threading
+    import time
+    from tidea import term
+    from tidea.screen import Screen
+    from tidea.util import narrow
+    a = make_app(Dir().root)
+    from tidea.util import cw
+
+    def one_by_one(scr, y, x, text, style, maxw=None):          # Screen.put as it was: a character at a time
+        if y < 0 or y >= scr.h or not text:
+            return
+        row = scr.cells[y]
+        end = scr.w if maxw is None else min(scr.w, x + maxw)
+        for ch in text:
+            if x >= end:
+                break
+            if ch == '\t' or ord(ch) < 32:
+                ch = ' '
+            wdt = cw(ch)
+            if wdt == 0:
+                continue
+            if x < 0:
+                x += wdt
+                continue
+            if x + wdt > end:
+                break
+            if row[x][0] == '' and x > 0:
+                row[x - 1] = (' ', row[x - 1][1])
+            row[x] = (ch, style)
+            if wdt == 2:
+                row[x + 1] = ('', style)
+            elif x + 1 < scr.w and row[x + 1][0] == '':
+                row[x + 1] = (' ', style)
+            x += wdt
+    fast, slow = Screen(a.theme, write=lambda d: None), Screen(a.theme, write=lambda d: None)
+    for s in (fast, slow):
+        s.resize(3, 12)
+        s.clear()
+    rnd = random.Random(7)
+    alphabet = 'ab ─│→Пр\t\x01\x7f中😀é\u0301'
+    ok, args = True, None
+    for i in range(5000):
+        if i % 7 == 0:
+            fast.clear()
+            slow.clear()
+        y, x = rnd.randrange(-1, 4), rnd.randrange(-3, 14)
+        text = ''.join(rnd.choice(alphabet if i % 2 else 'abc ─Пр中') for _ in range(rnd.randrange(0, 9)))
+        maxw = rnd.choice((None, 0, 1, 3, 20))
+        args = (y, x, text, maxw)
+        fast.put(y, x, text, i % 3, maxw)
+        one_by_one(slow, y, x, text, i % 3, maxw)
+        if fast.cells != slow.cells:
+            ok = False
+            break
+    check('drawing: cells written at once are the cells written one by one', ok, (args, fast.cells, slow.cells))
+    check('drawing: Cyrillic and box drawing are one cell each', narrow('Привет ─│→') and not narrow('中') and not narrow('e\u0301'))
+    if os.name != 'nt':
+        r, w = os.pipe()
+        t = term.Terminal()
+        t.in_fd = r
+        try:
+            threading.Timer(0.1, t.wake).start()
+            start = time.time()
+            k = t.read_key(3000)
+            took = time.time() - start
+            check('drawing: wake() ends the wait for a key at once', k is None and took < 1, took)
+            os.write(w, b'q')
+            check('drawing: and keys still come', t.read_key(1000) == 'q')
+            for _ in range(50):
+                t.wake()
+            start = time.time()
+            first = t.read_key(1000)
+            took1 = time.time() - start
+            t.read_key(200)
+            took2 = time.time() - start - took1
+            check('drawing: many wakes are one wake', first is None and took1 < 0.1 and 0.15 < took2 < 0.5, (took1, took2))
+            t.wake()
+            t.read_key(1000)                    # at once: the last frame was long ago
+            t.wake()
+            start = time.time()
+            t.read_key(1000)
+            check('drawing: at most about 60 frames a second', 0.005 < time.time() - start < 0.1, time.time() - start)
+        finally:
+            os.close(r)
+            os.close(w)
+    a.stop_services()

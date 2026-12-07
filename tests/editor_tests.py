@@ -70,6 +70,8 @@ SUITES = [          # (group, title, test) in the order they always had
     ('remote', 'Marks of the IDE cut by a read', editor_remote.session_mark_tests),
     ('remote', 'Escape codes with huge numbers', editor_remote.terminal_flood_tests),
     ('remote', 'Tool windows in windows of their own', editor_remote.views_tests),
+    ('remote', 'Keys, paste and selection in a window of its own', editor_remote.views_input_tests),
+    ('remote', 'Drawing fast', editor_remote.drawing_tests),
     ('remote', 'A window of its own without a graphical session', editor_remote.views_fallback_tests),
     ('remote', 'Guests in a session', editor_remote.session_guest_tests),
     ('remote', 'Windows: sessions and spelling', editor_remote.windows_session_tests),

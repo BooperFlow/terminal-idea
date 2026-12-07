@@ -55,7 +55,7 @@ from .screen import Screen
 from .theme import Theme
 from .usages import UNUSED_DIAG
 from . import editorx
-from .util import Clipboard, clip, pad, swidth, vcol, col_from_vcol, cw, TAB, shorten_home
+from .util import Clipboard, clip, pad, swidth, vcol, col_from_vcol, cw, narrow, TAB, shorten_home
 from .widgets import LineEdit
 from .i18n import tr, trm
 from .assistant import AI_TABS
@@ -233,10 +233,13 @@ class App(RemoteSyncMixin, NotebookVarsMixin, AiReviewMixin, AssistantFileMixin,
 
     def wake(self):
         self.dirty = True
+        wake = getattr(self.term, 'wake', None)
+        if wake:
+            wake()                                  # the main loop is waiting for a key: it draws now
 
     def post(self, fn):
         self.queue.put(fn)
-        self.dirty = True
+        self.wake()
 
     def status(self, text, error=False):
         self.status_text, self.status_err, self.status_time = text, error, time.time()
@@ -305,12 +308,12 @@ class App(RemoteSyncMixin, NotebookVarsMixin, AiReviewMixin, AssistantFileMixin,
                         self.dirty = True
                     continue
                 if isinstance(k, curses.Mouse) and k.bstate & curses.HOVER:
-                    self.handle_mouse(k)
-                    continue
-                self.dirty = True
-                self.last_activity = time.time()
-                self.hover_tip = None
-                self.handle_key(k)
+                    self.handle_mouse(k)                # the mouse moves: the moves that have come meanwhile, one frame
+                else:
+                    self.dirty = True
+                    self.last_activity = time.time()
+                    self.hover_tip = None
+                    self.handle_key(k)
                 # handle the rest of a burst (wheel scrolling, key repeat, paste) before the next frame
                 deadline = time.time() + 0.04
                 while time.time() < deadline and not self.quit:
@@ -533,9 +536,20 @@ class App(RemoteSyncMixin, NotebookVarsMixin, AiReviewMixin, AssistantFileMixin,
     def draw_mouse_hover(self):
         """The button, menu item, row or tab under the mouse gets the background of hover; the text of the editor does not."""
         at = getattr(self, 'mouse_at', None)
-        if not at:
+        self.mouse_region = region = self.mouse_region_at(*at) if at else None
+        if not region:
             return
-        y, x = at
+        ry, x1, x2 = region
+        if not 0 <= ry < self.screen.h:
+            return
+        row = self.screen.cells[ry]
+        for i in range(max(0, x1), min(x2, self.screen.w)):
+            ch, (fg, bg, fl) = row[i]
+            if bg not in self.SELECTED_BG:
+                row[i] = (ch, (fg, 'hover_bg', fl))
+
+    def mouse_region_at(self, y, x):
+        """(row, x1, x2) of the button, menu item, row or tab at y, x that is lit under the mouse, or None."""
         region = None
         if self.popups:
             hr = getattr(self.popups[-1], 'hover_region', None)
@@ -548,16 +562,7 @@ class App(RemoteSyncMixin, NotebookVarsMixin, AiReviewMixin, AssistantFileMixin,
             py, px, ph, pw = self.r_project if self.project else (0, 0, 0, 0)
             if region is None and pw and py < y < py + ph and px <= x < px + pw and 0 <= self.tree_top + (y - py - 1) < len(self.tree_nodes):
                 region = (y, px, px + pw)                   # a row of the project tree
-        if not region:
-            return
-        ry, x1, x2 = region
-        if not 0 <= ry < self.screen.h:
-            return
-        row = self.screen.cells[ry]
-        for i in range(max(0, x1), min(x2, self.screen.w)):
-            ch, (fg, bg, fl) = row[i]
-            if bg not in self.SELECTED_BG:
-                row[i] = (ch, (fg, 'hover_bg', fl))
+        return region
 
     def resync_terminal(self):
         """After a resize or an external full-screen program: let curses clear once, then repaint everything."""
@@ -1415,6 +1420,7 @@ class App(RemoteSyncMixin, NotebookVarsMixin, AiReviewMixin, AssistantFileMixin,
         for hc, text, kind in hints or ():
             hint_at.setdefault(min(hc, n), []).append(text)
         hint_attr = t.attr('inlay_fg', 'inlay_bg', 'i')
+        plain = line.isascii() or bool(narrow(line.replace('\t', ' ')))     # each character one cell (tabs aside)
 
         def flush():
             if run_text:
@@ -1437,7 +1443,7 @@ class App(RemoteSyncMixin, NotebookVarsMixin, AiReviewMixin, AssistantFileMixin,
                     put_hint(text, v)
                     v += swidth(text)
             ch = line[i]
-            wdt = TAB - v % TAB if ch == '\t' else cw(ch)
+            wdt = TAB - v % TAB if ch == '\t' else 1 if plain else cw(ch)
             if i >= c_to:
                 break
             if v + wdt <= left or i < c_from:
@@ -1446,11 +1452,10 @@ class App(RemoteSyncMixin, NotebookVarsMixin, AiReviewMixin, AssistantFileMixin,
             sx = x + v - left
             if sx >= sx_end:
                 break
-            disp = ' ' * wdt if ch == '\t' else ch
+            disp, dw = (' ' * wdt if ch == '\t' else ch), wdt
             if sx < x:
-                disp = ' ' * (sx + wdt - x)
-                sx = x
-            if sx + swidth(disp) > sx_end:
+                disp, dw, sx = ' ' * (sx + wdt - x), sx + wdt - x, x
+            if sx + dw > sx_end:
                 disp = ' ' * (sx_end - sx)
             a = t.attr(fg[i], bg[i], fl[i])
             if a != run_attr or run_x is None:
@@ -2434,11 +2439,26 @@ class App(RemoteSyncMixin, NotebookVarsMixin, AiReviewMixin, AssistantFileMixin,
     # -------------------------------------------------------------- mouse
     def handle_mouse(self, ev):
         x, y, bstate = ev.x, ev.y, ev.bstate
-        if getattr(self, 'zoomed', None) is not None:          # the assistant in full screen: the wheel scrolls its output
+        if getattr(self, 'zoomed', None) is not None:          # the assistant in full screen: the wheel scrolls, a drag selects
+            if bstate & curses.HOVER:
+                return
             if bstate & curses.BUTTON4_PRESSED:
                 self.zoomed.scroll += 3
+                self.bsel = None
             elif bstate & curses.BUTTON5_PRESSED:
                 self.zoomed.scroll = max(0, self.zoomed.scroll - 3)
+                self.bsel = None
+            elif bstate & curses.BUTTON1_RELEASED:
+                if self.mouse_down and self.mouse_down[0] == 'bsel':
+                    self.bsel_mouse('release', y, x)
+                self.mouse_down = None
+            elif bstate & curses.REPORT_MOUSE_POSITION and not bstate & curses.HOVER:
+                if self.mouse_down and self.mouse_down[0] == 'bsel':
+                    self.bsel_mouse('drag', y, x)
+            elif bstate & (curses.BUTTON1_PRESSED | curses.BUTTON1_CLICKED):
+                self.bsel_mouse('press', y, x)
+                self.mouse_down = ('bsel',) if getattr(self, 'bsel_anchor', None) else None
+            self.dirty = True
             return
         B4 = curses.BUTTON4_PRESSED
         B5 = curses.BUTTON5_PRESSED
@@ -2447,9 +2467,11 @@ class App(RemoteSyncMixin, NotebookVarsMixin, AiReviewMixin, AssistantFileMixin,
         if bstate & curses.HOVER:
             if (y, x) != getattr(self, 'mouse_at', None):
                 self.mouse_at = (y, x)
-                self.dirty = True                       # what is under the mouse is highlighted
                 if self.popups and hasattr(self.popups[-1], 'hover_region'):
                     self.popups[-1].hover_region(y, x)  # a menu chooses the item under the mouse now, before it is drawn
+                    self.dirty = True
+                elif self.popups or self.mouse_region_at(y, x) != getattr(self, 'mouse_region', None):
+                    self.dirty = True                   # what is under the mouse is lit: a frame only when that changes
             if self.project and not self.popups:
                 self.on_hover(y, x)
             return

@@ -391,7 +391,17 @@ class AssistantMixin:
     def zoomed_key(self, k):
         """A key while the assistant is in full screen: all go to it, but Alt+Shift+A, which goes back to the IDE."""
         from .terminal import key_to_bytes
+        from . import term as curses
         sess = self.zoomed
+        if isinstance(k, curses.Mouse):
+            return False                        # handle_mouse: the wheel scrolls, a drag selects
+        if getattr(self, 'bsel', None) and k not in ('FocusIn', 'FocusOut'):
+            copy = k in ('C-c', 'C-S-c', 'C-Insert', 'M-w')
+            if copy:
+                self.bsel_copy()                # Ctrl+C copies the selection instead of interrupting the assistant
+            self.bsel = None
+            if copy:
+                return True
         if k == 'M-S-a':
             self.leave_fullscreen()
             return True
@@ -413,6 +423,7 @@ class AssistantMixin:
             self.leave_fullscreen()
             return None
         cursor = self.draw_session(sess, 0, -1, self.H - 1, self.W + 2, True, bg='bg')
+        self.draw_bsel()
         t = self.theme
         self.put(self.H - 1, 0, ' ' * self.W, t.attr('panel_fg', 'status_bg'))
         self.put(self.H - 1, 1, trm('%s · Alt+Shift+A: back to the IDE (it goes on) · Alt+Shift+A again: back here') % (sess.label or ''),
