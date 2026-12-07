@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.18.1
 - **Faster drawing**: a frame takes about half the time (code with Cyrillic and other non-English text included), and moving the mouse over the text no longer redraws the whole screen; a selection follows the mouse.
 - Fixed: what happened in the background (a window of its own, the output of a terminal or a program, a language server) was shown up to a quarter of a second late, so a tool window in a window of its own lagged at every key. Now it is shown at once.
 - Fixed: in a window of its own, pasting text did nothing, and text could not be selected or copied. Now pasting works, a drag selects (and copies when you let go), Ctrl+C copies the selection, and the wheel scrolls Claude instead of bringing back the last question.
