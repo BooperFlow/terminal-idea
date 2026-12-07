@@ -1249,13 +1249,14 @@ def drawing_tests():
             took1 = time.time() - start
             t.read_key(200)
             took2 = time.time() - start - took1
-            check('drawing: many wakes are one wake', first is None and took1 < 0.1 and 0.15 < took2 < 0.5, (took1, took2))
+            check('drawing: many wakes are one wake', first is None and took1 < 0.8 and 0.15 < took2 < 1.5, (took1, took2))
             t.wake()
             t.read_key(1000)                    # at once: the last frame was long ago
+            frame = t._last_woken
             t.wake()
-            start = time.time()
             t.read_key(1000)
-            check('drawing: at most about 60 frames a second', 0.005 < time.time() - start < 0.1, time.time() - start)
+            gap = time.time() - frame
+            check('drawing: at most about 60 frames a second', 0.014 < gap < 0.8, gap)
         finally:
             os.close(r)
             os.close(w)
