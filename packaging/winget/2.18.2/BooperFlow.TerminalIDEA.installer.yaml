@@ -1,7 +1,7 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.28.0.schema.json
 
 PackageIdentifier: BooperFlow.TerminalIDEA
-PackageVersion: 2.18.1
+PackageVersion: 2.18.2
 MinimumOSVersion: 10.0.17763.0
 InstallerType: inno
 Scope: user
@@ -10,7 +10,7 @@ Commands:
 - tidea
 Installers:
 - Architecture: x64
-  InstallerUrl: https://github.com/BooperFlow/terminal-idea/releases/download/v2.18.1/TerminalIDEA-Setup-x64.exe
-  InstallerSha256: 3B35617201D25448B7CD38BD60AEE67ADAD62803ECE88468373D5479B85DEE61
+  InstallerUrl: https://github.com/BooperFlow/terminal-idea/releases/download/v2.18.2/TerminalIDEA-Setup-x64.exe
+  InstallerSha256: 87065DFB005DF438C2267E178E6079B007C5D1AFA8A16B80E0AB379ECC7EA50D
 ManifestType: installer
 ManifestVersion: 1.28.0
