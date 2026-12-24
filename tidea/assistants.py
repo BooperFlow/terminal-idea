@@ -71,7 +71,8 @@ def choices():
 def effort(settings, place, chat):
     """The level of effort for a place, as the assistant knows it; '' for the assistant's own default.
     A level it does not know becomes the nearest weaker one it knows (or its weakest)."""
-    level = (settings.get('ai_effort') or {}).get(place) or ''
+    level = (settings.get('ai_effort') or {}).get(place)
+    level = level if isinstance(level, str) else ''
     known = tuple(getattr(chat, 'efforts', ()) or ()) if chat else ()
     if level not in LEVELS or not known:
         return ''

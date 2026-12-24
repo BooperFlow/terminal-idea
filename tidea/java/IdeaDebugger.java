@@ -22,6 +22,8 @@ public class IdeaDebugger {
     static final Map<Long, ObjectReference> objects = new ConcurrentHashMap<>();
     static boolean breakOnUncaught = true;
     static ExceptionRequest exceptionRequest;
+    static final Object startLock = new Object();
+    static boolean waiting, begun;          // the program waits at its start; the IDE has told it to begin
     static ThreadReference currentThread;
     static BreakpointRequest runToRequest;
     static MethodExitRequest karelRequest;
@@ -124,7 +126,7 @@ public class IdeaDebugger {
             case "BP" -> addBreakpoint(p[2], p[3], Integer.parseInt(p[4]), p.length > 5 ? p[5] : "", p.length > 6 ? p[6] : "");
             case "BPDEL" -> removeBreakpoint(p[2], p[3], Integer.parseInt(p[4]));
             case "EXCBP" -> { breakOnUncaught = p[2].equals("1"); updateExceptionRequest(); }
-            case "RESUME" -> resume();
+            case "RESUME" -> { if (p.length > 2 && p[2].equals("start")) begin(); else resume(); }
             case "STEP" -> step(Long.parseLong(p[2]), p[3]);
             case "PAUSE" -> { vm.suspend(); ThreadReference t = pickThread(); currentThread = t;
                               Location loc = t != null && t.frameCount() > 0 ? t.frame(0).location() : null;
@@ -429,6 +431,17 @@ public class IdeaDebugger {
         return classes.size();
     }
 
+    /** The breakpoints are set: a program that waits for the debugger at its start may begin. One that was running when the IDE
+        attached may have come to a breakpoint already: it stays there. */
+    static void begin() {
+        synchronized (startLock) {
+            begun = true;
+            if (!waiting) return;
+            waiting = false;
+        }
+        resume();
+    }
+
     static void resume() {
         objects.clear();
         vm.resume();
@@ -544,7 +557,10 @@ public class IdeaDebugger {
                 boolean resume = true;
                 for (Event e : set) {
                     if (e instanceof VMStartEvent) {
-                        resume = false;   // the IDE resumes after sending breakpoints
+                        synchronized (startLock) {
+                            resume = begun;             // the IDE resumes after sending breakpoints: it may have done so
+                            waiting = !begun;
+                        }
                         event("STARTED");
                     } else if (e instanceof ClassPrepareEvent cpe) {
                         ReferenceType t = cpe.referenceType();

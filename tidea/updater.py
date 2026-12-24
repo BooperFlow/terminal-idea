@@ -43,8 +43,13 @@ MODES = ('ask', 'auto', 'off')   # ask before installing / install silently / ne
 USER_AGENT = 'terminal-idea-updater/%s' % __version__
 
 
+# the kinds of the settings: one of another kind (edited by hand) is as if it were not there
+KINDS = {'theme': str, 'ui_lang': str, 'tab_limit': int, 'tip_index': int, 'tip_day': str, 'settings_repo': str, 'skip_version': str,
+         'last_update_check': (int, float), 'ai_effort': dict, 'assistant': str}
+
+
 def settings():
-    st = load_json_often(SETTINGS_FILE, {})
+    st = {k: v for k, v in load_json_often(SETTINGS_FILE, {}).items() if isinstance(v, KINDS.get(k, object))}
     if st.get('update_mode') not in MODES:
         st['update_mode'] = 'ask'
     st.setdefault('last_update_check', 0)
@@ -55,7 +60,8 @@ def settings():
 def setting(name, default=None):
     """One setting, read many times a frame (view options, spelling): the file is not parsed again each time."""
     st = load_json_often(SETTINGS_FILE, {}, shared=True)
-    return st.get(name, default) if isinstance(st, dict) else default
+    v = st.get(name, default)
+    return v if isinstance(v, KINDS.get(name, object)) else default
 
 
 def save_settings(st):

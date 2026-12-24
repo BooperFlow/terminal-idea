@@ -7,7 +7,7 @@ is sent with a single write, wrapped in synchronized-output mode, with the curso
 """
 import os
 
-from .util import cw, narrow
+from .util import cw, is_mark, narrow
 
 
 class Screen:
@@ -50,16 +50,18 @@ class Screen:
             if x + n < self.w and row[x + n][0] == '':
                 row[x + n] = (' ', style)
             return
+        last = x - 1 if x < end else -1                  # the cell a mark belongs to: also the end of what was drawn before
         for ch in text:
-            if x >= end:
-                break
-            if ch == '\t' or ord(ch) < 32:
+            if ch < ' ' or '\x7f' <= ch < '\xa0' or ch in '\u2028\u2029':     # the terminal would obey them (U+009B begins a command)
                 ch = ' '
             wdt = cw(ch)
             if wdt == 0:
+                self._mark(row, last, ch)
                 continue
+            if x >= end:
+                break
             if x < 0:
-                x += wdt
+                last, x = -1, x + wdt
                 continue
             if x + wdt > end:
                 break
@@ -70,7 +72,15 @@ class Screen:
                 row[x + 1] = ('', style)
             elif x + 1 < self.w and row[x + 1][0] == '':
                 row[x + 1] = (' ', style)
-            x += wdt
+            last, x = x, x + wdt
+
+    @staticmethod
+    def _mark(row, x, ch):
+        """A mark goes into the cell of its letter; characters that are not seen are left out: terminals do not agree on them."""
+        if 0 < x < len(row) and row[x][0] == '':
+            x -= 1
+        if 0 <= x < len(row) and row[x][0][:1].isalnum() and len(row[x][0]) < 8 and is_mark(ch):
+            row[x] = (row[x][0] + ch, row[x][1])
 
     def flush(self, cursor=None):
         out = ['\x1b[?2026h\x1b[?25l']

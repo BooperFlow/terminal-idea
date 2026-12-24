@@ -142,7 +142,7 @@ class Debugger(bdb.Bdb):
     # ---------------------------------------------------------------- channel
     def send(self, obj):
         with self.lock:
-            self.cout.write(json.dumps(obj, ensure_ascii=False) + '\n')
+            self.cout.write(json.dumps(obj) + '\n')         # ASCII: a file name can be no UTF-8
             self.cout.flush()
 
     def lines(self):

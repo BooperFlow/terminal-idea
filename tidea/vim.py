@@ -6,7 +6,9 @@ import re
 
 from . import editorx
 from .term import RU_TO_QWERTY
-from .util import col_from_vcol, vcol
+from .util import col_from_vcol, time_limit, to_int, user_regex, vcol
+
+DIGITS = tuple('0123456789')            # str.isdigit() is true for ², a key of French keyboards
 from .widgets import LineEdit, Popup, TextViewer
 
 CTRL_KEYS = {'C-r', 'C-d', 'C-u', 'C-f', 'C-b', 'C-e', 'C-y', 'C-o', 'C-v'}       # taken from the IDE outside insert mode
@@ -62,9 +64,9 @@ class Keys:
     def count(self):
         """A number before a command (0 alone is a motion); None when there is none."""
         n = ''
-        while self.peek().isdigit() and (n or self.peek() != '0'):
+        while self.peek() in DIGITS and (n or self.peek() != '0'):
             n += self.next()
-        return min(int(n), 99999) if n else None
+        return to_int(n, None, 99999)
 
 
 def char_class(c, big):
@@ -783,7 +785,7 @@ class Vim:
         pat = pattern.replace('\\<', r'\b').replace('\\>', r'\b')
         flags = 0 if re.search(r'(?<!\\)[A-Z]', pat) else re.I       # smartcase
         try:
-            self.search = (re.compile(pat, flags), d)
+            self.search = (user_regex(pat, flags), d)
         except re.error as e:
             self.app.status('Bad pattern: %s' % e, error=True)
             raise Invalid
@@ -797,7 +799,12 @@ class Vim:
         for _ in range(n):
             for i in range(len(lines) + 1):
                 row = (r + d * i) % len(lines)
-                cols = [m.start() for m in rx.finditer(lines[row]) if m.end() > m.start()]
+                try:
+                    with time_limit():
+                        cols = [m.start() for m in rx.finditer(lines[row]) if m.end() > m.start()]
+                except re.error as e:
+                    self.app.status('Bad pattern: %s' % e, error=True)
+                    raise Invalid
                 if i == 0:
                     cols = [x for x in cols if (x > c if d > 0 else x < c)]
                 if cols:
@@ -1469,7 +1476,7 @@ class Vim:
 
     def line_number(self, s):
         b = self.b
-        m = re.match(r"(\d+|\.|\$|'.)?\s*((?:[+-]\d+)*)$", s.strip())
+        m = re.match(r"([0-9]+|\.|\$|'.)?\s*((?:[+-][0-9]+)*)$", s.strip())
         if not m:
             raise Invalid
         base = m.group(1) or '.'
@@ -1480,8 +1487,8 @@ class Vim:
         elif base[0] == "'":
             r = self.motion("'", None, base[1])[0][0]
         else:
-            r = int(base) - 1
-        return max(0, min(len(b.lines) - 1, r + sum(int(x) for x in re.findall(r'[+-]\d+', m.group(2)))))
+            r = to_int(base) - 1
+        return max(0, min(len(b.lines) - 1, r + sum(to_int(x) for x in re.findall(r'[+-][0-9]+', m.group(2)))))
 
     def ex(self, text):
         app, b = self.app, self.b
@@ -1563,7 +1570,7 @@ class Vim:
         if pat:
             rx_flags = re.I if 'i' in flags or not re.search(r'(?<!\\)[A-Z]', pat) and 'I' not in flags else 0
             try:
-                rx = re.compile(pat.replace('\\<', r'\b').replace('\\>', r'\b'), rx_flags)
+                rx = user_regex(pat.replace('\\<', r'\b').replace('\\>', r'\b'), rx_flags)
             except re.error as e:
                 self.app.status('Bad pattern: %s' % e, error=True)
                 raise Invalid
@@ -1577,17 +1584,22 @@ class Vim:
                 t = x.group()
                 if t == '&' or t == '\\0':
                     return m.group()
-                if t[1].isdigit():
+                if t[1] in DIGITS:
                     return (m.group(int(t[1])) or '') if int(t[1]) <= (m.re.groups or 0) else ''
                 return {'r': '\n', 'n': '\n', 't': '\t'}.get(t[1], t[1])
             return re.sub(r'&|\\.', piece, repl, flags=re.S)
         total, out, last = 0, [], r1
-        for r in range(r1, r2 + 1):
-            line, n = rx.subn(new, b.lines[r], count=0 if 'g' in flags else 1)
-            total += n
-            out += line.split('\n')
-            if n:
-                last = r1 + len(out) - 1
+        try:
+            with time_limit():
+                for r in range(r1, r2 + 1):
+                    line, n = rx.subn(new, b.lines[r], count=0 if 'g' in flags else 1)
+                    total += n
+                    out += line.split('\n')
+                    if n:
+                        last = r1 + len(out) - 1
+        except re.error as e:
+            self.app.status('Bad pattern: %s' % e, error=True)
+            raise Invalid
         if not total:
             self.app.status('Pattern not found: %s' % rx.pattern, error=True)
             raise Invalid

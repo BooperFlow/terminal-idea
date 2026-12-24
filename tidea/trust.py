@@ -17,7 +17,8 @@ HELD = ('python', 'jdk', 'cflags', 'container', 'remote')             # settings
 def is_trusted(project):
     """True or False as the user chose, or None when nobody was asked: a project opened before without anything to ask
     about (or before there was this question) is asked when something that runs programs appears in it."""
-    return load_json(FILE, {}).get(project.root)
+    known = load_json(FILE, {}).get(project.root)
+    return known if isinstance(known, bool) else None           # "false" in quotes is no yes
 
 
 def set_trust(root, value):

@@ -2,6 +2,7 @@
 import glob
 import json
 import os
+import re
 import threading
 import time
 
@@ -15,12 +16,43 @@ CONFIG_HOME = config_home()
 CACHE_HOME = cache_home()
 
 
+_unreadable = set()      # settings files that hold something else than expected: kept as ….broken when they are written
+
+
+def parse_json(text, default, path=None):
+    """What a settings file says, or default when it is no JSON or not the kind of thing default is (a list where an object
+    belongs): files are edited by hand and come with projects of others, and none of them may keep the IDE from starting."""
+    try:
+        data = json.loads(text)
+    except (ValueError, RecursionError):
+        data = None
+    if data is not None and (default is None or isinstance(data, type(default))):
+        return data
+    if path and text.strip():
+        _unreadable.add(os.path.abspath(path))
+    return default
+
+
 def load_json(path, default):
     try:
         with open(path, encoding='utf-8') as f:
-            return json.load(f)
-    except (OSError, ValueError):
+            text = f.read()
+    except OSError:
         return default
+    except ValueError:                  # no UTF-8
+        text = '?'
+    return parse_json(text, default, path)
+
+
+def value_of(data, key, default):
+    """data[key] when it is of the kind of default."""
+    v = data.get(key, default)
+    return v if isinstance(v, type(default)) else default
+
+
+def places(data, key):
+    """The entries of a list of a workspace that name a file: [{'path': …}]."""
+    return [e for e in value_of(data, key, []) if isinstance(e, dict) and isinstance(e.get('path'), str) and '\0' not in e['path']]
 
 
 _json_texts = {}         # path -> (when checked, file stamp, text)
@@ -43,16 +75,9 @@ def load_json_often(path, default, shared=False):
         hit = _json_texts[path] = (now,) + hit[1:]
     if shared:
         if hit[3] is None:
-            try:
-                parsed = json.loads(hit[2])
-            except ValueError:
-                parsed = default
-            hit = _json_texts[path] = hit[:3] + (parsed,)
+            hit = _json_texts[path] = hit[:3] + (parse_json(hit[2], default, path),)
         return hit[3]
-    try:
-        return json.loads(hit[2])            # a new object each time: callers change what they get
-    except ValueError:
-        return default
+    return parse_json(hit[2], default, path)            # a new object each time: callers change what they get
 
 
 def forget_json(path=None):
@@ -62,7 +87,18 @@ def forget_json(path=None):
 
 def save_json(path, data):
     forget_json(path)
-    save_private(path, json.dumps(data, indent=2, ensure_ascii=False).encode('utf-8'))
+    full = os.path.abspath(path)
+    if full in _unreadable:                 # a comma too many in settings.json: what was there is not lost
+        _unreadable.discard(full)
+        try:
+            os.replace(full, full + '.broken')
+        except OSError:
+            pass
+    try:
+        text = json.dumps(data, indent=2, ensure_ascii=False).encode('utf-8')
+    except UnicodeEncodeError:              # a file name that is no UTF-8
+        text = json.dumps(data, indent=2).encode('ascii')
+    save_private(path, text)
     forget_json(path)
 
 
@@ -87,7 +123,7 @@ def save_private(path, data):
 
 
 def recent_projects():
-    return [p for p in load_json(os.path.join(CONFIG_HOME, 'recent.json'), []) if os.path.isdir(p)]
+    return [p for p in load_json(os.path.join(CONFIG_HOME, 'recent.json'), []) if isinstance(p, str) and os.path.isdir(p)]
 
 
 def add_recent_project(path):
@@ -164,21 +200,41 @@ def project_dir(root):
     return d
 
 
+# what the settings of a project may hold; anything else is left alone in the file and not used
+CONFIG_KINDS = {'run_configs': list, 'selected': str, 'release': (str, int), 'lang': str, 'cflags': str, 'ldflags': str, 'cstd': str, 'cxxstd': str,
+                'rustflags': str, 'rust_edition': (str, int), 'jdk': str, 'python': str, 'container': dict, 'remote': dict, 'preview': bool,
+                'tests_on_save': bool, 'lsp': str}
+
+
+def split_config(config):
+    """-> (the settings of a project that can be used, those of the wrong kind)."""
+    odd = {k: v for k, v in config.items() if k in CONFIG_KINDS and not isinstance(v, CONFIG_KINDS[k])}
+    good = {k: v for k, v in config.items() if k not in odd}
+    if 'rust_edition' in good:
+        good['rust_edition'] = str(good['rust_edition'])
+    configs = good.get('run_configs', [])
+    fit = [{k: v for k, v in rc.items() if isinstance(v, str) or k in ('pid', 'port') and isinstance(v, int)}
+           for rc in configs if isinstance(rc, dict) and rc.get('name') and isinstance(rc['name'], str)]
+    if fit != configs:
+        good['run_configs'] = fit
+    return good, odd
+
+
 class Project:
     def __init__(self, root):
         self.root = os.path.realpath(root)
         self.name = os.path.basename(self.root) or self.root
         self.cfg_dir = project_dir(self.root)
-        self.config = load_json(os.path.join(self.cfg_dir, 'project.json'), {})
+        self.config, self.odd = split_config(load_json(os.path.join(self.cfg_dir, 'project.json'), {}))
         self.config.setdefault('run_configs', [])
         self.config.setdefault('selected', '')
         self.config.setdefault('release', '')
         self.workspace = load_json(os.path.join(self.cfg_dir, 'workspace.json'), {})
         self.expanded = set(os.path.join(self.root, p) if p != '.' else self.root
-                            for p in self.workspace.get('expanded', ['.']))
+                            for p in value_of(self.workspace, 'expanded', ['.']) if isinstance(p, str))
         self.expanded.add(self.root)
         # more folders of this window (absolute paths)
-        self.folders = [f for f in self.workspace.get('folders', []) if isinstance(f, str) and os.path.isdir(f) and f != self.root]
+        self.folders = [f for f in value_of(self.workspace, 'folders', []) if isinstance(f, str) and os.path.isdir(f) and f != self.root]
         for sr in self.source_roots():
             d = sr
             while d.startswith(self.root) and d != self.root:
@@ -242,7 +298,7 @@ class Project:
     def compile_flags(self):
         """Extra javac flags: --release, --enable-preview and the Lombok processor."""
         rel = str(self.config.get('release') or '').strip()
-        if not rel.isdigit() or not 6 <= int(rel) <= 99:
+        if not re.fullmatch('[0-9]{1,2}', rel) or int(rel) < 6:
             rel = ''                # a number only: anything else would go to javac as flags (-processor of a jar of the project)
         ver = rel or (self.jdk_major if self.preview_works else '')
         if 0 < self.java_there < self.jdk_major and not (rel.isdigit() and int(rel) < self.java_there):
@@ -291,17 +347,30 @@ class Project:
         return self.walk_files(self.roots(), exts, limit)
 
     def walk_files(self, roots=None, exts=None, limit=20000):
+        """Only files that can be read to an end: a pipe or a device among the sources would stop whoever reads it."""
         out, own = [], self.roots()
-        for base in roots or [self.root]:
-            for dp, dns, fns in os.walk(base):
-                dns[:] = sorted(d for d in dns if d not in SKIP_DIRS and not (
-                    dp in own and d in EXCLUDED))
-                for fn in sorted(fns):
-                    if exts and not fn.endswith(exts):
-                        continue
-                    out.append(os.path.join(dp, fn))
-                    if len(out) >= limit:
-                        return out
+        waiting = list(reversed(roots or [self.root]))
+        while waiting:
+            dp = waiting.pop()
+            dirs, files = [], []
+            try:
+                with os.scandir(dp) as it:
+                    for e in it:
+                        try:
+                            if e.is_dir():
+                                if e.name not in SKIP_DIRS and not (dp in own and e.name in EXCLUDED) and not e.is_symlink():
+                                    dirs.append(e.name)
+                            elif (not exts or e.name.endswith(exts)) and (e.is_file() or e.is_symlink() and not os.path.exists(e.path)):
+                                files.append(e.name)
+                        except OSError:
+                            continue
+            except OSError:
+                continue
+            for fn in sorted(files):
+                out.append(os.path.join(dp, fn))
+                if len(out) >= limit:
+                    return out
+            waiting += [os.path.join(dp, d) for d in sorted(dirs, reverse=True)]
         return out
 
     def all_files(self):
@@ -549,7 +618,7 @@ class Project:
         self.held = {k: self.config.pop(k) for k in keys if k in self.config}
 
     def save_config(self):
-        save_json(os.path.join(self.cfg_dir, 'project.json'), dict(self.held, **self.config))
+        save_json(os.path.join(self.cfg_dir, 'project.json'), dict(self.odd, **dict(self.held, **self.config)))
 
     def save_workspace(self, data):
         exp = sorted(os.path.relpath(p, self.root) for p in self.expanded if p.startswith(self.root))

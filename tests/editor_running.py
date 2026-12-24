@@ -60,9 +60,10 @@ def output_tests():
     e.feed('日本\rab')
     check('terminal: text over a wide character', ''.join(c[0] for c in e.main[0]) == 'ab本', e.main[0])
     e = TermEmu(120, 20)
-    t = time.time()
+    t = time.process_time()                     # processor time: a busy computer is no slow terminal
     e.feed('some text line here\r\n' * 50000)
-    check('terminal: a megabyte of output', time.time() - t < (6 if os.environ.get('CI') else 2), time.time() - t)
+    t = time.process_time() - t
+    check('terminal: a megabyte of output', t < (6 if os.environ.get('CI') else 2), t)
 
 
 def tests_on_save_tests():
@@ -179,13 +180,46 @@ def live_debug_tests():
         check('%s: attached' % lang, pump(a, lambda: a.status_text.startswith(('Attached', 'Cannot')), 60) and a.status_text.startswith('Attached'), (a.status_text, text()))
         a.toggle_breakpoint(row)                            # while it runs
         ok = pump(a, lambda: a.debug.suspended, 30)
-        check('%s: a breakpoint' % lang, ok and a.debug.location == (d.path(name), row) and var in {v.name for v in a.debug.vars}, (a.debug.state, a.debug.location, [v.name for v in a.debug.vars]))
+        check('%s: a breakpoint' % lang, ok and a.debug.location == (d.path(name), row) and var in {v.name for v in a.debug.vars},
+              (a.debug.state, a.debug.location, [v.name for v in a.debug.vars], a.status_text))
         a.debug.step('over')
         check('%s: a step' % lang, pump(a, lambda: a.debug.suspended, 20) and a.debug.location[1] != row, a.debug.location)
         a.action_stop()
         check('%s: disconnected' % lang, pump(a, lambda: not a.debug.active, 20), a.debug.state)
         size = os.path.getsize(d.path('log'))
         check('%s: the program goes on' % lang, pump(a, lambda: proc.poll() is None and os.path.getsize(d.path('log')) > size, 20), proc.poll())
+        if lang != 'java':
+            return
+        from tidea.debugger import DebugError, JavaBackend
+        stops, req, event, count = [], JavaBackend._req, JavaBackend._event, []
+
+        def slow(self, *args, **kw):                        # a busy computer: the program is at the breakpoint while the IDE still sets up
+            if args[0] == 'EXCBP':
+                time.sleep(0.5)
+            return req(self, *args, **kw)
+
+        def counted(self, f):
+            if f[0] == 'SUSPENDED':
+                count.append(f)
+            event(self, f)
+        JavaBackend._req, JavaBackend._event = slow, counted
+        try:
+            for _ in range(2):
+                del count[:]
+                a.attach_to(item.value)
+                pump(a, lambda: a.debug.suspended or a.status_text.startswith('Cannot'), 30)
+                pump(a, lambda: False, 1)
+                stops.append(a.debug.suspended and a.debug.backend.frames(a.debug.thread) and a.debug.location == (d.path(name), row) and
+                             var in {v.name for v in a.debug.vars} and len(count) == 1)     # more: it was let go and came there again
+                a.action_stop()
+                pump(a, lambda: not a.debug.active, 20)
+        except DebugError as e:                             # it runs, although it is shown as stopped
+            stops.append(str(e))
+            a.action_stop()
+            pump(a, lambda: not a.debug.active, 20)
+        finally:
+            JavaBackend._req, JavaBackend._event = req, event
+        check('%s: attached with a breakpoint set before' % lang, all(isinstance(s, bool) and s for s in stops), (stops, len(count), a.status_text))
     cases = [('java', 'src/Serve.java', 'public class Serve {\n    public static void main(String[] a) throws Exception {\n        int n = 0;\n        while (n < 5000) {\n            n++;\n            System.out.println(n);\n            Thread.sleep(20);\n        }\n    }\n}\n', 5, 'n',
               lambda p: [java_bin(), '-agentlib:jdwp=transport=dt_socket,server=y,suspend=n,quiet=y,address=127.0.0.1:%d' % port, '-cp', d.path('cls'), 'Serve'])]
     import socket
@@ -233,8 +267,8 @@ def live_debug_tests():
         a.breakpoints.clear()
         a.open_file(p)
         a.action_debug()
-        pump(a, lambda: a.debug and a.debug.active and getattr(a.debug.backend, 'proc', None), 30)
-        pump(a, lambda: False, 1.5)
+        check('C: the program is shown as running', pump(a, lambda: a.debug and a.debug.state == 'running', 40), a.debug and a.debug.state)
+        pump(a, lambda: False, 0.5)
         a.debug_command('pause')
         check('C: Pause while it runs', pump(a, lambda: a.debug.suspended, 10) and a.debug.reason == 'pause', (a.debug.state, a.debug.reason))
         a.debug.resume()
@@ -867,13 +901,19 @@ def live_profile_tests():
     busy_py = d.write('busy.py', b'import time\ndef crunch(n):\n    return sum(i * i for i in range(n))\ndef hoard():\n    return [str(i) * 20 for i in range(20000)]\n'
                       b'keep = []\nend = time.time() + 90\nwhile time.time() < end:\n    crunch(200000)\n    keep = hoard()\n')
     out = d.path('samples.json')
-    proc = subprocess.Popen([sys.executable, '-c', 'import sys, runpy; sys.path.insert(0, sys.argv[3]); from tidea import liveprofile; '
-                             'liveprofile.run_sampler_here(sys.argv[1], 1.5); runpy.run_path(sys.argv[2])', out, busy_py, harness.ROOT])
-    try:
-        ok = pump(a, lambda: os.path.exists(out), 30)
-    finally:
-        proc.kill()
-        proc.wait()
+    for seconds in ('1.5', '8'):                # on a busy computer the short one may see only a part of the first round
+        proc = subprocess.Popen([sys.executable, '-c', 'import sys, runpy; sys.path.insert(0, sys.argv[3]); from tidea import liveprofile; '
+                                 'liveprofile.run_sampler_here(sys.argv[1], float(sys.argv[4])); runpy.run_path(sys.argv[2])',
+                                 out, busy_py, harness.ROOT, seconds])
+        try:
+            ok = pump(a, lambda: os.path.exists(out), 40)
+        finally:
+            proc.kill()
+            proc.wait()
+        if ok and b'hoard' in d.read('samples.json'):
+            break
+        if os.path.exists(out):
+            os.remove(out)
     a.profiler.show_python_samples(out)
     pump(a, lambda: a.lists.get('Profiler'), 5)
     text = [''.join(c[0] for c in cells) for cells, _ in a.lists.get('Profiler', [])]

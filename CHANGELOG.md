@@ -1,5 +1,22 @@
 # Changelog
 
+## 2.18.2
+- Fixed: a line without spaces (a minified file, a long key) stopped the IDE for seconds or minutes at every key while its spelling was checked. Now it takes milliseconds.
+- Fixed: a settings file with something else than expected in it (`settings.json`, `keymap.json`, `.tidea/project.json`, `.tidea/workspace.json`…) ended the IDE at the start or left the screen empty. What cannot be used is left out, and a file with a mistake is kept as `….broken` when the IDE writes it anew.
+- **Security**: a project counts as trusted only when `trusted.json` says a real `true`: `"false"` in quotes was taken for a yes.
+- Fixed: with a file whose name is not UTF-8 open, Ctrl+S did not save the files after it, the IDE ended without saving the open tabs and with its servers left running, and a Python file with such a name could not be debugged.
+- Fixed: a big paste into the terminal, a running program or a debugged one that was not reading its input stopped the IDE until it did. Ctrl+C in the terminal now gets past such a paste too, and the rest of it does not go to the shell.
+- Fixed: some sequences (a digit like `²` in a code, a cursor saved before the window became smaller) ended the output of a terminal for good; long strings for the terminal (OSC 52, pictures) that came in pieces were shown as text; after `reset` the terminal no longer answered the questions of programs.
+- Fixed: setting a breakpoint, Pause or Stop while a Python program was inside one long call (a sort, a regular expression) stopped the IDE for up to 20 seconds.
+- Fixed: attached to a running Java program that came to a breakpoint at once, the IDE showed a stop without a stack while the program went on.
+- Fixed: a debugged C, C++, Rust or Go program that had not stopped yet was shown as "starting" while it ran.
+- Fixed: a search like `(a+)+$` stopped the IDE for ever. Such a search, replacement or Vim command is given up after a moment and says so; a replacement with a group that is not there says so too and changes nothing.
+- Fixed: opening a pipe or a device, or searching a project with one in it, stopped the IDE.
+- **Security**: the control characters U+0080–U+009F of a file were sent to the terminal as they were, and some terminals obey them. Now they are drawn as spaces.
+- Letters written in two parts (й and é from macOS file names, Thai, Hindi, Korean) are drawn whole, and what follows them stands in its place.
+- Fixed: a byte order mark before text that is not UTF-8 was lost when the file was saved.
+- Fixed: errors with odd numbers in `.editorconfig`, Go to Line, logs, key codes and Vim commands (also the key `²` of French keyboards in Vim mode), and with notebooks that are not quite notebooks.
+
 ## 2.18.1
 - **Faster drawing**: a frame takes about half the time (code with Cyrillic and other non-English text included), and moving the mouse over the text no longer redraws the whole screen; a selection follows the mouse.
 - Fixed: what happened in the background (a window of its own, the output of a terminal or a program, a language server) was shown up to a quarter of a second late, so a tool window in a window of its own lagged at every key. Now it is shown at once.

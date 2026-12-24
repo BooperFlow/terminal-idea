@@ -7,6 +7,7 @@ import hashlib
 import os
 import re
 import shutil
+import stat
 
 BOM = b'\xef\xbb\xbf'
 EOL_NAMES = {'\n': 'LF', '\r\n': 'CRLF', '\r': 'CR'}
@@ -110,7 +111,7 @@ class Format:
         except UnicodeEncodeError:
             enc = 'utf-8'
             data = text.encode('utf-8', 'replace')
-        return (BOM if self.bom and enc == 'utf-8' else b'') + data, enc
+        return (BOM if self.bom and enc in ('utf-8', self.encoding) else b'') + data, enc
 
 
 def normalize(text):
@@ -120,6 +121,7 @@ def normalize(text):
 def parse(data, encoding=None):
     """File bytes -> (text with \\n line endings, Format). encoding: the one the user chose, if any."""
     text = enc = None
+    bom = False
     if encoding and encoding != 'utf-8':
         try:
             text, enc = data.decode(encoding), encoding
@@ -127,12 +129,25 @@ def parse(data, encoding=None):
             text = None
     if text is None:
         text, enc = decode_bytes(data)
-    return normalize(text), Format(text, enc, enc == 'utf-8' and data.startswith(BOM))
+        bom = data.startswith(BOM)              # also before text that is no UTF-8 after all: it is written back
+    return normalize(text), Format(text, enc, bom)
+
+
+def open_regular(path):
+    """open(path, 'rb') for a file of a project. A pipe or a device is an OSError: reading it could wait or go on for ever."""
+    def opener(name, flags):
+        fd = os.open(name, flags | getattr(os, 'O_NONBLOCK', 0))         # a pipe nobody writes to is opened at once
+        mode = os.fstat(fd).st_mode
+        if stat.S_ISREG(mode) or stat.S_ISDIR(mode):                    # a folder: open() says so itself
+            return fd
+        os.close(fd)
+        raise OSError('not a regular file')
+    return open(path, 'rb', opener=opener)
 
 
 def read(path):
     """-> (text, Format); raises OSError."""
-    with open(path, 'rb') as f:
+    with open_regular(path) as f:
         return parse(f.read())
 
 

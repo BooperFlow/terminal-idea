@@ -13,7 +13,7 @@ import time
 
 from . import javaparse
 from .javatools import RunSession, java_bin, helper_dir
-from .osdep import WINDOWS, kill_tree, popen_group_kwargs
+from .osdep import WINDOWS, BackgroundWriter, kill_tree, popen_group_kwargs
 
 
 class Var:
@@ -477,7 +477,7 @@ class JavaBackend:
             q = queue.Queue()
             self.chan.pending[rid] = q
             try:
-                self.proc.stdin.write(('\t'.join(_esc(a) for a in (rid,) + args) + '\n').encode('utf-8'))
+                self.proc.stdin.write(('\t'.join(_esc(a) for a in (rid,) + args) + '\n').encode('utf-8', 'replace'))
                 self.proc.stdin.flush()
             except OSError:
                 raise DebugError('debugger process is gone')
@@ -512,7 +512,7 @@ class JavaBackend:
                             self._req('FIELDWATCH', cls, field)
                     if getattr(self.app, 'karel_trace', False):
                         self._req('KARELTRACE', '1')
-                    self._req('RESUME')
+                    self._req('RESUME', 'start')
                 except DebugError as e:
                     s.on_error(str(e))
             threading.Thread(target=boot, daemon=True).start()
@@ -732,8 +732,24 @@ class PythonBackend:
                 q = self.pending.pop(m.get('id'), None)
                 if q:
                     q.put(m)
+                elif m.get('error'):                # the answer to what was only told
+                    self.app.post(lambda e=m['error']: self.app.status('Debugger: %s' % e, error=True))
         for q in list(self.pending.values()):
             q.put({'error': 'program exited'})
+
+    def _tell(self, cmd, **kw):
+        """Send a command without waiting for the answer: a program inside one long call of C code (a regular expression, a sort)
+        answers only after it, and the IDE must not stand still meanwhile."""
+        if self.wfile is None:
+            raise DebugError('the program is still starting')
+        with self.lock:
+            self.counter += 1
+            kw.update(id=self.counter, cmd=cmd)
+            try:
+                self.wfile.write(json.dumps(kw) + '\n')
+                self.wfile.flush()
+            except (OSError, ValueError, AttributeError):
+                raise DebugError('program is not running')
 
     def _req(self, cmd, timeout=20, **kw):
         with self.lock:
@@ -746,7 +762,7 @@ class PythonBackend:
             while self.wfile is None and time.time() < deadline:
                 time.sleep(0.02)
             try:
-                self.wfile.write(json.dumps(kw, ensure_ascii=False) + '\n')
+                self.wfile.write(json.dumps(kw) + '\n')
                 self.wfile.flush()
             except (OSError, ValueError, AttributeError):
                 raise DebugError('program is not running')
@@ -780,11 +796,14 @@ class PythonBackend:
             self.app.logpoint_line(self.app.here(m['path']), m['line'], m['text'])
 
     def set_breakpoint(self, path, row, cond):
+        if self.wfile is None:
+            return                          # it gets all of them when it has started
         log = self.app.logpoint(path, row) if hasattr(self.app, 'logpoint') else None
-        self._req('bp', path=self.app.there(path), line=row + 1, cond=cond or '', log=log or '')
+        self._tell('bp', path=self.app.there(path), line=row + 1, cond=cond or '', log=log or '')
 
     def remove_breakpoint(self, path, row):
-        self._req('bpdel', path=self.app.there(path), line=row + 1)
+        if self.wfile is not None:
+            self._tell('bpdel', path=self.app.there(path), line=row + 1)
 
     def resume(self):
         self._req('continue')
@@ -799,16 +818,17 @@ class PythonBackend:
         self._req('restart', frame=frame)
 
     def pause(self):
-        self._req('pause')
+        self._tell('pause')
 
     def run_to(self, path, row):
         self._req('runto', path=self.app.there(path), line=row + 1)
 
     def stop(self):
-        try:
-            self._req('stop', timeout=2)
-        except DebugError:
-            pass
+        if self.session.suspended:                  # a running program does not look at this command: it would only be waited for
+            try:
+                self._req('stop', timeout=2)
+            except DebugError:
+                pass
         if self.program:
             self.program.stop()
 
@@ -930,6 +950,7 @@ class PtyProgram:
         self.slave = slave
         self.exit_code = None
         self.gdb = None
+        self.input = BackgroundWriter(self._write)
         threading.Thread(target=self._pump, daemon=True).start()
 
     @property
@@ -958,11 +979,12 @@ class PtyProgram:
         self.console.write('\nProcess finished with exit code %d\n' % code, 'sys')
         self.app.post(lambda: self.on_exit and self.on_exit(self))
 
+    def _write(self, data):
+        while data:
+            data = data[os.write(self.master, data):]
+
     def send(self, text):
-        try:
-            os.write(self.master, text.encode('utf-8'))
-        except OSError:
-            pass
+        self.input.put(text.encode('utf-8', 'replace'))
 
     def close_stdin(self):
         self.send('\x04')
@@ -1085,6 +1107,8 @@ class GdbBackend:
                 self.pending.pop(token).put((cls, res))
             elif kind == '*' and cls == 'stopped':
                 self._stopped(res)
+            elif kind == '*' and cls == 'running':
+                self.app.post(lambda s=self.session: s.state == 'starting' and s._running())
         for q in list(self.pending.values()):
             q.put(('error', {'msg': 'gdb exited'}))
         if self.program:

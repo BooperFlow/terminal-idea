@@ -57,7 +57,7 @@ class Buffer:
     @classmethod
     def load(cls, path, data=None):
         if data is None:
-            with open(path, 'rb') as f:
+            with textfile.open_regular(path) as f:
                 data = f.read()
         if path.lower().endswith('.ipynb'):
             from .notebook import NotebookBuffer, read_notebook
@@ -130,7 +130,7 @@ class Buffer:
         if not self.path:
             return None
         try:
-            with open(self.path, 'rb') as f:
+            with textfile.open_regular(self.path) as f:
                 return f.read()
         except OSError:
             return None

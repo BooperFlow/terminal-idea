@@ -1,10 +1,13 @@
 """Platform differences (Linux/macOS vs Windows): processes, paths, executables, clipboard, file dialogs."""
+import collections
 import glob
 import os
 import shutil
 import signal
 import subprocess
 import sys
+import threading
+import time
 
 WINDOWS = os.name == 'nt'
 
@@ -204,3 +207,79 @@ def win_pick(kind, start, title):
 def frozen():
     """Running as a packaged executable (PyInstaller on Windows)."""
     return bool(getattr(sys, 'frozen', False))
+
+
+class BackgroundWriter:
+    """Writes to a program from a thread of its own: one that does not read its input must not stop the IDE."""
+    PIECE = 1024                        # what waits can be dropped between two pieces
+
+    def __init__(self, write):
+        """write(bytes) writes all of it, however long that takes; OSError or ValueError: the program is gone."""
+        self.write = write
+        self.cond = threading.Condition()
+        self.waiting = collections.deque()
+        self.since = None               # when the piece that is being written was begun
+        self.closed = False
+        self.at_end = None
+        self.thread = None
+
+    def put(self, data):
+        with self.cond:
+            if self.closed:
+                return
+            self.waiting.extend(data[i:i + self.PIECE] for i in range(0, len(data), self.PIECE))
+            if self.thread is None:
+                self.thread = threading.Thread(target=self._work, daemon=True)
+                self.thread.start()
+            self.cond.notify()
+
+    def stuck(self, seconds=0.5):
+        """Has the program not taken a piece for so long?"""
+        since = self.since
+        return since is not None and time.monotonic() - since > seconds
+
+    def drop(self):
+        """Forget what is not written yet. -> those bytes"""
+        with self.cond:
+            left = b''.join(self.waiting)
+            self.waiting.clear()
+            return left
+
+    def close(self, at_end=None):
+        """No more data; at_end() is called when what waits is written."""
+        with self.cond:
+            if self.closed:
+                return
+            self.closed, self.at_end = True, at_end
+            self.cond.notify()
+            started = self.thread is not None
+        if not started and at_end:
+            at_end()
+
+    def join(self, timeout):
+        """-> True when nothing is being written any more."""
+        if self.thread is not None:
+            self.thread.join(timeout)
+            return not self.thread.is_alive()
+        return True
+
+    def _work(self):
+        while True:
+            with self.cond:
+                while not self.waiting and not self.closed:
+                    self.cond.wait()
+                if not self.waiting:
+                    break
+                piece = self.waiting.popleft()
+                self.since = time.monotonic()
+            try:
+                self.write(piece)
+            except (OSError, ValueError):
+                with self.cond:
+                    self.closed = True
+                    self.waiting.clear()
+                break
+            finally:
+                self.since = None
+        if self.at_end:
+            self.at_end()

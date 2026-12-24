@@ -1182,19 +1182,20 @@ def drawing_tests():
     a = make_app(Dir().root)
     from tidea.util import cw
 
-    def one_by_one(scr, y, x, text, style, maxw=None):          # Screen.put as it was: a character at a time
+    def one_by_one(scr, y, x, text, style, maxw=None):          # the plain way: a letter with its marks at a time
         if y < 0 or y >= scr.h or not text:
             return
         row = scr.cells[y]
         end = scr.w if maxw is None else min(scr.w, x + maxw)
-        for ch in text:
+        marks = len(text) - len(text.lstrip('\u0301'))
+        before = x - 2 if 1 < x <= scr.w and row[x - 1][0] == '' else x - 1
+        if marks and 0 <= before < scr.w and x < end and row[before][0][:1].isalnum():       # they belong to what is there already
+            row[before] = ((row[before][0] + '\u0301' * marks)[:max(8, len(row[before][0]))], row[before][1])
+        for ch in re.findall('[^\u0301]\u0301*', text[marks:]):
             if x >= end:
                 break
-            if ch == '\t' or ord(ch) < 32:
-                ch = ' '
-            wdt = cw(ch)
-            if wdt == 0:
-                continue
+            ch = ' ' if ch[0] in '\t\x01\x7f' else ch[:8] if ch[0].isalnum() else ch[0]
+            wdt = cw(ch[0])
             if x < 0:
                 x += wdt
                 continue

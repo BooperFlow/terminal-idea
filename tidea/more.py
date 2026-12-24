@@ -12,7 +12,7 @@ import threading
 import time
 
 from . import refactor
-from .project import CONFIG_HOME, load_json, save_json
+from .project import CONFIG_HOME, load_json, save_json, value_of
 from .util import clip, pad, rel
 from .widgets import Field, InputDialog, LineEdit, ListItem, ListPopup, Popup, TextViewer, draw_box
 from .hooks import menu_add
@@ -393,10 +393,15 @@ class MoreMixin:
     def _templates_file(self):
         return os.path.join(CONFIG_HOME, 'templates.json')
 
+    def _user_templates(self):
+        """{language: {abbreviation: [description, text]}}"""
+        return {lang: {a: t for a, t in tpls.items() if isinstance(t, list) and len(t) == 2 and all(isinstance(x, str) for x in t)}
+                for lang, tpls in load_json(self._templates_file(), {}).items() if isinstance(tpls, dict)}
+
     def load_user_templates(self):
         from .languages import LIVE_TEMPLATES as LT
         from .codeinsight import LIVE_TEMPLATES as JLT
-        data = load_json(self._templates_file(), {})
+        data = self._user_templates()
         for lang, tpls in data.items():
             for abbr, (desc, body) in tpls.items():
                 if lang == 'java':
@@ -408,7 +413,7 @@ class MoreMixin:
                     LT.setdefault(lang, {})[abbr] = (desc, body)
 
     def templates_dialog(self):
-        data = load_json(self._templates_file(), {})
+        data = self._user_templates()
         items = [ListItem('%s  (%s)' % (abbr, lang), desc, (lang, abbr), 'template') for lang, t in sorted(data.items()) for abbr, (desc, body) in t.items()]
         items.insert(0, ListItem('+ New template…', 'type the abbreviation + Tab in the editor', None, 'action'))
         items.append(ListItem('File templates folder', os.path.join(CONFIG_HOME, 'file_templates'), 'files', 'action'))
@@ -491,7 +496,7 @@ class MoreMixin:
             self.macro_playing = False
 
     def macros_popup(self):
-        saved = load_json(os.path.join(CONFIG_HOME, 'macros.json'), {})
+        saved = {n: v for n, v in load_json(os.path.join(CONFIG_HOME, 'macros.json'), {}).items() if isinstance(v, list)}
         items = [ListItem('● Start / stop recording', 'Alt+Shift+O', 'rec', 'action'),
                  ListItem('▶ Play the last macro', 'Alt+Shift+I', 'play', 'run')]
         if getattr(self, 'macro_last', None):
@@ -1254,7 +1259,7 @@ class MoreMixin:
         entries = []
         for d in os.listdir(hist.base):
             meta = load_json(os.path.join(hist.base, d, 'meta.json'), {})
-            path = meta.get('path', '')
+            path = value_of(meta, 'path', '')
             if not path.startswith(root + os.sep):
                 continue
             for snap in hist.list(path)[:20]:
@@ -1425,7 +1430,7 @@ def load_user_themes():
     for n in os.listdir(d):
         if n.endswith('.json'):
             data = load_json(os.path.join(d, n), {})
-            if data.get('name') and isinstance(data.get('colors'), dict):
+            if value_of(data, 'name', '') and isinstance(data.get('colors'), dict):
                 THEMES[data['name']] = data['colors']
 
 

@@ -14,6 +14,7 @@ from collections import OrderedDict
 from itertools import accumulate
 
 from .buffer import Buffer
+from .util import user_regex
 from .widgets import Field, InputDialog, ListItem, ListPopup
 
 STEP = 128                      # the start of every STEP-th line is kept
@@ -716,7 +717,7 @@ def compile_query(text, regex=False, case=False, words=False):
     pat = text if regex else re.escape(text)
     if words:
         pat = r'\b' + pat + r'\b'
-    return re.compile(pat, 0 if case else re.I)
+    return user_regex(pat, 0 if case else re.I, in_thread=True)
 
 
 def is_big(path, limit):
@@ -963,7 +964,7 @@ class BigFileMixin:
             regex = kind == 'regular expression'
             if text and regex:
                 try:
-                    re.compile(text)
+                    user_regex(text, in_thread=True)
                 except re.error as e:
                     return 'Bad regex: %s' % e
             b.set_filter(text, regex, case == 'matters', {'every line': 'all', 'warnings and errors': 'warn', 'errors only': 'error'}[level])

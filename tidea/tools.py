@@ -287,7 +287,8 @@ class ToolsMixin:
         return os.path.join(self.project.cfg_dir, 'databases.json')
 
     def databases(self):
-        return load_json_often(self._db_file(), [])
+        return [d for d in load_json_often(self._db_file(), []) if isinstance(d, dict) and
+                all(isinstance(d.get(k), str) for k in ('name', 'kind', 'path' if d.get('kind') == 'sqlite' else 'dsn'))]
 
     def db_add(self):
         def ok(vals):

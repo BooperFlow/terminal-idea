@@ -55,7 +55,7 @@ from .screen import Screen
 from .theme import Theme
 from .usages import UNUSED_DIAG
 from . import editorx
-from .util import Clipboard, clip, pad, swidth, vcol, col_from_vcol, cw, narrow, TAB, shorten_home
+from .util import Clipboard, TooSlow, clip, pad, swidth, time_limit, user_regex, vcol, col_from_vcol, cw, narrow, TAB, shorten_home
 from .widgets import LineEdit
 from .i18n import tr, trm
 from .assistant import AI_TABS
@@ -94,11 +94,12 @@ class FindBar:
         self.words = False
         self.matches = []
         self.key_cache = None
+        self.too_slow = None            # what was given up: not tried again at every key typed into the text
         self.error = ''
 
     def compute(self, buf):
         key = (buf.version, self.find.text, self.case, self.regex, self.words)
-        if key == self.key_cache:
+        if key == self.key_cache or key[1:] == self.too_slow:
             return self.matches
         self.key_cache = key
         self.matches, self.error = [], ''
@@ -109,22 +110,29 @@ class FindBar:
             pat = q if self.regex else re.escape(q)
             if self.words:
                 pat = r'\b' + pat + r'\b'
-            rx = re.compile(pat, 0 if self.case else re.I)
+            big = getattr(buf, 'big', False)
+            rx = user_regex(pat, 0 if self.case else re.I, in_thread=big)       # a big file is searched in a thread
+            with time_limit(1.5):
+                self._search(buf, rx, big)
+        except TooSlow as e:
+            self.matches, self.too_slow = [], key[1:]
+            self.error = 'Bad regex: %s' % e
         except re.error as e:
             self.error = 'Bad regex: %s' % e
-            return self.matches
-        if getattr(buf, 'big', False):
+        return self.matches
+
+    def _search(self, buf, rx, big):
+        if big:
             self.key_cache = None                # the marks follow the view
             self.rx = rx
             self.matches = buf.visible_matches(rx, buf.top, 120)
-            return self.matches
+            return
         for r, line in enumerate(buf.lines):
             for m in rx.finditer(line):
                 if m.end() > m.start():
                     self.matches.append((r, m.start(), m.end()))
                     if len(self.matches) > 20000:
-                        return self.matches
-        return self.matches
+                        return
 
 
 class App(RemoteSyncMixin, NotebookVarsMixin, AiReviewMixin, AssistantFileMixin, SpellMixin, DebugMoreMixin, ContainersWindowMixin, TerminalTabsMixin, BigFileMixin, NotebookMixin, FoldersMixin, AutoTestMixin, LiveDebugMixin, SqlMixin, TreeMixin, ContainersMixin, TestDebugMixin, ServersMixin, VimMixin, OverlayMixin, RemoteMixin, MoreWiringMixin, MoreMixin, WiringMixin, ExtrasMixin, ToolsMixin, FeaturesMixin, DebugMixin, LangMixin, RunMixin, MultiDebugMixin, GitMixin, ActionsMixin):

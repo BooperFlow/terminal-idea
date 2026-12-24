@@ -11,7 +11,7 @@ import time
 
 from . import textfile
 from .languages import INSTALL
-from .osdep import WINDOWS, bin_path, jdk_search_globs, kill_tree, popen_group_kwargs
+from .osdep import WINDOWS, BackgroundWriter, bin_path, jdk_search_globs, kill_tree, popen_group_kwargs
 from .project import CACHE_HOME
 from . import errlog
 
@@ -406,7 +406,7 @@ def parse_javac_output(out):
 
 def shadow_path(path):
     os.makedirs(SHADOW_DIR, exist_ok=True)
-    return os.path.join(SHADOW_DIR, hashlib.sha1(path.encode()).hexdigest()[:16] + '.java')
+    return os.path.join(SHADOW_DIR, hashlib.sha1(os.fsencode(path)).hexdigest()[:16] + '.java')
 
 
 def read_text(path):
@@ -663,6 +663,7 @@ class RunSession:
         self.env = env
         self.on_text = on_text
         self.pass_fds = tuple(pass_fds)
+        self.input = None                # what is typed goes to the program from a thread (BackgroundWriter)
         self.stop_command = None         # ends the program in a container or on a server
         self.proc = None
         self.exit_code = None
@@ -721,17 +722,25 @@ class RunSession:
     def send(self, text):
         if not self.alive:
             return
-        try:
-            self.proc.stdin.write(text.encode('utf-8'))
-            self.proc.stdin.flush()
-        except OSError:
-            pass
+        if self.input is None:
+            self.input = BackgroundWriter(self._write)
+        self.input.put(text.encode('utf-8', 'replace'))
+
+    def _write(self, data):
+        fd = self.proc.stdin.fileno()           # past the buffer: what an ended program did not take must not stay there
+        while data:
+            data = data[os.write(fd, data):]
 
     def close_stdin(self):
-        try:
-            self.proc.stdin.close()
-        except OSError:
-            pass
+        def close():
+            try:
+                self.proc.stdin.close()
+            except (OSError, ValueError):
+                pass
+        if self.input is None:
+            close()
+        else:
+            self.input.close(close)                  # after what was typed
 
     def stop(self):
         if not self.alive:

@@ -11,8 +11,8 @@ import time
 
 from . import editorx, notebook, refactor, servers, textfile
 from .lsp import from_units, line_at, to_units
-from .project import CACHE_HOME
-from .util import clip, fuzzy, rel, swidth, vcol, col_from_vcol, word_bounds, cw, TAB
+from .project import CACHE_HOME, places, value_of
+from .util import clip, fuzzy, rel, swidth, time_limit, user_regex, vcol, col_from_vcol, word_bounds, cw, TAB
 from .widgets import ConfirmDialog, Field, InputDialog, ListItem, ListPopup, draw_box
 from . import errlog
 from .hooks import menu_add
@@ -393,10 +393,12 @@ class FeaturesMixin:
                 return 'Enter text to find'
             try:
                 rx = self._fip_regex(q, opt)
-            except re.error as e:
+                if r and opt == 'regular expression':
+                    rx.sub(r, '')                   # is the replacement right?
+                self._fip_last = {'q': q, 'r': r or '', 'mask': mask, 'opt': fields[-1].choice}
+                self._fip_search(q, rx, r, mask.strip(), opt)
+            except (re.error, IndexError) as e:
                 return 'Bad regular expression: %s' % e
-            self._fip_last = {'q': q, 'r': r or '', 'mask': mask, 'opt': fields[-1].choice}
-            self._fip_search(q, rx, r, mask.strip(), opt)
         self.popups.append(InputDialog('Replace in Path' if replace else 'Find in Path', fields, ok, width=72,
                                        hint='Results appear in the Find tool window' + (' — A replaces all, Enter previews a file' if replace else '')))
 
@@ -405,7 +407,7 @@ class FeaturesMixin:
         pat = q if opt == 'regular expression' else re.escape(q)
         if opt == 'whole words':
             pat = r'\b' + pat + r'\b'
-        return re.compile(pat, 0 if opt in ('match case', 'regular expression') else re.I)
+        return user_regex(pat, 0 if opt in ('match case', 'regular expression') else re.I)
 
     def _fip_search(self, q, rx, repl, mask, opt):
         import fnmatch
@@ -422,7 +424,7 @@ class FeaturesMixin:
                 try:
                     if os.path.getsize(f) > 2 * 1024 * 1024:
                         continue
-                    with open(f, 'rb') as fh:
+                    with textfile.open_regular(f) as fh:
                         data = fh.read()
                     if b'\0' in data[:4096]:
                         continue
@@ -432,10 +434,10 @@ class FeaturesMixin:
                     lines = text.split('\n')
                 except OSError:
                     continue
-            for i, line in enumerate(lines):
-                for m in rx.finditer(line):
-                    if m.end() == m.start():
-                        continue
+            with time_limit():
+                found = [(i, line, [m for m in rx.finditer(line) if m.end() > m.start()]) for i, line in enumerate(lines)]
+            for i, line, ms in found:
+                for m in ms:
                     j, e = m.start(), m.end()
                     segs = [('%s:%d  ' % (rel(f, root), i + 1), 'link', ''), (line[:j].lstrip()[-60:], 'fg', ''),
                             (line[j:e], 'match', 'b' if repl is None else 's')]
@@ -619,8 +621,8 @@ class FeaturesMixin:
                     data = json.load(fh)
             except (OSError, ValueError):
                 continue
-            path = data.get('path', '')
-            if not path.startswith(root + os.sep):
+            path = data.get('path', '') if isinstance(data, dict) else ''
+            if not isinstance(path, str) or not path.startswith(root + os.sep):
                 continue
             try:
                 disk = notebook.file_text(path)
@@ -1780,18 +1782,18 @@ class FeaturesMixin:
     def restore_extra(self, ws):
         root = self.project.root
         self.bookmarks = {}
-        for e in ws.get('bookmarks', []):
-            p = os.path.realpath(os.path.join(root, e.get('path', '')))
+        for e in places(ws, 'bookmarks'):
+            p = os.path.realpath(os.path.join(root, e['path']))
             if os.path.isfile(p):
-                self.bookmarks.setdefault(p, {})[int(e.get('line', 0))] = e.get('m', '')
+                self.bookmarks.setdefault(p, {})[max(0, value_of(e, 'line', 0))] = value_of(e, 'm', '')
         self.bp_props = {}
-        for e in ws.get('bp_props', []):
-            p = os.path.realpath(os.path.join(root, e.pop('path', '')))
-            line = int(e.pop('line', 0))
-            self.bp_props[(p, line)] = e
+        for e in places(ws, 'bp_props'):
+            p = os.path.realpath(os.path.join(root, e['path']))
+            self.bp_props[(p, max(0, value_of(e, 'line', 0)))] = {k: v for k, v in e.items() if k not in ('path', 'line')}
         self.bp_muted = ws.get('bp_muted', False)
-        wrap = set(ws.get('soft_wrap', []))
-        folds = ws.get('folds', {})
+        wrap = {p for p in value_of(ws, 'soft_wrap', []) if isinstance(p, str)}
+        folds = {p: [x for x in rows if isinstance(x, list) and len(x) == 2 and isinstance(x[0], int) and 0 <= x[0]]
+                 for p, rows in value_of(ws, 'folds', {}).items() if isinstance(rows, list)}
         for b in self.buffers:
             if not b.path:
                 continue
@@ -1801,7 +1803,7 @@ class FeaturesMixin:
             if r in folds:
                 f = editorx.folds(b)
                 for s, e in folds[r]:
-                    if editorx.foldable(b, s) == e:
+                    if s < len(b.lines) and editorx.foldable(b, s) == e:
                         f[s] = e
 
     def add_menus(self, menus):

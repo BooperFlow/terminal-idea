@@ -194,7 +194,7 @@ def lint_cargo(root, open_texts):
     if not cg:
         return []
     root = os.path.realpath(root)
-    key = hashlib.sha1(root.encode('utf-8')).hexdigest()[:16]
+    key = hashlib.sha1(os.fsencode(root)).hexdigest()[:16]
     base = os.path.join(CACHE_HOME, 'rust-check', key)
     shadow = os.path.join(base, 'pkg')
     texts = _rust_texts(open_texts)

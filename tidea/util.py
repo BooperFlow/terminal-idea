@@ -1,31 +1,57 @@
 """Small shared helpers: display width, fuzzy matching, clipboard, paths."""
 import base64
+import contextlib
 import os
 import re
 import shutil
+import signal
 import sys
 import subprocess
+import threading
 import unicodedata
 
 from . import errlog
 
 TAB = 4
+_SHOWN_FORMAT = {0x6dd, 0x70f, 0x890, 0x891, 0x8e2, 0x110bd, 0x110cd}      # "format" characters that are drawn (Arabic signs)
+_widths = {}
+
+
+def _width(ch):
+    o = ord(ch)
+    kind = unicodedata.category(ch)
+    if unicodedata.combining(ch) or kind in ('Mn', 'Me') or 0x1160 <= o <= 0x11ff or 0xd7b0 <= o <= 0xd7ff:
+        return 0                            # marks, and the vowels and finals of Korean syllables written in parts
+    if kind == 'Cf' and not 0x600 <= o <= 0x605 and o not in _SHOWN_FORMAT:
+        return 0                            # joiners, zero width spaces, marks of direction
+    return 2 if unicodedata.east_asian_width(ch) in ('W', 'F') else 1
 
 
 def cw(ch):
-    o = ord(ch)
-    if o < 0x300:
+    """The cells a character takes in a terminal: 0, 1 or 2."""
+    if ch < '\u0300':
         return 1
-    if unicodedata.combining(ch):
-        return 0
-    return 2 if unicodedata.east_asian_width(ch) in ('W', 'F') else 1
+    w = _widths.get(ch)
+    if w is None:
+        if len(_widths) > 20000:
+            _widths.clear()
+        w = _widths[ch] = _width(ch)
+    return w
+
+
+def is_mark(ch):
+    """A character without a cell of its own that changes how the one before it looks (й in two parts, Thai vowels); not the
+    invisible ones: variation selectors, joiners."""
+    o = ord(ch)
+    return cw(ch) == 0 and unicodedata.category(ch) != 'Cf' and not (
+        0xfe00 <= o <= 0xfe0f or 0xe0100 <= o <= 0xe01ef or 0x180b <= o <= 0x180f or o == 0x34f)
 
 
 def _narrow_class():
     """A regex class of the printable characters below U+3000 that take one cell each (Latin, Cyrillic, box drawing…)."""
     runs, start = [], None
     for o in range(0x20, 0x3000):
-        one = not (0x7f <= o < 0xa0) and cw(chr(o)) == 1
+        one = not (0x7f <= o < 0xa0) and o not in (0x2028, 0x2029) and (o < 0x300 or _width(chr(o)) == 1)
         if one and start is None:
             start = o
         elif not one and start is not None:
@@ -80,6 +106,90 @@ def col_from_vcol(line, target):
             return i if target - v < (w + 1) // 2 or w == 1 else i + 1
         v += w
     return len(line)
+
+
+# ====================================================================== regular expressions the user writes
+class TooSlow(re.error):
+    """A regular expression that would take too long: shown like one with a mistake."""
+
+
+@contextlib.contextmanager
+def time_limit(seconds=3.0):
+    """Ends what the main thread does here with TooSlow after some seconds of processor time: (a+)+$ can run for ever and nothing
+    else would run meanwhile. Only the main thread can be ended like this, and not on Windows: user_regex refuses there."""
+    if threading.current_thread() is not threading.main_thread() or not hasattr(signal, 'setitimer'):
+        yield
+        return
+
+    def stop(*_):
+        raise TooSlow('it takes too long here')
+    old = signal.signal(signal.SIGVTALRM, stop)
+    signal.setitimer(signal.ITIMER_VIRTUAL, seconds)
+    try:
+        yield
+    finally:
+        signal.setitimer(signal.ITIMER_VIRTUAL, 0)
+        signal.signal(signal.SIGVTALRM, old or signal.SIG_DFL)
+
+
+def _splits(sub, repeats):
+    """Can a text be divided between the rounds of a repeat of sub in many ways, as with (a+)+ or (\\w+\\s*)*?"""
+    for i, (op, av) in enumerate(sub):
+        if sub.getwidth()[0] > sub[i:i + 1].getwidth()[0]:
+            alone = False                   # something else must stand there too: (\w+,)*
+        else:
+            alone = True
+        op = str(op)
+        if op in repeats and av[1] > 20 and (alone or str(av[2][0][0]) == 'ANY'):
+            return True
+        if op == 'SUBPATTERN' and alone and _splits(av[-1], repeats):
+            return True
+        if op == 'BRANCH' and alone and any(_splits(x, repeats) for x in av[1]):
+            return True
+    return False
+
+
+def endless(pattern):
+    """Is there a repeat inside a repeat that can take for ever on a line that does not match?"""
+    try:
+        from re import _parser as parser
+    except ImportError:
+        import sre_parse as parser
+    repeats = ('MAX_REPEAT', 'MIN_REPEAT')
+
+    def look(sub):
+        for op, av in sub:
+            op = str(op)
+            if op in repeats and ((av[1] > 20 and _splits(av[2], repeats)) or look(av[2])):
+                return True
+            if op == 'SUBPATTERN' and look(av[-1]) or op == 'BRANCH' and any(look(x) for x in av[1]):
+                return True
+        return False
+    try:
+        return look(parser.parse(pattern))
+    except Exception:  # noqa: BLE001 - the parser is a private part of Python; re.compile tells what is wrong
+        return False
+
+
+def user_regex(pattern, flags=0, in_thread=False):
+    """Compile what the user typed; every problem is a re.error. in_thread: it will run where time_limit cannot end it."""
+    try:
+        rx = re.compile(pattern, flags)
+    except (OverflowError, RecursionError) as e:
+        raise re.error(str(e))
+    if (in_thread or not hasattr(signal, 'setitimer')) and endless(pattern):
+        raise TooSlow('a repeat inside a repeat, like (a+)+, can take for ever')
+    return rx
+
+
+def to_int(text, default=None, most=10 ** 9):
+    """The number in a text somebody wrote, at most `most`; default when it is none (int() fails for ² and for 5000 digits)."""
+    text = text.strip() if isinstance(text, str) else ''
+    if not re.fullmatch(r'[+-]?[0-9]+', text):
+        return default
+    if len(text) > 18:
+        return -most if text[0] == '-' else most
+    return max(-most, min(most, int(text)))
 
 
 IDENT = r'(?:[^\W\d]|\$)[\w$]*'   # a Java identifier, Unicode-aware (Cyrillic etc.)

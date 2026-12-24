@@ -3,6 +3,8 @@ import datetime
 import json
 import re
 
+from .util import to_int
+
 TIME_KEYS = ('time', 'timestamp', '@timestamp', 'ts', 't', 'date', 'datetime', 'asctime')
 LEVEL_KEYS = ('level', 'severity', 'lvl', 'log.level', 'loglevel', 'levelname', 'status')
 MESSAGE_KEYS = ('msg', 'message', 'event', 'text', 'log')
@@ -142,9 +144,9 @@ def severity(line, table=None):
         obj = parse(line)
         if obj is not None:
             lv = text_of(obj.get(table.level)).lower()
-            if lv in ('error', 'err', 'fatal', 'critical', 'crit', 'panic', 'emerg', 'alert', 'severe') or lv.isdigit() and int(lv) >= 500:
+            if lv in ('error', 'err', 'fatal', 'critical', 'crit', 'panic', 'emerg', 'alert', 'severe') or to_int(lv, 0) >= 500:
                 return 'error'
-            if lv in ('warn', 'warning') or lv.isdigit() and 400 <= int(lv) < 500:
+            if lv in ('warn', 'warning') or 400 <= to_int(lv, 0) < 500:
                 return 'warn'
             return None
     if LEVELS['error'].search(line):

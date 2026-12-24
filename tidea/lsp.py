@@ -166,7 +166,7 @@ class LspClient:
 
     # -------------------------------------------------------------- transport
     def _send(self, msg):
-        data = json.dumps(msg, ensure_ascii=False).encode('utf-8')
+        data = json.dumps(msg, ensure_ascii=False).encode('utf-8', 'replace')
         try:
             self.proc.stdin.write(b'Content-Length: %d\r\n\r\n' % len(data) + data)
             self.proc.stdin.flush()

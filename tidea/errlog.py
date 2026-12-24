@@ -24,7 +24,8 @@ def _write(text):
     try:
         os.makedirs(cache_home(), exist_ok=True)
         log = path()
-        with _lock, open(log, 'w' if os.path.exists(log) and os.path.getsize(log) > LIMIT else 'a', encoding='utf-8') as f:
+        with _lock, open(log, 'w' if os.path.exists(log) and os.path.getsize(log) > LIMIT else 'a', encoding='utf-8',
+                         errors='backslashreplace') as f:
             f.write(time.strftime('%Y-%m-%d %H:%M:%S ') + text.rstrip('\n') + '\n\n')
     except OSError:
         pass

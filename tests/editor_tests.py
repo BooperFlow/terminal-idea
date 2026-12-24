@@ -4,7 +4,7 @@ The tests are in editor_<group>.py; this runs them.
 
 Run: python3 tests/editor_tests.py                 every test, one after another (tests/run_tests.py runs it too)
      python3 tests/editor_tests.py --jobs 4        the groups at once, each in a process of its own
-     python3 tests/editor_tests.py --group ai      one group (editing, running, notebooks, remote, ai, servers)"""
+     python3 tests/editor_tests.py --group ai      one group (editing, running, notebooks, remote, ai, servers, refactor, limits)"""
 import os
 import shutil
 import subprocess
@@ -16,6 +16,7 @@ from common import FAILS, HOME, check, show_ignored_errors
 import translation_tests
 import editor_ai
 import editor_editing
+import editor_limits
 import editor_notebooks
 import editor_remote
 import editor_running
@@ -113,7 +114,7 @@ SUITES = [          # (group, title, test) in the order they always had
     ('servers', 'Signed updates', editor_servers.update_tests),
     ('refactor', 'What refactorings do to a program', editor_refactor.refactor_tests),
     ('refactor', 'Generated code', editor_refactor.codegen_tests),
-]
+] + editor_limits.SUITES
 GROUPS = list(dict.fromkeys(g for g, _, _ in SUITES))
 
 

@@ -46,8 +46,14 @@ RU_TO_QWERTY = dict(zip(_RU, _EN))
 RU_TO_QWERTY.update(zip(_RU.upper(), _EN.upper()))
 
 
+def _number(text):
+    """A number of an escape sequence, without what follows a colon; 0 when there is none."""
+    text = text.split(':')[0]
+    return int(text) if text.isascii() and text.isdigit() and len(text) < 10 else 0
+
+
 def _mods(n):
-    m = max(0, int(n) - 1) if n else 0
+    m = max(0, _number(n) - 1)
     return ('C-' if m & 4 else '') + ('M-' if m & 2 else '') + ('S-' if m & 1 else '')
 
 
@@ -134,11 +140,9 @@ class Decoder:
     def _csi(self, body, final):
         params = body.split(';') if body else []
         if final == 'u' and params:                      # CSI-u (kitty / fixterms): code;mods u
-            code = int(params[0].split(':')[0] or 0)
-            mods = _mods(params[1].split(':')[0]) if len(params) > 1 else ''
-            return self._coded(code, mods)
+            return self._coded(_number(params[0]), _mods(params[1]) if len(params) > 1 else '')
         if final == '~' and params and params[0] == '27' and len(params) >= 3:   # xterm modifyOtherKeys
-            return self._coded(int(params[2]), _mods(params[1]))
+            return self._coded(_number(params[2]), _mods(params[1]))
         if final == 'Z':
             return 'S-Tab'
         if not params and final in 'IO':
@@ -161,6 +165,8 @@ class Decoder:
             if base == 'Space':
                 return mods + 'Space'
             return mods + base
+        if not code or code > 0x10ffff or 0xd800 <= code <= 0xdfff:
+            return 'Unknown'
         ch = chr(code)
         if 'S-' in mods and ch.isalpha():
             ch = ch.lower()

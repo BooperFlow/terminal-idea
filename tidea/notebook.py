@@ -99,17 +99,38 @@ def read_notebook(data):
         return {'cells': [], 'metadata': {'kernelspec': {'display_name': 'Python 3', 'language': 'python', 'name': 'python3'}}, 'nbformat': 4, 'nbformat_minor': 5}
     try:
         nb = json.loads(data.decode('utf-8-sig'))
-        if nb.get('nbformat') != 4 or not all(c['cell_type'] in ('code', 'markdown', 'raw') for c in nb['cells']):
-            return None
-        return nb
-    except (ValueError, KeyError, TypeError, AttributeError):
+        return nb if nb.get('nbformat') == 4 and _is_dict(nb.get('metadata')) and all(map(_good_cell, nb['cells'])) else None
+    except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
         return None
+
+
+def _is_dict(x):
+    return x is None or isinstance(x, dict)
+
+
+def _is_text(x):
+    return x is None or isinstance(x, str) or isinstance(x, list) and all(isinstance(line, str) for line in x)
+
+
+def _good_cell(c):
+    """Is everything the IDE reads of a cell of the kind the format of notebooks says?"""
+    if c['cell_type'] not in ('code', 'markdown', 'raw') or not _is_text(c.get('source')) or not _is_dict(c.get('metadata')):
+        return False
+    if c['cell_type'] != 'code':
+        return True
+    for out in c.get('outputs', []):
+        data = out.get('data')
+        if not _is_dict(data) or not all(_is_text((data or {}).get(k)) for k in ('text/plain', 'text/html', 'image/png')) or not (
+                _is_text(out.get('text')) and _is_text(out.get('traceback'))):
+            return False
+    return True
 
 
 def notebook_lang(nb):
     """The language of a notebook: python, r, julia, kotlin…"""
     meta = nb.get('metadata') or {}
-    lang = ((meta.get('kernelspec') or {}).get('language') or (meta.get('language_info') or {}).get('name') or 'python').lower()
+    names = [part.get(key) for part, key in ((meta.get('kernelspec'), 'language'), (meta.get('language_info'), 'name')) if isinstance(part, dict)]
+    lang = next((n for n in names if n and isinstance(n, str)), 'python').lower()
     return 'python' if lang in ('python3', 'ipython', 'ipython3') else lang
 
 
@@ -191,7 +212,10 @@ class NotebookBuffer(Buffer):
     def encode(self):
         self.cells()
         text = json.dumps(self.nb, indent=self.json_indent, ensure_ascii=self.json_ascii) + self.json_end
-        return text.encode('utf-8'), 'utf-8'
+        try:
+            return text.encode('utf-8'), 'utf-8'
+        except UnicodeEncodeError:              # half of a character, "\\ud83d" in the file: only JSON can hold it
+            return (json.dumps(self.nb, indent=self.json_indent) + self.json_end).encode('ascii'), 'utf-8'
 
     def tidy(self):
         """Text and commands of Jupyter get their "# ", so the file looks the same when it is opened again."""
@@ -264,7 +288,10 @@ def output_text(out):
 
 def picture(out):
     data = (out.get('data') or {}).get('image/png')
-    return base64.b64decode(joined(data)) if data else None
+    try:
+        return base64.b64decode(joined(data)) if data else None
+    except ValueError:                          # not base64
+        return None
 
 
 def add_output(cell, m):

@@ -154,7 +154,7 @@ class LocalHistory:
         self.keep = keep
 
     def _dir(self, path):
-        return os.path.join(self.base, hashlib.sha1(os.path.realpath(path).encode('utf-8')).hexdigest()[:20])
+        return os.path.join(self.base, hashlib.sha1(os.fsencode(os.path.realpath(path))).hexdigest()[:20])
 
     def record(self, path, text, label='saved'):
         if text is None:
@@ -178,7 +178,8 @@ class LocalHistory:
         try:
             with open(meta, encoding='utf-8') as f:
                 data = json.load(f)
-        except (OSError, ValueError):
+            data['labels'].get(stamp)
+        except (OSError, ValueError, LookupError, TypeError, AttributeError):
             data = {'path': os.path.realpath(path), 'labels': {}}
         data['labels'][stamp] = label
         files = sorted((n for n in os.listdir(d) if n.endswith('.txt')), reverse=True)
@@ -195,8 +196,8 @@ class LocalHistory:
         d = self._dir(path)
         try:
             with open(os.path.join(d, 'meta.json'), encoding='utf-8') as f:
-                labels = json.load(f).get('labels', {})
-        except (OSError, ValueError):
+                labels = dict(json.load(f).get('labels', {}))
+        except (OSError, ValueError, TypeError, AttributeError):
             labels = {}
         try:
             names = sorted((n for n in os.listdir(d) if n.endswith('.txt')), reverse=True)

@@ -303,9 +303,11 @@ class ActionsMixin(EditingMixin, PanelsMixin, FixesMixin, RunningMixin, VcsMixin
         self.analyzer = self.intel = None
 
     def shutdown(self):
-        if self.project:
-            self.save_workspace()
-        self.stop_services()
+        try:
+            if self.project:
+                self.save_workspace()
+        finally:
+            self.stop_services()                    # whatever happens: no server, kernel or terminal stays behind
 
     def save_workspace(self):
         if not self.project:
@@ -324,34 +326,36 @@ class ActionsMixin(EditingMixin, PanelsMixin, FixesMixin, RunningMixin, VcsMixin
             data.update(self.workspace_extra())
         try:
             self.project.save_workspace(data)
-        except OSError:
-            pass
+        except (OSError, ValueError):
+            errlog.note()
 
     def restore_workspace(self):
+        from .project import places, value_of
         ws = self.project.workspace
         self.show_project = ws.get('show_project', True)
-        self.project_w = ws.get('project_w', 32)
+        self.project_w = max(10, min(200, value_of(ws, 'project_w', 32)))
         self.bottom_visible = False
-        self.bottom_tab = ws.get('bottom_tab', 'Run') if ws.get('bottom_tab') != 'Terminal' else 'Run'
+        self.bottom_tab = value_of(ws, 'bottom_tab', 'Run') if ws.get('bottom_tab') != 'Terminal' else 'Run'
         self.ai_tab_check()
-        self.bottom_h = ws.get('bottom_h', 12)
-        self.recent_files = [os.path.join(self.project.root, p) for p in ws.get('recent', [])]
+        self.bottom_h = max(3, min(200, value_of(ws, 'bottom_h', 12)))
+        self.recent_files = [os.path.join(self.project.root, p) for p in value_of(ws, 'recent', []) if isinstance(p, str)]
         self.breakpoints = {}
-        for bp in ws.get('breakpoints', []):
-            p = os.path.realpath(os.path.join(self.project.root, bp.get('path', '')))
+        for bp in places(ws, 'breakpoints'):
+            p = os.path.realpath(os.path.join(self.project.root, bp['path']))
             if os.path.isfile(p):
-                self.breakpoints.setdefault(p, {})[int(bp.get('line', 0))] = bp.get('cond', '')
+                self.breakpoints.setdefault(p, {})[max(0, value_of(bp, 'line', 0))] = value_of(bp, 'cond', '')
         self.break_on_exceptions = ws.get('break_on_exceptions', True)
-        for f in ws.get('files', []):
+        for f in places(ws, 'files'):
             p = os.path.join(self.project.root, f['path'])
             if os.path.isfile(p):
                 b = self._load_buffer(p)
                 if b:
-                    b.row, b.col, b.top = f.get('row', 0), f.get('col', 0), f.get('top', 0)
+                    b.row, b.col, b.top = value_of(f, 'row', 0), value_of(f, 'col', 0), value_of(f, 'top', 0)
                     b.clamp()
+                    b.top = max(0, min(b.top, len(b.lines) - 1))
                     self.buffers.append(b)
         if self.buffers:
-            self.cur = max(0, min(ws.get('active', 0), len(self.buffers) - 1))
+            self.cur = max(0, min(value_of(ws, 'active', 0), len(self.buffers) - 1))
         if hasattr(self, 'restore_extra'):
             self.restore_extra(ws)
 
@@ -538,9 +542,9 @@ class ActionsMixin(EditingMixin, PanelsMixin, FixesMixin, RunningMixin, VcsMixin
     # ================================================================ buffers
     def _load_buffer(self, path):
         try:
-            if os.path.getsize(path) > MAX_FILE:
-                return self.open_big(path)
-            with open(path, 'rb') as f:
+            with textfile.open_regular(path) as f:
+                if os.fstat(f.fileno()).st_size > MAX_FILE:
+                    return self.open_big(path)
                 data = f.read()
         except OSError as e:
             self.status('Cannot open %s: %s' % (path, e), error=True)
@@ -683,8 +687,8 @@ class ActionsMixin(EditingMixin, PanelsMixin, FixesMixin, RunningMixin, VcsMixin
             if getattr(self, 'history', None) and b.path:
                 try:
                     self.history.record(b.path, b.text(), 'saved')
-                except OSError:
-                    pass
+                except (OSError, ValueError):       # the file is saved; the other files must be saved too
+                    errlog.note()
             if hasattr(self, 'plugin_event') and b.path:
                 self.plugin_event('save', b.path)
             return True
@@ -788,7 +792,7 @@ class ActionsMixin(EditingMixin, PanelsMixin, FixesMixin, RunningMixin, VcsMixin
         items += [ListItem(e, 'when the text looks garbled', ('read', e), 'action') for e in textfile.ENCODINGS]
         items.append(ListItem('Convert to', sep=True))
         items += [ListItem(e, '', ('enc', e, False), 'run' if (e, False) == (f.encoding, f.bom) else 'action') for e in textfile.ENCODINGS]
-        items.append(ListItem('utf-8 with BOM', '', ('enc', 'utf-8', True), 'run' if f.bom else 'action'))
+        items.append(ListItem('utf-8 with BOM', '', ('enc', 'utf-8', True), 'run' if f.bom and f.encoding == 'utf-8' else 'action'))
         items.append(ListItem('Line endings', sep=True))
         items += [ListItem(name, '', ('eol', eol), 'run' if not f.mixed and eol == f.eol else 'action')
                   for eol, name in textfile.EOL_NAMES.items() if eol != '\r']
@@ -908,7 +912,8 @@ class ActionsMixin(EditingMixin, PanelsMixin, FixesMixin, RunningMixin, VcsMixin
         except OSError:
             mt = None
         if cache is None or cache[0] != mt:
-            self._keymap_cache = cache = (mt, load_json(path, {}) if mt else {})
+            over = load_json(path, {}) if mt else {}
+            self._keymap_cache = cache = (mt, {k: v for k, v in over.items() if isinstance(v, str)})
         return cache[1]
 
     def custom_key_actions(self):

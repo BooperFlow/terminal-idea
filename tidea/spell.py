@@ -18,7 +18,9 @@ from .widgets import ListItem, ListPopup
 
 WORD = re.compile(r"[A-Za-zА-Яа-яЁё]+(?:['’][A-Za-z]+)?")
 IDENT = re.compile(r'[^\W\d]\w*')
-URL = re.compile(r'\b(?:https?|ftp|file)://\S+|\b[\w.+-]+@[\w-]+\.[\w.]+|(?:[\w.-]*[/\\])+[\w.-]+')
+# addresses and paths; each kind begins only where a run of its characters begins: from every character of a word of 20000
+# letters it took minutes
+URL = re.compile(r'\b(?:https?|ftp|file)://\S+|(?<![\w.+-])[\w.+-]+@[\w-]+\.[\w.]+(?:[/\\][\w./\\-]*)?|(?<![\w./\\-])(?:[\w.-]*[/\\])+[\w.-]+')
 CODE_SPAN = re.compile(r'`[^`]*`')
 PROGRAMMING = set('''api apis args arg argv async await bool boolean config configs const cpu css csv dict dir dirs enum env eof func gcc github
 gradle html http https init int ints json jvm kwargs lang linux localhost lsp maven mkdir npm param params pid pip png py regex repo repos
@@ -215,13 +217,20 @@ def words_of_line(line, kinds=None):
     """[(start, end, word)] to check in a line; kinds: [(start, end)] of the comments and strings, None for all of the line."""
     if kinds is not None and not kinds:
         return []
-    blocked = [(m.start(), m.end()) for m in URL.finditer(line)] + [(m.start(), m.end()) for m in CODE_SPAN.finditer(line)]
+    blocked = bytearray(len(line))
+    for rx in (URL, CODE_SPAN):
+        for m in rx.finditer(line):
+            blocked[m.start():m.end()] = b'\1' * (m.end() - m.start())
+    spans, i = sorted(kinds or ()), 0
     res = []
     for m in WORD.finditer(line):
         s, e, w = m.start(), m.end(), m.group().rstrip("'’")
-        if kinds is not None and not any(a <= s and e <= b for a, b in kinds):
-            continue
-        if any(a <= s < b for a, b in blocked) or looks_like_code(w, line, s):
+        if kinds is not None:
+            while i < len(spans) and spans[i][1] < e:           # the spans of a line do not overlap
+                i += 1
+            if i == len(spans) or spans[i][0] > s:
+                continue
+        if blocked[s] or looks_like_code(w, line, s):
             continue
         res.append((s, s + len(w), w))
     return res

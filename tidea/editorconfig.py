@@ -5,7 +5,7 @@ import time
 from collections import Counter
 
 from . import textfile
-from .util import TAB
+from .util import TAB, to_int
 
 CHARSETS = {'utf-8': ('utf-8', False), 'utf-8-bom': ('utf-8', True), 'latin1': ('iso-8859-1', False)}
 EOLS = {'lf': '\n', 'crlf': '\r\n', 'cr': '\r'}
@@ -44,9 +44,9 @@ def to_regex(glob):
                 i = end + 1
         elif c == '{':
             end = glob.find('}', i)
-            numbers = re.fullmatch(r'([+-]?\d+)\.\.([+-]?\d+)', glob[i:end]) if end > 0 else None
+            numbers = re.fullmatch(r'([+-]?[0-9]+)\.\.([+-]?[0-9]+)', glob[i:end]) if end > 0 else None
             if numbers:
-                a, b = sorted(map(int, numbers.groups()))
+                a, b = sorted(map(to_int, numbers.groups()))
                 out += '(?:%s)' % '|'.join(map(str, range(a, min(b, a + 5000) + 1)))
                 i = end + 1
             elif end < 0 or (',' not in glob[i:end] and '{' not in glob[i:end]):        # {one} is meant literally
@@ -137,9 +137,9 @@ def configured_indent(path):
     size, style = r.get('indent_size', ''), r.get('indent_style')
     if style == 'tab' or (style is None and size == 'tab'):
         return '\t'
-    size = r.get('tab_width', '') if not size.isdigit() else size
-    if size.isdigit() and int(size) and (style or 'indent_size' in r):
-        return ' ' * min(16, int(size))
+    size = to_int(size) or to_int(r.get('tab_width', '')) or 0
+    if size > 0 and (style or 'indent_size' in r):
+        return ' ' * min(16, size)
     return ' ' * TAB if style == 'space' else None
 
 

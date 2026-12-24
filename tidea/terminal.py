@@ -9,7 +9,7 @@ import subprocess
 import threading
 from itertools import repeat
 
-from .osdep import WINDOWS, shell_command, kill_tree
+from .osdep import WINDOWS, BackgroundWriter, shell_command, kill_tree
 from .util import swidth
 from . import errlog
 
@@ -36,6 +36,7 @@ _DEC_GRAPHICS = dict(zip('`afgjklmnopqrstuvwxyz{|}~',
 
 
 # runs of characters that take one cell each (ASCII, Latin, Cyrillic, box drawing)
+_STRING_END = re.compile('[\x07\x18\x1a\x1b]')        # where a string for the terminal (a title, the clipboard…) can end
 _NARROW = re.compile('[ -~\xa1-\xac\xae-\u02ff\u0400-\u0482\u048a-\u052f\u2500-\u259f]+')
 
 
@@ -68,6 +69,7 @@ class TermEmu:
         self.graphics = False
         self.last_char = ' '
         self.pending = ''
+        self.string = None           # inside an OSC, DCS, APC, PM or SOS: its letter; nothing of it is shown
         self.version = 0
         self.respond = None          # callback(text): answers to terminal queries (cursor position, attributes)
 
@@ -130,7 +132,7 @@ class TermEmu:
         if w == 0:                                   # combining mark: attach to the previous cell
             line = self._line()
             x = min(self.col - (0 if self.wrap_pending else 1), len(line) - 1)
-            if 0 <= x < len(line):
+            if 0 <= x < len(line) and len(line[x][0]) < 8:
                 line[x] = (line[x][0] + ch, line[x][1])
             return
         if self.wrap_pending and self.autowrap:
@@ -140,6 +142,8 @@ class TermEmu:
         if w == 2 and self.col == self.cols - 1 and self.autowrap:
             self.col = 0
             self._linefeed()
+        if self.col + w > self.cols:                 # no room for a wide character and no wrapping
+            self.col = self.cols - w
         line = self._line()
         while len(line) < self.col + w:
             line.append((' ', None))
@@ -217,6 +221,9 @@ class TermEmu:
         self.pending = ''
         i, n = 0, len(data)
         while i < n:
+            if self.string:
+                i = self._skip_string(data, i)
+                continue
             c = data[i]
             if c == '\x1b':
                 j = self._escape(data, i)
@@ -249,6 +256,33 @@ class TermEmu:
         self.version += 1
 
     # ------------------------------------------------------------ escape sequences
+    def _skip_string(self, d, i):
+        """Inside a string for the terminal, however long and in how many pieces it comes: -> where the text goes on. It ends at
+        ST (and an OSC at BEL), when it is cancelled, or where another escape sequence begins."""
+        while True:
+            m = _STRING_END.search(d, i)
+            if m is None:
+                return len(d)
+            i, c = m.end(), m.group()
+            if c == '\x07' and self.string != ']':
+                continue
+            if c == '\x1b':
+                if i >= len(d):
+                    self.pending = c                 # what follows decides
+                    return i
+                if d[i] == '\x1b':                   # doubled: a sequence for the terminal outside tmux
+                    i += 1
+                    continue
+                i = i + 1 if d[i] == '\\' else i - 1
+            self.string = None
+            return i
+
+    def _restore(self):
+        """Back to the saved cursor; the window may have become smaller since."""
+        self.row, self.col, self.fg, self.bg, self.flags = self.saved
+        self.row, self.col = min(self.row, self.rows - 1), min(self.col, self.cols - 1)
+        self.wrap_pending = False
+
     def _escape(self, d, i):
         if i + 1 >= len(d):
             return None
@@ -261,15 +295,9 @@ class TermEmu:
                 return None if j - i < 128 else j
             self._csi(d[i + 2:j], d[j])
             return j + 1
-        if k in ']P_^X':                 # OSC, DCS, APC, PM, SOS: skip to BEL / ST
-            j = i + 2
-            while j < len(d):
-                if d[j] == '\x07' and k == ']':
-                    return j + 1
-                if d[j] == '\x1b' and j + 1 < len(d) and d[j + 1] == '\\':
-                    return j + 2
-                j += 1
-            return None if j - i < 4096 else j
+        if k in ']P_^X':                 # OSC, DCS, APC, PM, SOS
+            self.string = k
+            return i + 2
         if k in '()*+':
             if i + 2 >= len(d):
                 return None
@@ -281,8 +309,7 @@ class TermEmu:
         if k == '7':
             self.saved = (self.row, self.col, self.fg, self.bg, self.flags)
         elif k == '8':
-            self.row, self.col, self.fg, self.bg, self.flags = self.saved
-            self.row, self.col = min(self.row, self.rows - 1), min(self.col, self.cols - 1)
+            self._restore()
         elif k == 'D':
             self._linefeed()
         elif k == 'E':
@@ -294,17 +321,19 @@ class TermEmu:
             elif self.row > 0:
                 self.row -= 1
         elif k == 'c':
+            respond, version = self.respond, self.version
             self.__init__(self.cols, self.rows, self.scrollback)
+            self.respond, self.version = respond, version         # queries are still answered after a reset
         return i + 2
 
     def _csi(self, params, final):
         private = params[:1] if params[:1] in '?>=<' else ''
         if private:
             params = params[1:]
-        params = ''.join(ch for ch in params if ch.isdigit() or ch in ';:')
+        params = ''.join(ch for ch in params if ch in '0123456789;:')
         nums = []
         for p in params.replace(':', ';').split(';') if params else []:
-            nums.append((min(int(p), 65535) if len(p) < 6 else 65535) if p.isdigit() else None)    # a program's output decides them
+            nums.append((min(int(p), 65535) if len(p) < 6 else 65535) if p else None)    # a program's output decides them
         n1 = nums[0] if nums and nums[0] else 1
         if private == '?':
             if final in 'hl':
@@ -417,7 +446,7 @@ class TermEmu:
         elif final == 's':
             self.saved = (self.row, self.col, self.fg, self.bg, self.flags)
         elif final == 'u':
-            self.row, self.col, self.fg, self.bg, self.flags = self.saved
+            self._restore()
         elif final == 'b':
             for _ in range(min(n1, 1000)):
                 self._put(self.last_char)
@@ -449,14 +478,14 @@ class TermEmu:
                 self.alt = None
                 self.row, self.col, self.top, self.bot = getattr(self, 'main_state', (0, 0, 0, self.rows - 1))
                 self.row, self.top, self.bot = min(self.row, self.rows - 1), 0, self.rows - 1
+                self.col = min(self.col, self.cols - 1)
                 if v == 1049:
-                    self.row, self.col, self.fg, self.bg, self.flags = self.saved
-                    self.row, self.col = min(self.row, self.rows - 1), min(self.col, self.cols - 1)
+                    self._restore()
         elif v == 1048:
             if on:
                 self.saved = (self.row, self.col, self.fg, self.bg, self.flags)
             else:
-                self.row, self.col, self.fg, self.bg, self.flags = self.saved
+                self._restore()
 
     def _sgr(self, nums):
         i = 0
@@ -530,6 +559,8 @@ class TerminalSession:
         self.emu = TermEmu()
         self.lock = threading.Lock()
         self.master = None
+        self.out = None              # what goes to the program (BackgroundWriter)
+        self.tty = None              # the name of its terminal (/dev/pts/7)
         self.proc = None
         self.winpty = None
         self.pipe_line = None        # local line editing for the pipe fallback
@@ -562,9 +593,24 @@ class TerminalSession:
             env.pop(k, None)
         self.proc = subprocess.Popen(cmd, stdin=slave, stdout=slave, stderr=slave, cwd=self.cwd, env=env,
                                      close_fds=True, start_new_session=True, preexec_fn=own_terminal)
+        self.tty = os.ttyname(slave)
         os.close(slave)
+        self.out = BackgroundWriter(lambda data, fd=self.master: self._write_all(fd, data))
         self.alive = True
         threading.Thread(target=self._reader, daemon=True).start()
+
+    @staticmethod
+    def _write_all(fd, data):
+        while data:
+            data = data[os.write(fd, data):]
+
+    def _show(self, text):
+        """Output of the program. A sequence the emulator fails on must not end the thread that reads: the terminal would stand still."""
+        with self.lock:
+            try:
+                self.emu.feed(text)
+            except Exception:  # noqa: BLE001
+                errlog.note()
 
     def _start_windows(self, cols, rows):
         env = dict(self.base_env or os.environ, TERMINAL_IDEA='1')
@@ -613,6 +659,7 @@ class TerminalSession:
     def _finish(self):
         self.alive = False
         with self.lock:
+            self.emu.string = None
             self.emu.feed('\r\n[Process completed — press Enter to restart]\r\n')
         self.app.wake()
 
@@ -625,18 +672,20 @@ class TerminalSession:
                 break
             if not data:
                 break
-            with self.lock:
-                self.emu.feed(dec.decode(data))
+            self._show(dec.decode(data))
             self.app.wake()
         try:
             self.proc.wait(timeout=1)
         except Exception:  # noqa: BLE001
             pass
-        try:
-            os.close(self.master)
-        except OSError:
-            pass
-        self.master = None
+        master, self.master = self.master, None
+        self.out.drop()
+        self.out.close()
+        if self.out.join(1):                 # else a program in the background still holds the terminal: its number is not free yet
+            try:
+                os.close(master)
+            except OSError:
+                pass
         self._finish()
 
     def _reader_winpty(self):
@@ -648,8 +697,7 @@ class TerminalSession:
             except Exception:  # noqa: BLE001
                 break
             if text:
-                with self.lock:
-                    self.emu.feed(text)
+                self._show(text)
                 self.app.wake()
             elif not self.winpty.isalive():
                 break
@@ -662,8 +710,7 @@ class TerminalSession:
             data = self.proc.stdout.read1(16384) if hasattr(self.proc.stdout, 'read1') else self.proc.stdout.read(1)
             if not data:
                 break
-            with self.lock:
-                self.emu.feed(dec.decode(data).replace('\n', '\r\n'))
+            self._show(dec.decode(data).replace('\n', '\r\n'))
             self.app.wake()
         self._finish()
 
@@ -677,10 +724,46 @@ class TerminalSession:
         if self.pipe_line is not None:
             self._pipe_input(s)
             return
-        if self.master is not None:
+        if self.master is not None and self.out is not None:
+            if s == '\x03' and self.out.stuck():
+                self._interrupt()
+            self.out.put(s.encode('utf-8', 'replace'))
+
+    def _interrupt(self):
+        """Ctrl+C while the program does not take what was pasted: the key would wait behind the text. The rest is dropped, here and
+        in the system (a shell would run those lines as commands after the program), as the system does at a Ctrl+C it sees."""
+        if b'\x1b[201~' in self.out.drop():
+            self.out.put(b'\x1b[201~')           # the end of the paste: else the program takes every key for a part of it
+        if not self._signals():
+            return                              # the program reads the key itself, after what it has got
+        import termios
+        try:
+            tty = os.open(self.tty, os.O_RDWR | os.O_NOCTTY)
             try:
-                os.write(self.master, s.encode('utf-8'))
-            except OSError:
+                for fd, queue in ((tty, termios.TCIFLUSH), (self.master, termios.TCOFLUSH), (tty, termios.TCIFLUSH)):
+                    termios.tcflush(fd, queue)
+            finally:
+                os.close(tty)
+        except (OSError, TypeError, termios.error):
+            pass
+        late = threading.Timer(0.7, self._still_stuck)
+        late.daemon = True
+        late.start()
+
+    def _signals(self):
+        """Does Ctrl+C interrupt here (and is no key for the program)?"""
+        try:
+            import termios
+            return bool(termios.tcgetattr(self.master)[3] & termios.ISIG)
+        except (TypeError, ValueError, OSError, termios.error):
+            return False
+
+    def _still_stuck(self):
+        """The key did not get through: the signal without it."""
+        if self.out.stuck() and self._signals():
+            try:
+                os.killpg(os.tcgetpgrp(self.master), signal.SIGINT)
+            except (OSError, TypeError):
                 pass
 
     def _pipe_input(self, s):
@@ -690,7 +773,7 @@ class TerminalSession:
                 with self.lock:
                     self.emu.feed('\r\n')
                 try:
-                    self.proc.stdin.write((line + '\r\n').encode('utf-8'))
+                    self.proc.stdin.write((line + '\r\n').encode('utf-8', 'replace'))
                     self.proc.stdin.flush()
                 except OSError:
                     pass

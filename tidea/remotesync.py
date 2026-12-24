@@ -17,6 +17,8 @@ import tarfile
 import threading
 import time
 
+from . import textfile
+
 EXCLUDED = ('node_modules', 'target', 'build', 'dist', '.gradle', '.venv', 'venv', '__pycache__', '.tox', '.mypy_cache',
             '.pytest_cache', '.idea', '.cache', '.next', '.terraform')      # out/ is not left out: the IDE builds Java there
 LIST = r'''cd %(path)s 2>/dev/null || exit 3
@@ -121,7 +123,7 @@ class Mirror:
                 try:
                     p = self.local_path(rel)
                     st = os.stat(p)
-                    with open(p, 'rb') as f:
+                    with textfile.open_regular(p) as f:
                         info = tar.gettarinfo(arcname='./' + rel, fileobj=f)
                         info.uid = info.gid = 0
                         info.uname = info.gname = ''

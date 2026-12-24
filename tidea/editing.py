@@ -5,7 +5,7 @@ import re
 from . import codegen, editorx, javaparse
 from .codeinsight import LIVE_TEMPLATES, POSTFIX, backward_expr, class_name
 from .languages import OTHER_LANGS
-from .util import is_ident_char, rel, word_bounds
+from .util import is_ident_char, rel, time_limit, to_int, user_regex, word_bounds
 from .widgets import CompletionPopup, Field, InputDialog, ListItem, ListPopup, TextViewer
 
 
@@ -523,9 +523,11 @@ class EditingMixin:
         rep = fb.repl.text
         if fb.regex:
             try:
-                rep = re.compile(fb.find.text, 0 if fb.case else re.I).sub(fb.repl.text, b.lines[r][c1:c2], count=1)
-            except re.error:
-                pass
+                with time_limit():
+                    rep = user_regex(fb.find.text, 0 if fb.case else re.I).sub(fb.repl.text, b.lines[r][c1:c2], count=1)
+            except (re.error, IndexError) as e:         # IndexError: \\g<name> of a group that is not there
+                self.status('Bad regex: %s' % e, error=True)
+                return
         b.snapshot('edit')
         b.lines[r] = b.lines[r][:c1] + rep + b.lines[r][c2:]
         b.anchor = None
@@ -539,22 +541,25 @@ class EditingMixin:
         matches = fb.compute(b)
         if not matches:
             return
-        b.snapshot('edit')
+        lines = list(b.lines)
         try:
             pat = fb.find.text if fb.regex else re.escape(fb.find.text)
             if fb.words:
                 pat = r'\b' + pat + r'\b'
-            rx = re.compile(pat, 0 if fb.case else re.I)
+            rx = user_regex(pat, 0 if fb.case else re.I)
             repl = fb.repl.text if fb.regex else fb.repl.text.replace('\\', '\\\\')
             n = 0
-            for i, line in enumerate(b.lines):
-                new, k = rx.subn(repl, line)
-                if k:
-                    b.lines[i] = new
-                    n += k
-        except re.error as e:
+            with time_limit():
+                for i, line in enumerate(lines):
+                    new, k = rx.subn(repl, line)
+                    if k:
+                        lines[i] = new
+                        n += k
+        except (re.error, IndexError) as e:
             self.status('Bad regex: %s' % e, error=True)
             return
+        b.snapshot('edit')
+        b.lines = lines                             # all of them or, after an error, none
         b.anchor = None
         b.changed(0)
         b.clamp()
@@ -755,12 +760,12 @@ class EditingMixin:
             return
 
         def ok(vals):
-            m = re.match(r'^\s*(\d+)\s*(?:[:,]\s*(\d+))?\s*$', vals[0])
+            m = re.match(r'^\s*([0-9]+)\s*(?:[:,]\s*([0-9]+))?\s*$', vals[0])
             if not m:
                 return 'Enter line[:column]'
             self.nav_push()
-            r = int(m.group(1)) - 1
-            c = int(m.group(2)) - 1 if m.group(2) else 0
+            r = to_int(m.group(1)) - 1
+            c = to_int(m.group(2)) - 1 if m.group(2) else 0
             b.move_to(max(0, r), max(0, c))
             th = self.text_rect[2] or 20
             b.top = max(0, b.row - th // 2)
