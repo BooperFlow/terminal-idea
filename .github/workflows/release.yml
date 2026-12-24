@@ -300,8 +300,28 @@ jobs:
         with:
           python-version: '3.14'
           update-environment: false
-      - name: Tools
-        run: brew install tmux || true
+      # Homebrew has no packages for Intel any more: "brew install tmux" compiled OpenSSL and CMake for 40 minutes
+      - name: tmux built before
+        uses: actions/cache@v6
+        with:
+          path: ~/tmux-ci
+          key: tmux-3.8a-libevent-2.1.13-macos15-intel
+      - name: tmux (built here when there is none)
+        run: |
+          if [ ! -x ~/tmux-ci/bin/tmux ]; then
+            mkdir -p /tmp/tmux-src && cd /tmp/tmux-src
+            curl -fsSL --retry 5 -o libevent.tar.gz https://github.com/libevent/libevent/releases/download/release-2.1.13-stable/libevent-2.1.13-stable.tar.gz
+            curl -fsSL --retry 5 -o tmux.tar.gz https://github.com/tmux/tmux/releases/download/3.8a/tmux-3.8a.tar.gz
+            echo "f7e9383b8c0baa81b687e5b5eecc01beefaf1b19b64151d95ed61647fe7a315c  libevent.tar.gz" | shasum -a 256 -c -
+            echo "fabf29af2d69e2760f3d07aed912f281907290a25ec4459e31e4b8cff154d0c9  tmux.tar.gz" | shasum -a 256 -c -
+            tar -xzf libevent.tar.gz && tar -xzf tmux.tar.gz
+            (cd libevent-2.1.13-stable && ./configure --prefix="$HOME/tmux-ci" --disable-shared --disable-openssl --disable-samples \
+              --disable-libevent-regress && make -j4 install) > libevent.log 2>&1 || { tail -40 libevent.log; exit 1; }
+            (cd tmux-3.8a && PKG_CONFIG_PATH="$HOME/tmux-ci/lib/pkgconfig" ./configure --prefix="$HOME/tmux-ci" --disable-utf8proc \
+              --disable-jemalloc && make -j4 install) > tmux.log 2>&1 || { tail -40 tmux.log; exit 1; }
+          fi
+          ~/tmux-ci/bin/tmux -V
+          echo "$HOME/tmux-ci/bin" >> "$GITHUB_PATH"
       - name: Self-test
         run: |
           python3 -m tidea --version
